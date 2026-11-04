@@ -14,8 +14,13 @@ void BrowserController::SubmitForm(int tab_id, dom::Element* form, dom::Element*
   // before this call returns.
   const std::shared_ptr<renderer::Page> page_lock_keepalive = tab->page;
   const std::string document_url = tab->url;
-  const bool navigated =
-      RunFormSubmission(*tab, *page_lock_keepalive, document_url, form, submitter, false);
+  // A user-activation submission runs validation and the submit event, i.e.
+  // the requestSubmit() semantics (scripted=false).
+  ScriptRequestedFormSubmission request;
+  request.form = form;
+  request.submitter = submitter;
+  request.request_submit = true;
+  const bool navigated = RunFormSubmission(*tab, *page_lock_keepalive, document_url, request);
   // A navigation replaces the document, invalidating every queued element
   // pointer; only drain while the submitting document is still current.
   if (!navigated) {
@@ -26,21 +31,25 @@ void BrowserController::SubmitForm(int tab_id, dom::Element* form, dom::Element*
 bool BrowserController::RunFormSubmission(Tab& tab,
                                           renderer::Page& page,
                                           const std::string& document_url,
-                                          dom::Element* form,
-                                          dom::Element* submitter,
-                                          bool scripted)
+                                          const ScriptRequestedFormSubmission& queued)
 {
-  FormSubmissionRequest request{form, submitter, scripted};
+  FormSubmissionRequest request{queued.form, queued.submitter, !queued.request_submit};
+  // WHATWG HTML §4.10: for form.submit() the entry list was already
+  // constructed at the call (ScriptRequestedFormSubmission::prepared_snapshot);
+  // only the queued navigation remains.  A superseding request may carry its
+  // own snapshot (the spec's planned navigation "last wins").
+  std::optional<PreparedFormSubmission> prepared = queued.prepared_snapshot;
   // A form.submit()/requestSubmit() issued by a handler during this submission
   // supersedes it (the spec's planned navigation).  Returns true when a newer
   // request was taken over.
-  const auto supersede = [&tab, &request]() -> bool {
+  const auto supersede = [&tab, &request, &prepared]() -> bool {
     if (tab.pending_form_submission.form == nullptr) {
       return false;
     }
     request.form = tab.pending_form_submission.form;
     request.submitter = tab.pending_form_submission.submitter;
     request.scripted = !tab.pending_form_submission.request_submit;
+    prepared = tab.pending_form_submission.prepared_snapshot;
     tab.pending_form_submission = {};
     return true;
   };
@@ -56,7 +65,7 @@ bool BrowserController::RunFormSubmission(Tab& tab,
       // is no longer part of the live tree.
       return false;
     }
-    std::optional<PreparedFormSubmission> prepared;
+    std::optional<PreparedFormSubmission> taken;
     {
       const std::unique_lock<std::recursive_mutex> dom_lock = page.AcquireDomLock();
       if (!request.scripted) {
@@ -105,26 +114,36 @@ bool BrowserController::RunFormSubmission(Tab& tab,
           continue;
         }
       }
-      PreparedFormSubmission candidate;
-      if (!PrepareFormSubmission(document_url, *request.form, request.submitter, &candidate)) {
-        return false;
+      // No script runs between the last supersede check and the entry-list
+      // construction, so the prepared submission is still the newest one.
+      if (prepared.has_value()) {
+        // A snapshot made at the submit() call: the DOM has not changed since
+        // (same lock, no script ran), so use it instead of recomputing.
+        taken = std::move(*prepared);
+        prepared.reset();
+      } else {
+        taken = PreparedFormSubmission();
+        if (!PrepareFormSubmissionData(document_url, *request.form, request.submitter,
+                                       &*taken)) {
+          return false;
+        }
       }
-      // No script runs between the last supersede check and here, so the
-      // prepared submission is still the newest one.
-      prepared = std::move(candidate);
     }
-    return ApplyFormSubmission(tab, std::move(*prepared));
+    // Applied outside the DOM lock: the navigation replaces the Page, and
+    // unlocking a destroyed Page's mutex afterwards would be use-after-free.
+    return ApplyFormSubmission(tab, std::move(*taken));
   }
   // A pathological submit-handler loop: drop anything still queued.
   tab.pending_form_submission = {};
   return false;
 }
 
-bool BrowserController::PrepareFormSubmission(const std::string& document_url,
-                                              dom::Element& form,
-                                              dom::Element* submitter,
-                                              PreparedFormSubmission* out)
+bool PrepareFormSubmissionData(const std::string& document_url,
+                               const dom::Element& form_elem,
+                               const dom::Element* submitter,
+                               PreparedFormSubmission* out)
 {
+  dom::Element& form = const_cast<dom::Element&>(form_elem);
   // Attributes for form submission: the submitter's form* attributes win over
   // the form's (HTML §4.10.19.6).
   const auto attr_or_form = [&form, submitter](std::string_view submitter_attr,
@@ -188,7 +207,7 @@ bool BrowserController::PrepareFormSubmission(const std::string& document_url,
   out->target = std::string(Trim(attr_or_form("formtarget", "target")));
   // Password manager: capture the login this submission would offer to save
   // (the origin gate below skips file:/data: documents).
-  out->credential = CredentialFromForm(form);
+  out->credential = CaptureFormCredential(form);
   return true;
 }
 
@@ -242,9 +261,18 @@ void BrowserController::DrainPendingFormSubmission(Tab& tab)
     if (page == nullptr) {
       return;
     }
+    // WHATWG HTML §4.10: a queued submission belongs to the document that
+    // called submit(); once that document is no longer the page's document
+    // (anything navigated the page away since), the queued navigation is
+    // dropped rather than run against the new DOM.  document_version is the
+    // record-time identity (Page::DocumentVersion()); 0 means no snapshot was
+    // recorded (the requestSubmit() path), which carries no identity and
+    // keeps the historical behavior.
+    if (request.document_version != 0 && page->DocumentVersion() != request.document_version) {
+      return;
+    }
     const std::string document_url = tab.url;
-    const bool navigated = RunFormSubmission(
-        tab, *page, document_url, request.form, request.submitter, !request.request_submit);
+    const bool navigated = RunFormSubmission(tab, *page, document_url, request);
     // Any navigation replaces the document (and invalidates the queued
     // pointers); stop rather than interpreting stale state.
     if (navigated || tab.page != page) {

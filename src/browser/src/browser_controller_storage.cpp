@@ -221,7 +221,7 @@ void BrowserController::AutofillLoginForms(renderer::Page& page, const std::stri
 }
 
 std::optional<PendingCredential>
-BrowserController::CredentialFromForm(const dom::Element& form) const
+CaptureFormCredential(const dom::Element& form)
 {
   const std::vector<dom::Element*> inputs = CollectInputs(const_cast<dom::Element&>(form));
   dom::Element* password = nullptr;

@@ -530,12 +530,29 @@ RunPageScripts(renderer::Page& page,
   // navigate mid-script).  The storage lives in the tab, whose address is
   // stable for the page's lifetime (timers may submit later).
   if (out_form_submission != nullptr) {
-    apis.form_submit =
-        [out_form_submission](dom::Element& form, dom::Element* submitter, bool request_submit) {
-          out_form_submission->form = &form;
-          out_form_submission->submitter = submitter;
-          out_form_submission->request_submit = request_submit;
-        };
+    // WHATWG HTML §4.10: a scripted submit() constructs its entry list at the
+    // call.  The snapshot is taken here, while the callback runs under the
+    // caller's DOM lock and the DOM is in the exact state the script left.
+    // Drain-time preparation would let an interleaved timer (e.g. baidu.com's
+    // submit-then-clear pattern) change what gets submitted.  |page| outlives
+    // this binder (the tab owns both); DocumentVersion() is safe to read
+    // without the DOM lock and bumps on every document replacement.
+    renderer::Page* const form_page = &page;
+    apis.form_submit = [out_form_submission, form_page, base_url](
+                           dom::Element& form, dom::Element* submitter, bool request_submit) {
+      out_form_submission->form = &form;
+      out_form_submission->submitter = submitter;
+      out_form_submission->request_submit = request_submit;
+      out_form_submission->prepared_snapshot.reset();
+      out_form_submission->document_version = 0;
+      if (!request_submit) {
+        PreparedFormSubmission snapshot;
+        if (PrepareFormSubmissionData(base_url, form, submitter, &snapshot)) {
+          out_form_submission->prepared_snapshot = std::move(snapshot);
+          out_form_submission->document_version = form_page->DocumentVersion();
+        }
+      }
+    };
   }
 
   // Dynamically inserted <script> elements (WHATWG HTML §4.12.1 "prepare the

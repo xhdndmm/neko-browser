@@ -128,6 +128,10 @@ public:
 std::string_view Trim(std::string_view s);
 bool IsPrintableKey(std::string_view key);
 std::string ResolveUrlAgainstBase(std::string_view ref, std::string_view base_url);
+// Extracts the login a form submission would offer to save (defined in
+// browser_controller_storage.cpp).  Caller holds the page's DOM lock; returns
+// nullopt when the form has no filled password control.
+std::optional<PendingCredential> CaptureFormCredential(const dom::Element& form);
 std::string NormalizeNewlines(std::string_view value);
 FormEnctype ParseEnctype(std::string_view raw);
 std::string AppendQuery(std::string url, std::string_view query);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "neko/base/thread_pool.h"
+#include "neko/browser/form_submission.h"
 #include "neko/browser/perf_report.h"
 #include "neko/browser/request_context.h"
 #include "neko/javascript/dom_binding.h"
@@ -15,6 +16,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -153,6 +155,18 @@ struct ScriptRequestedFormSubmission
   // interactive constraint validation.  False for submit(): no event, no
   // validation, no submitter (WHATWG HTML §4.10.22.3).
   bool request_submit = false;
+  // WHATWG HTML §4.10: for submit() the entry list is constructed at the
+  // moment of the call — only the navigation is queued afterwards.  The
+  // snapshot below is taken by the form_submit callback (which holds the DOM
+  // lock), so a timer that clears a field after submit() still submits the
+  // call-time values.  Empty for requestSubmit(), whose entry list is
+  // constructed at drain time (after validation and the submit event).
+  std::optional<PreparedFormSubmission> prepared_snapshot;
+  // The form document's identity at snapshot time (Page::DocumentVersion()).
+  // A drain observed from a different document — the page navigated between
+  // the call and the drain — drops the queued submission instead of running
+  // it against stale controls ("not fully active" per HTML §4.10.22.3).
+  std::uint64_t document_version = 0;
 };
 
 // Executes the page's <script> elements (inline text or external src=) through

@@ -2,6 +2,7 @@
 
 #include "neko/base/status.h"
 #include "neko/browser/download_manager.h"
+#include "neko/browser/form_submission.h"
 #include "neko/browser/network_session.h"
 #include "neko/browser/page_scripts.h"
 #include "neko/browser/perf_report.h"
@@ -50,16 +51,6 @@ enum class ContentType
 };
 
 std::string_view ToString(ContentType type);
-
-// A login captured from a form submission, offered to the user for saving.
-// Carries the plaintext password only for the moment between the submit and
-// the user's decision; it never enters a TabSnapshot.
-struct PendingCredential
-{
-  std::string origin;
-  std::string username;
-  std::string password;
-};
 
 // A saved login as shown in the settings panel: displayable fields only, the
 // password never leaves the store.
@@ -842,38 +833,16 @@ private:
   std::size_t FirePendingImageEvents(Tab& tab);
 
   // ---- Form submission (worker thread) -----------------------------------
-  // One submission's computed navigation (WHATWG HTML §4.10.22.3), assembled
-  // under the page's DOM lock and applied after it is released.
-  struct PreparedFormSubmission
-  {
-    std::string url;
-    std::string method;
-    std::string body;
-    std::string content_type;
-    // Effective target keyword; "_blank" opens a new tab.
-    std::string target;
-    std::optional<PendingCredential> credential;
-  };
-
-  // Runs the submission algorithm for |form| in |page| (|document_url| is the
-  // form document's URL).  |scripted| skips interactive validation and the
-  // submit event (form.submit()).  A form.submit()/requestSubmit() issued by
+  // Runs the submission algorithm for the request in |page| (|document_url|
+  // is the form document's URL; the request carries the form, submitter and
+  // whether it was scripted).  A form.submit()/requestSubmit() issued by
   // script during this submission supersedes it (the spec's planned-navigation
   // "last wins"), so the newest request is run instead.  Returns true when a
   // navigation was started.
   bool RunFormSubmission(Tab& tab,
                          renderer::Page& page,
                          const std::string& document_url,
-                         dom::Element* form,
-                         dom::Element* submitter,
-                         bool scripted);
-  // Computes the effective action/method/enctype/target and the encoded entry
-  // list.  Caller holds the DOM lock.  Returns false when the form cannot be
-  // submitted (no page/document ownership check here; callers validate it).
-  bool PrepareFormSubmission(const std::string& document_url,
-                             dom::Element& form,
-                             dom::Element* submitter,
-                             PreparedFormSubmission* out);
+                         const ScriptRequestedFormSubmission& request);
   // Applies a prepared submission: publishes the pending credential and
   // navigates the current tab (or a new tab for target=_blank).  Must be
   // called without the DOM lock held.  Returns true when the current tab's
@@ -889,9 +858,6 @@ private:
   // |origin| (no-op without a saved login, for origin-less documents, or when
   // the field already has a value).
   void AutofillLoginForms(renderer::Page& page, const std::string& origin);
-  // Extracts the login a form submission would offer to save.  Caller holds
-  // the page's DOM lock; returns nullopt when the form has no filled password.
-  std::optional<PendingCredential> CredentialFromForm(const dom::Element& form) const;
 
   std::string profile_dir_;
   FetchFn fetch_;

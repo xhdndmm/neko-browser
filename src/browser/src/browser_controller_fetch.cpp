@@ -432,8 +432,7 @@ void BrowserController::LoadBytes(Tab& tab,
     if (tab.pending_form_submission.form != nullptr) {
       const ScriptRequestedFormSubmission request = tab.pending_form_submission;
       tab.pending_form_submission = {};
-      const bool navigated = RunFormSubmission(
-          tab, *new_page, final_url, request.form, request.submitter, !request.request_submit);
+      const bool navigated = RunFormSubmission(tab, *new_page, final_url, request);
       if (navigated) {
         return;
       }

@@ -1131,6 +1131,105 @@ TEST(BrowserControllerTest, FormSubmissionUsesSanitizedInputValues)
   EXPECT_EQ(fetch.Bodies()[index], "n=&r=20");
 }
 
+// Forward declaration: full definition lives further down with the scripted-
+// page helpers (it needs javascript::ScriptValue includes).
+std::string EvaluatePageString(Tab& tab, std::string_view expression);
+
+// WHATWG HTML §4.10 ("submit a form to the form's target"): the entry list is
+// constructed at the moment form.submit() is called and only the navigation is
+// queued.  A baidu.com-style virtual form sets the search field by script,
+// submits, and a later timer clears the field; the queued submission must
+// carry the value as of the submit() call, not the drained state.
+TEST(BrowserControllerTest, ScriptedFormSubmitSnapshotsEntryListAtCallTime)
+{
+  TempProfile tp;
+  FakeFetcher fetch;
+  fetch.Add("http://example.com/",
+            FakeFetcher::Route{200,
+                               {{"content-type", "text/html"}},
+                               "<html><body>"
+                               "<form id='form' action='/s'>"
+                               "<input id='kw' name='wd'>"
+                               "</form>"
+                               // A script element forces a script runtime for
+                               // the page, so the scripted submit() below runs.
+                               "<script>document.title='loaded';</script>"
+                               "</body></html>"});
+  fetch.Add("http://example.com/s",
+            FakeFetcher::Route{200, {{"content-type", "text/html"}}, "<html><body>ok</body></html>"});
+  BrowserController controller(tp.path(), std::ref(fetch));
+  controller.NewTab();
+  ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
+  Tab* tab = controller.ActiveTab();
+  ASSERT_NE(tab, nullptr);
+  tab->page->Layout(800, 600);
+
+  // Set the value, submit, then schedule a timer that clears it.  The timer is
+  // due before the queued submission is drained.
+  EXPECT_EQ(EvaluatePageString(*tab,
+                                "document.getElementById('kw').value='hello';"
+                                "document.getElementById('form').submit();"
+                                "setTimeout(function(){"
+                                "document.getElementById('kw').value='';},0);"
+                                "'submitted'"),
+            "submitted");
+  controller.PumpScriptTimers();
+
+  const std::vector<std::string> requests = fetch.Requests();
+  const auto it =
+      std::find(requests.begin(), requests.end(), "http://example.com/s?wd=hello");
+  EXPECT_NE(it, requests.end())
+      << "form.submit() must snapshot the entry list at call time; recorded: "
+      << testing::PrintToString(requests);
+}
+
+// The same §4.10 rule through a click handler: the handler sets the field,
+// calls form.submit(), and then clears the field synchronously.  The queued
+// submission must navigate with the value as of the call.
+TEST(BrowserControllerTest, ScriptedFormSubmitFromClickSnapshotsEntryList)
+{
+  TempProfile tp;
+  FakeFetcher fetch;
+  fetch.Add("http://example.com/",
+            FakeFetcher::Route{200,
+                               {{"content-type", "text/html"}},
+                               "<html><body>"
+                               "<form id='form' action='/s'>"
+                               "<input id='kw' name='wd'>"
+                               "</form>"
+                               "<button id='go'>search</button>"
+                               "<script>"
+                               "document.getElementById('go').addEventListener('click',"
+                               "function(){"
+                               "var kw=document.getElementById('kw');"
+                               "kw.value='hi';"
+                               "document.getElementById('form').submit();"
+                               "kw.value='';"
+                               "});"
+                               "</script></body></html>"});
+  fetch.Add("http://example.com/s",
+            FakeFetcher::Route{200, {{"content-type", "text/html"}}, "<html><body>ok</body></html>"});
+  BrowserController controller(tp.path(), std::ref(fetch));
+  controller.NewTab();
+  ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
+  Tab* tab = controller.ActiveTab();
+  ASSERT_NE(tab, nullptr);
+  tab->page->Layout(800, 600);
+  dom::Element* button = dom::QuerySelector(*tab->page->document(), "#go");
+  ASSERT_NE(button, nullptr);
+  const auto geometry = tab->page->ElementBoxGeometry(*button);
+  ASSERT_TRUE(geometry.has_value());
+  controller.DispatchPointerClick(
+      tab->id, geometry->x + geometry->width / 2.0f, geometry->y + geometry->height / 2.0f);
+  controller.PumpScriptTimers();
+
+  const std::vector<std::string> requests = fetch.Requests();
+  const auto it = std::find(requests.begin(), requests.end(), "http://example.com/s?wd=hi");
+  EXPECT_NE(it, requests.end())
+      << "the click-handler submit must carry the call-time value; recorded: "
+      << testing::PrintToString(requests);
+}
+
 // kaom.net min_z_sinotibetan.php triage: clicking the submit button of a
 // method=post form must submit it as POST with the encoded entry list in the
 // body (the page's 「碰 碰 運 氣」 button).
