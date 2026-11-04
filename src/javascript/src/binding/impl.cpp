@@ -9,6 +9,7 @@
 #include "neko/base/status.h"
 #include "neko/base/string_util.h"
 #include "neko/base/version.h"
+#include "neko/base/logging.h"
 #include "neko/dom/element.h"
 #include "neko/dom/node.h"
 #include "neko/javascript/script_engine_internal.h"
@@ -2252,7 +2253,24 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
     const auto timer_start = std::chrono::steady_clock::now();
     JSValue result = JS_Call(ctx, timer.callback, JS_UNDEFINED, 0, nullptr);
     if (JS_IsException(result)) {
-      JS_FreeValue(ctx, JS_GetException(ctx));
+      // Never swallow the failure silently: page bugs (or our own bindings)
+      // throwing inside timers were previously invisible, which made
+      // framework boot failures undiagnosable.  Surface the message.
+      JSValue exc = JS_GetException(ctx);
+      std::string text = "<non-string exception>";
+      if (!JS_IsNull(exc) && !JS_IsUndefined(exc)) {
+        JSValue str = JS_ToString(ctx, exc);
+        const char* s = JS_ToCString(ctx, str);
+        if (s != nullptr) {
+          text = s;
+        }
+        JS_FreeCString(ctx, s);
+        JS_FreeValue(ctx, str);
+      }
+      JS_FreeValue(ctx, exc);
+      if (!text.empty()) {
+        NEKO_LOG_WARNING("timer callback error: " + text);
+      }
     } else {
       JS_FreeValue(ctx, result);
     }
