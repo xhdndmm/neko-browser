@@ -80,6 +80,32 @@ void DisplayList::BorderRect(float x,
   commands_.push_back(std::move(command));
 }
 
+void DisplayList::DrawBoxShadow(float x,
+                                float y,
+                                float width,
+                                float height,
+                                float radius,
+                                float offset_x,
+                                float offset_y,
+                                float blur,
+                                float spread,
+                                css::Color color)
+{
+  DrawCommand command;
+  command.type = CommandType::kDrawBoxShadow;
+  command.x = x;
+  command.y = y;
+  command.width = width;
+  command.height = height;
+  command.radius = radius;
+  command.shadow_offset_x = offset_x;
+  command.shadow_offset_y = offset_y;
+  command.shadow_blur = blur;
+  command.shadow_spread = spread;
+  command.color = color;
+  commands_.push_back(std::move(command));
+}
+
 void DisplayList::DrawText(float x,
                            float y,
                            std::string text,
@@ -185,6 +211,10 @@ void DisplayList::Scale(float factor)
     command.border_bottom *= factor;
     command.border_left *= factor;
     command.font_size *= factor;
+    command.shadow_offset_x *= factor;
+    command.shadow_offset_y *= factor;
+    command.shadow_blur *= factor;
+    command.shadow_spread *= factor;
   }
 }
 

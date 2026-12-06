@@ -1479,11 +1479,10 @@ TEST(StyleTest, NestedMinMaxClampInsideCalc)
   // min(151px, max(calc(27vh - 123px), 79px)) and the search area with
   // calc(76px + min(max(3vh, 18.5px), 50.5px)); both used to be dropped,
   // leaving margin-top at 0.
-  auto doc = MakeDoc(
-      "<style>#a { margin-top: min(151px, max(calc(27vh - 123px), 79px)); }"
-      "#b { width: calc(76px + min(max(3vh, 18.5px), 50.5px)); }"
-      "#c { height: max(10px, min(50px, 30px)); }</style>"
-      "<body><div id=a>a</div><div id=b>b</div><div id=c>c</div></body>");
+  auto doc = MakeDoc("<style>#a { margin-top: min(151px, max(calc(27vh - 123px), 79px)); }"
+                     "#b { width: calc(76px + min(max(3vh, 18.5px), 50.5px)); }"
+                     "#c { height: max(10px, min(50px, 30px)); }</style>"
+                     "<body><div id=a>a</div><div id=b>b</div><div id=c>c</div></body>");
   StyleEngine engine;
   engine.ApplyStyles(*doc);
 
@@ -1699,6 +1698,62 @@ TEST(StyleTest, BorderRadiusParses)
   ASSERT_TRUE(b.border_radius.has_value());
   EXPECT_TRUE(b.border_radius.value().percent);
   EXPECT_FLOAT_EQ(b.border_radius.value().value, 50.0f);
+}
+
+TEST(StyleTest, BoxShadowParses)
+{
+  // CSS Backgrounds 3 §7.2.1: `none | <shadow>#`, where a shadow is
+  // `[<length>{2,4} <color>?]` (the color may come first).
+  auto doc = MakeDoc("<style>#a { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1); }"
+                     "#b { color: rgb(255, 0, 0); box-shadow: 1px 1px; }"
+                     "#c { box-shadow: 1px 2px 3px 4px blue, 5px 6px red; }"
+                     "#d { box-shadow: none; }"
+                     "#e { box-shadow: 0 0 inset black; }"
+                     "#f { box-shadow: 10% 10px black; }"
+                     "#g { box-shadow: 0 2px -1px black; }"
+                     "#h { box-shadow: 0 1em 2rem #00ff00; }</style>"
+                     "<body><div id=a>a</div><div id=b>b</div><div id=c>c</div><div id=d>d</div>"
+                     "<div id=e>e</div><div id=f>f</div><div id=g>g</div><div id=h>h</div></body>");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+
+  const ComputedStyle& a = Style(engine, *doc, "#a");
+  ASSERT_EQ(a.box_shadows.size(), 1u);
+  EXPECT_FLOAT_EQ(a.box_shadows[0].offset_x, 0.0f);
+  EXPECT_FLOAT_EQ(a.box_shadows[0].offset_y, 2.0f);
+  EXPECT_FLOAT_EQ(a.box_shadows[0].blur, 10.0f);
+  EXPECT_FLOAT_EQ(a.box_shadows[0].spread, 0.0f);
+  EXPECT_EQ(a.box_shadows[0].color, (css::Color{0, 0, 0, 26}));
+
+  // Missing color = currentColor; missing blur/spread = 0.
+  const ComputedStyle& b = Style(engine, *doc, "#b");
+  ASSERT_EQ(b.box_shadows.size(), 1u);
+  EXPECT_FLOAT_EQ(b.box_shadows[0].offset_x, 1.0f);
+  EXPECT_FLOAT_EQ(b.box_shadows[0].offset_y, 1.0f);
+  EXPECT_FLOAT_EQ(b.box_shadows[0].blur, 0.0f);
+  EXPECT_EQ(b.box_shadows[0].color, (css::Color{255, 0, 0, 255}));
+
+  // Declaration order is kept (the first shadow paints on top).
+  const ComputedStyle& c = Style(engine, *doc, "#c");
+  ASSERT_EQ(c.box_shadows.size(), 2u);
+  EXPECT_FLOAT_EQ(c.box_shadows[0].blur, 3.0f);
+  EXPECT_FLOAT_EQ(c.box_shadows[0].spread, 4.0f);
+  EXPECT_EQ(c.box_shadows[0].color, (css::Color{0, 0, 255, 255}));
+  EXPECT_FLOAT_EQ(c.box_shadows[1].offset_x, 5.0f);
+  EXPECT_FLOAT_EQ(c.box_shadows[1].offset_y, 6.0f);
+
+  EXPECT_TRUE(Style(engine, *doc, "#d").box_shadows.empty());
+  // Unsupported/invalid values are ignored like any invalid declaration:
+  // inset (not modelled), percentage lengths and a negative blur.
+  EXPECT_TRUE(Style(engine, *doc, "#e").box_shadows.empty());
+  EXPECT_TRUE(Style(engine, *doc, "#f").box_shadows.empty());
+  EXPECT_TRUE(Style(engine, *doc, "#g").box_shadows.empty());
+
+  // Font-relative lengths resolve against the element's font size.
+  const ComputedStyle& h = Style(engine, *doc, "#h");
+  ASSERT_EQ(h.box_shadows.size(), 1u);
+  EXPECT_FLOAT_EQ(h.box_shadows[0].offset_y, 16.0f);
+  EXPECT_FLOAT_EQ(h.box_shadows[0].blur, 32.0f);
 }
 
 TEST(StyleTest, LinkPseudoClassOverridesUaUnderline)

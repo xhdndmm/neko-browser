@@ -144,6 +144,7 @@ private:
   void DrawText8x8(const DrawCommand& command);
   void DrawTextFreetype(const DrawCommand& command);
   void DrawImage(const DrawCommand& command);
+  void DrawBoxShadow(const DrawCommand& command);
   // Executes commands[begin, end) into this rasterizer.  Shared by Rasterize()
   // and the kPushGroup recursion.
   void

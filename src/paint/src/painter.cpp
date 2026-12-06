@@ -529,8 +529,39 @@ void Painter::CollectUnits(const layout::LayoutBox& box,
   visit(box);
 }
 
+// Outer box-shadows (CSS Backgrounds 3 §7.2): painted below the element's
+// own background/border, last-declared first so the first shadow ends up on
+// top.  The shadow follows border-radius; a fully transparent shadow is
+// skipped (it is a no-op and would still cost a raster pass).
+void PaintBoxShadows(const layout::LayoutBox& box, DisplayList& list)
+{
+  if (box.style.box_shadows.empty()) {
+    return;
+  }
+  const float radius = box.style.border_radius.has_value()
+                           ? ResolveBorderRadius(box.style.border_radius.value(), box.width)
+                           : 0.0F;
+  for (auto it = box.style.box_shadows.rbegin(); it != box.style.box_shadows.rend(); ++it) {
+    const style::BoxShadow& shadow = *it;
+    if (shadow.color.a == 0) {
+      continue;
+    }
+    list.DrawBoxShadow(box.x,
+                       box.y,
+                       box.width,
+                       box.height,
+                       radius,
+                       shadow.offset_x,
+                       shadow.offset_y,
+                       shadow.blur,
+                       shadow.spread,
+                       shadow.color);
+  }
+}
+
 void Painter::PaintBoxSelf(const layout::LayoutBox& box, DisplayList& list) const
 {
+  PaintBoxShadows(box, list);
   if (HasNativeButtonAppearance(box)) {
     // Native button look: buttonface background + outset border as the
     // default decorations.  Author background-color/border-color

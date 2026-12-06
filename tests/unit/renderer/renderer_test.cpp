@@ -163,6 +163,40 @@ TEST(PageTest, RasterizeProducesImage)
   EXPECT_EQ(image.pixels()[offset + 2], 0);
 }
 
+TEST(PageTest, BoxShadowPaintsSoftShadowAroundTheBox)
+{
+  // End to end: box-shadow is parsed, becomes a paint command and rasterizes
+  // as a soft shadow below the box (CSS Backgrounds 3 §7.2).
+  Page page;
+  ASSERT_TRUE(page.LoadHtml("<body style=\"margin:0;padding:20px;background-color:#ffffff\">"
+                            "<div style=\"width:40px;height:20px;"
+                            "background-color:#ffffff;box-shadow:0 6px 6px #000000\">"
+                            "</div></body>")
+                  .has_value());
+  page.Layout(120, 80);
+  paint::Rasterizer image = page.Rasterize(120, 80);
+  const auto pixel = [&](int x, int y) {
+    const std::size_t offset = (static_cast<std::size_t>(y) * 120 + x) * 4;
+    return std::array<uint8_t, 4>{image.pixels()[offset],
+                                  image.pixels()[offset + 1],
+                                  image.pixels()[offset + 2],
+                                  image.pixels()[offset + 3]};
+  };
+  // The box (20,20)-(60,40) is white and covers the shadow behind it; above it
+  // nothing was painted.
+  EXPECT_EQ(pixel(40, 10), (std::array<uint8_t, 4>{255, 255, 255, 255}));
+  EXPECT_EQ(pixel(40, 30), (std::array<uint8_t, 4>{255, 255, 255, 255}));
+  // Just below the box the shadow darkens the background...
+  const auto near = pixel(40, 43);
+  EXPECT_LT(near[0], 255) << "shadow must paint below the box";
+  // ...and it fades with distance (blur).
+  const auto mid = pixel(40, 48);
+  const auto far = pixel(40, 55);
+  EXPECT_LT(near[0], mid[0]);
+  EXPECT_LT(mid[0], far[0]);
+  EXPECT_EQ(far[0], 255) << "beyond the blur support nothing is painted";
+}
+
 TEST(PageTest, InlineSvgRasterizesIntoItsBox)
 {
   // Inline SVG is a replaced element: the renderer rasterizes the subtree

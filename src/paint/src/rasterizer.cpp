@@ -73,6 +73,63 @@ css::Color SampleGradient(const std::vector<style::LinearGradientStop>& stops, f
   return stops.back().color;
 }
 
+// One separable box-blur pass over an 8-bit alpha mask.  Used three times per
+// axis to approximate the Gaussian of a CSS box-shadow blur (see
+// Rasterizer::DrawBoxShadow).
+void BoxBlurPass(const std::vector<uint8_t>& src,
+                 std::vector<uint8_t>& dst,
+                 int width,
+                 int height,
+                 int radius,
+                 bool horizontal)
+{
+  if (radius <= 0) {
+    dst = src;
+    return;
+  }
+  const int window = 2 * radius + 1;
+  if (horizontal) {
+    for (int y = 0; y < height; ++y) {
+      const uint8_t* s = src.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
+      uint8_t* d = dst.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
+      int sum = 0;
+      for (int x = 0; x <= radius && x < width; ++x) {
+        sum += s[x];
+      }
+      for (int x = 0; x < width; ++x) {
+        d[x] = static_cast<uint8_t>((sum + window / 2) / window);
+        const int add = x + radius + 1;
+        const int sub = x - radius;
+        if (add < width) {
+          sum += s[add];
+        }
+        if (sub >= 0) {
+          sum -= s[sub];
+        }
+      }
+    }
+    return;
+  }
+  for (int x = 0; x < width; ++x) {
+    int sum = 0;
+    for (int y = 0; y <= radius && y < height; ++y) {
+      sum += src[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + x];
+    }
+    for (int y = 0; y < height; ++y) {
+      dst[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + x] =
+          static_cast<uint8_t>((sum + window / 2) / window);
+      const int add = y + radius + 1;
+      const int sub = y - radius;
+      if (add < height) {
+        sum += src[static_cast<std::size_t>(add) * static_cast<std::size_t>(width) + x];
+      }
+      if (sub >= 0) {
+        sum -= src[static_cast<std::size_t>(sub) * static_cast<std::size_t>(width) + x];
+      }
+    }
+  }
+}
+
 // Blends a source color onto a destination pixel using integer fixed-point
 // math (the floating-point reference algorithm produces the same result up to
 // rounding, without per-pixel float conversions).
@@ -360,6 +417,9 @@ void Rasterizer::ExecuteCommands(const std::vector<DrawCommand>& commands,
       break;
     case CommandType::kBorderRect:
       DrawBorder(command);
+      break;
+    case CommandType::kDrawBoxShadow:
+      DrawBoxShadow(command);
       break;
     case CommandType::kDrawText:
       DrawText(command);
@@ -893,6 +953,126 @@ void Rasterizer::DrawImage(const DrawCommand& command)
           std::min(img.width - 1, static_cast<int>((static_cast<float>(px) - dst_x) / dst_w * iw));
       const std::size_t so = static_cast<std::size_t>(src_x) * 4;
       const css::Color pixel{row[so], row[so + 1], row[so + 2], row[so + 3]};
+      const std::size_t offset = BandOffset(px, py);
+      BlendPixel(pixels_data_[offset],
+                 pixels_data_[offset + 1],
+                 pixels_data_[offset + 2],
+                 pixels_data_[offset + 3],
+                 pixel);
+    }
+  }
+}
+
+void Rasterizer::DrawBoxShadow(const DrawCommand& command)
+{
+  const float blur = std::max(0.0f, command.shadow_blur);
+  const float spread = command.shadow_spread;
+  if (command.color.a == 0) {
+    return;
+  }
+  // Shadow shape: the border box shifted by the offsets, then inflated by
+  // |spread| (CSS Backgrounds 3 §7.2.1).  Buffer coordinates (scroll applied).
+  const float sx = command.x + command.shadow_offset_x - spread;
+  const float sy = command.y + command.shadow_offset_y - spread - scroll_offset_;
+  const float sw = command.width + 2.0f * spread;
+  const float sh = command.height + 2.0f * spread;
+  if (sw <= 0.0f || sh <= 0.0f) {
+    return;
+  }
+  const float radius = std::min(std::max(0.0f, command.radius + spread), std::min(sw, sh) / 2.0f);
+
+  // CSS blur radius: the shadow is blurred with a Gaussian of standard
+  // deviation blur/2 (CSS Backgrounds 3 §7.2.1).  APPROXIMATION: three
+  // separable box blurs of radius r have variance 3*((2r+1)^2-1)/12, which
+  // equals sigma^2 for 2r+1 ~= 2*sigma, i.e. r ~= blur/2.  The box blur is
+  // used because it is O(1) per pixel per pass; a true Gaussian would be
+  // O(blur) per pixel.
+  const int r = blur > 0.0f ? std::max(1, static_cast<int>(std::lround(blur / 2.0f))) : 0;
+
+  // Visible region in buffer coordinates: buffer ∩ band ∩ active clip.
+  int vx0 = 0;
+  int vy0 = 0;
+  int vx1 = width_;
+  int vy1 = height_;
+  if (!clips_.empty()) {
+    const ClipRect& c = clips_.back();
+    vx0 = std::max(vx0, static_cast<int>(std::ceil(c.x)));
+    vx1 = std::min(vx1, static_cast<int>(std::ceil(c.x2)));
+    vy0 = std::max(vy0, static_cast<int>(std::ceil(c.y - scroll_offset_)));
+    vy1 = std::min(vy1, static_cast<int>(std::ceil(c.y2 - scroll_offset_)));
+  }
+  ClampToBand(vy0, vy1);
+  if (vx0 >= vx1 || vy0 >= vy1) {
+    return;
+  }
+
+  // Mask covering the visible region plus the blur radius on every side: a
+  // blurred pixel only depends on sources within that distance, so pixels
+  // outside this window cannot contribute to anything visible.
+  const int mx0 = std::max(0, vx0 - r);
+  const int my0 = std::max(0, vy0 - r);
+  const int mx1 = std::min(width_, vx1 + r);
+  const int my1 = std::min(height_, vy1 + r);
+  const int mw = mx1 - mx0;
+  const int mh = my1 - my0;
+  if (mw <= 0 || mh <= 0) {
+    return;
+  }
+  std::vector<uint8_t> mask(static_cast<std::size_t>(mw) * static_cast<std::size_t>(mh), 0);
+
+  // Binary coverage of the rounded rect at pixel centres.
+  const float left = sx + radius;
+  const float right = sx + sw - radius;
+  const float top = sy + radius;
+  const float bottom = sy + sh - radius;
+  const float radius_sq = radius * radius;
+  for (int py = my0; py < my1; ++py) {
+    const float cy = static_cast<float>(py) + 0.5f;
+    uint8_t* row = mask.data() + static_cast<std::size_t>(py - my0) * static_cast<std::size_t>(mw);
+    for (int px = mx0; px < mx1; ++px) {
+      const float cx = static_cast<float>(px) + 0.5f;
+      // Inside the shadow rect, and -- in a corner region -- inside the
+      // corner's quarter circle.
+      bool inside = cx >= sx && cx <= sx + sw && cy >= sy && cy <= sy + sh;
+      if (inside && cx < left && cy < top) {
+        const float dx = cx - left;
+        const float dy = cy - top;
+        inside = dx * dx + dy * dy <= radius_sq;
+      } else if (inside && cx > right && cy < top) {
+        const float dx = cx - right;
+        const float dy = cy - top;
+        inside = dx * dx + dy * dy <= radius_sq;
+      } else if (inside && cx < left && cy > bottom) {
+        const float dx = cx - left;
+        const float dy = cy - bottom;
+        inside = dx * dx + dy * dy <= radius_sq;
+      } else if (inside && cx > right && cy > bottom) {
+        const float dx = cx - right;
+        const float dy = cy - bottom;
+        inside = dx * dx + dy * dy <= radius_sq;
+      }
+      row[px - mx0] = inside ? 255 : 0;
+    }
+  }
+
+  if (r > 0) {
+    std::vector<uint8_t> scratch(mask.size(), 0);
+    for (int pass = 0; pass < 3; ++pass) {
+      BoxBlurPass(mask, scratch, mw, mh, r, /*horizontal=*/true);
+      BoxBlurPass(scratch, mask, mw, mh, r, /*horizontal=*/false);
+    }
+  }
+
+  for (int py = vy0; py < vy1; ++py) {
+    const uint8_t* row =
+        mask.data() + static_cast<std::size_t>(py - my0) * static_cast<std::size_t>(mw);
+    for (int px = vx0; px < vx1; ++px) {
+      const unsigned alpha = row[px - mx0];
+      if (alpha == 0) {
+        continue;
+      }
+      css::Color pixel = command.color;
+      pixel.a = static_cast<uint8_t>((static_cast<unsigned>(pixel.a) * alpha + 127u) / 255u);
       const std::size_t offset = BandOffset(px, py);
       BlendPixel(pixels_data_[offset],
                  pixels_data_[offset + 1],

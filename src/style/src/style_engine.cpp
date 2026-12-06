@@ -2,6 +2,7 @@
 
 #include "neko/base/logging.h"
 #include "neko/base/string_util.h"
+#include "neko/css/color.h"
 #include "neko/css/parser.h"
 #include "neko/css/selector.h"
 #include "neko/css/stylesheet.h"
@@ -222,6 +223,58 @@ std::vector<std::string> SplitWhitespace(std::string_view value)
     }
     if (i > start) {
       parts.emplace_back(value.substr(start, i - start));
+    }
+  }
+  return parts;
+}
+
+// Splits |value| on top-level commas: commas inside a function
+// ("rgba(0, 0, 0, .1)") stay part of their argument.
+std::vector<std::string_view> SplitTopLevelCommas(std::string_view value)
+{
+  std::vector<std::string_view> parts;
+  std::size_t start = 0;
+  int depth = 0;
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    const char c = value[i];
+    if (c == '(') {
+      ++depth;
+    } else if (c == ')' && depth > 0) {
+      --depth;
+    } else if (c == ',' && depth == 0) {
+      parts.push_back(value.substr(start, i - start));
+      start = i + 1;
+    }
+  }
+  parts.push_back(value.substr(start));
+  return parts;
+}
+
+// Splits on whitespace outside parentheses, so "0 2px 10px rgba(0, 0, 0, .1)"
+// yields four tokens rather than seven.
+std::vector<std::string_view> SplitWhitespaceTopLevel(std::string_view value)
+{
+  std::vector<std::string_view> parts;
+  std::size_t i = 0;
+  while (i < value.size()) {
+    while (i < value.size() && (value[i] == ' ' || value[i] == '\t')) {
+      ++i;
+    }
+    const std::size_t start = i;
+    int depth = 0;
+    while (i < value.size()) {
+      const char c = value[i];
+      if (c == '(') {
+        ++depth;
+      } else if (c == ')' && depth > 0) {
+        --depth;
+      } else if (depth == 0 && (c == ' ' || c == '\t')) {
+        break;
+      }
+      ++i;
+    }
+    if (i > start) {
+      parts.push_back(value.substr(start, i - start));
     }
   }
   return parts;
@@ -526,8 +579,7 @@ struct CalcParser
     const auto function_name = [&](const char* name) {
       std::size_t n = 0;
       while (name[n] != '\0') {
-        if (i + n >= s.size() ||
-            std::tolower(static_cast<unsigned char>(s[i + n])) != name[n]) {
+        if (i + n >= s.size() || std::tolower(static_cast<unsigned char>(s[i + n])) != name[n]) {
           return false;
         }
         ++n;
@@ -571,8 +623,7 @@ struct CalcParser
         if (args->size() != 3) {
           return std::nullopt;
         }
-        out.offset =
-            std::max((*args)[0].offset, std::min((*args)[1].offset, (*args)[2].offset));
+        out.offset = std::max((*args)[0].offset, std::min((*args)[1].offset, (*args)[2].offset));
       } else {
         out.offset = (*args)[0].offset;
         for (std::size_t k = 1; k < args->size(); ++k) {
@@ -3162,9 +3213,9 @@ void StyleEngine::ComputeElement(dom::Element& element,
     std::array<SizeSpec*, 4> targets = {
         &out.margin_top, &out.margin_right, &out.margin_bottom, &out.margin_left};
     std::array<bool*, 4> auto_targets = {&out.margin_top_auto,
-                                        &out.margin_right_auto,
-                                        &out.margin_bottom_auto,
-                                        &out.margin_left_auto};
+                                         &out.margin_right_auto,
+                                         &out.margin_bottom_auto,
+                                         &out.margin_left_auto};
     static constexpr std::array<const char*, 4> kNames = {
         "margin-top", "margin-right", "margin-bottom", "margin-left"};
     for (std::size_t side = 0; side < targets.size(); ++side) {
@@ -3566,6 +3617,77 @@ void StyleEngine::ComputeElement(dom::Element& element,
       out.border_radius = inherited.border_radius;
     } else if (const std::optional<SizeSpec> spec = ParseSize(d->value, size_ctx)) {
       out.border_radius = spec.value();
+    }
+  }
+
+  // box-shadow (CSS Backgrounds 3 §7.2.1): a comma-separated list of outer
+  // shadows, each `[<length>{2,4} <color>?]` (the color may come first).
+  // Runs after `color` so the default currentColor is the element's own.
+  if (const css::Declaration* d = find("box-shadow")) {
+    out.box_shadows.clear();
+    // em/vw lengths fold to px at parse time; percentages are not legal in a
+    // shadow and invalidate the declaration, as does `inset` (not modelled).
+    const auto length = [&](std::string_view text) -> std::optional<float> {
+      const std::optional<SizeSpec> spec = ParseSize(std::string(text), size_ctx);
+      if (!spec.has_value() || spec->percent || spec->is_extremum || spec->is_clamp ||
+          (spec->is_calc && spec->calc.percent != 0)) {
+        return std::nullopt;
+      }
+      return ResolveSpec(spec.value(), 0);
+    };
+    std::vector<BoxShadow> shadows;
+    bool valid = base::ToLower(std::string(base::Trim(d->value))) != "none";
+    for (std::string_view part : SplitTopLevelCommas(d->value)) {
+      if (!valid) {
+        break;
+      }
+      BoxShadow shadow;
+      shadow.color = out.color.value_or(css::Color{0, 0, 0, 255});
+      int lengths = 0;
+      for (std::string_view token : SplitWhitespaceTopLevel(part)) {
+        const std::string lower = base::ToLower(std::string(token));
+        if (lower == "inset") {
+          valid = false; // inset shadows are not modelled
+          break;
+        }
+        if (lower == "currentcolor") {
+          shadow.color = out.color.value_or(css::Color{0, 0, 0, 255});
+          continue;
+        }
+        if (const std::optional<css::Color> color = css::ParseColor(token)) {
+          shadow.color = color.value();
+          continue;
+        }
+        const std::optional<float> px = length(token);
+        if (!px.has_value() || lengths >= 4) {
+          valid = false;
+          break;
+        }
+        switch (lengths) {
+        case 0:
+          shadow.offset_x = px.value();
+          break;
+        case 1:
+          shadow.offset_y = px.value();
+          break;
+        case 2:
+          shadow.blur = px.value();
+          break;
+        default:
+          shadow.spread = px.value();
+          break;
+        }
+        ++lengths;
+      }
+      if (lengths < 2 || shadow.blur < 0) {
+        valid = false;
+      }
+      if (valid) {
+        shadows.push_back(shadow);
+      }
+    }
+    if (valid) {
+      out.box_shadows = std::move(shadows);
     }
   }
 

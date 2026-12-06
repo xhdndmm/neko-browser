@@ -244,6 +244,22 @@ struct SizeSpec
   bool operator==(const SizeSpec&) const = default;
 };
 
+// One outer box-shadow (CSS Backgrounds 3 §7.2).  Lengths are resolved to px
+// at style time (em/rem/vw/vh fold into the offset); percentages are not
+// legal for shadows and invalidate the declaration.  The list paints in
+// declaration order, so the first shadow ends up on top.  `inset` is not
+// modelled: a declaration containing it is treated as invalid and ignored.
+struct BoxShadow
+{
+  float offset_x = 0;
+  float offset_y = 0;
+  float blur = 0;
+  float spread = 0;
+  css::Color color{0, 0, 0, 255};
+
+  bool operator==(const BoxShadow&) const = default;
+};
+
 // grid-auto-flow (CSS Grid Layout 1 §7.1): the placement direction for
 // auto-placed items, plus the dense backfill flag.
 enum class GridAutoFlow
@@ -443,6 +459,10 @@ struct ComputedStyle
   // border-radius: a single radius applied to all corners (a percentage
   // resolves against the box width at paint time).  nullopt = square corners.
   std::optional<SizeSpec> border_radius;
+
+  // box-shadow: outer shadows in declaration order (the first one paints on
+  // top).  Empty = none.
+  std::vector<BoxShadow> box_shadows;
 
   // Native widget look (CSS-UI-4 §7.2).  Initial value: none.
   Appearance appearance = Appearance::kNone;

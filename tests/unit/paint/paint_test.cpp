@@ -51,6 +51,40 @@ TEST(RasterizerTest, FillRect)
   EXPECT_EQ(Pixel(image, 15, 15), (css::Color{255, 255, 255, 255}));
 }
 
+TEST(RasterizerTest, BoxShadowSharpUsesOffsetAndSpread)
+{
+  Rasterizer image(40, 40);
+  image.Clear(css::Color{255, 255, 255, 255});
+  DisplayList list;
+  // No blur: shape = border box (10,10 16x16) offset by (4,4), spread 4 ->
+  // (10,10)-(34,34).
+  list.DrawBoxShadow(10, 10, 16, 16, 0, 4, 4, 0, 4, css::Color{0, 0, 0, 255});
+  image.Rasterize(list);
+
+  EXPECT_EQ(Pixel(image, 20, 20), (css::Color{0, 0, 0, 255})) << "inside the shadow shape";
+  EXPECT_EQ(Pixel(image, 32, 32), (css::Color{0, 0, 0, 255})) << "spread reaches the edge";
+  EXPECT_EQ(Pixel(image, 8, 8), (css::Color{255, 255, 255, 255})) << "outside the offset box";
+  EXPECT_EQ(Pixel(image, 36, 36), (css::Color{255, 255, 255, 255}));
+}
+
+TEST(RasterizerTest, BoxShadowWithZeroOffsetRingsTheBox)
+{
+  Rasterizer image(40, 40);
+  image.Clear(css::Color{255, 255, 255, 255});
+  DisplayList list;
+  list.DrawBoxShadow(15, 15, 10, 10, 0, 0, 0, 6, 0, css::Color{0, 0, 0, 255});
+  image.Rasterize(list);
+
+  // Centred shadow: symmetric around the box, fading with distance.
+  const css::Color near_top = Pixel(image, 20, 11);
+  const css::Color far_top = Pixel(image, 20, 6);
+  EXPECT_LT(near_top.r, far_top.r);
+  EXPECT_LT(far_top.r, 255);
+  // The shape is symmetric: mirror pixels (box centred at 20,20) agree.
+  EXPECT_EQ(Pixel(image, 20, 11).r, Pixel(image, 20, 28).r);
+  EXPECT_EQ(Pixel(image, 11, 20).r, Pixel(image, 28, 20).r);
+}
+
 TEST(RasterizerTest, SetScrollOffset)
 {
   Rasterizer image(20, 20);

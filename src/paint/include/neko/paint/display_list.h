@@ -24,6 +24,7 @@ enum class CommandType
   // premultiplied sRGB by the rasterizer.
   kFillLinearGradient,
   kBorderRect,
+  kDrawBoxShadow,
   kDrawText,
   kDrawImage,
   kPushClip, // clip subsequent commands to the rect until kPopClip
@@ -81,6 +82,15 @@ struct DrawCommand
   // Image for kDrawImage: drawn into (x, y, width, height) per |object_fit|.
   const image::Image* image = nullptr;
   style::ObjectFit object_fit = style::ObjectFit::kFill;
+
+  // kDrawBoxShadow: x/y/width/height/radius are the element's border box;
+  // the shadow shape is that box shifted by (shadow_offset_x,
+  // shadow_offset_y), inflated by |shadow_spread| and blurred by
+  // |shadow_blur| (Gaussian sigma = blur / 2, approximated by box blurs).
+  float shadow_offset_x = 0;
+  float shadow_offset_y = 0;
+  float shadow_blur = 0;
+  float shadow_spread = 0;
 };
 
 // A sequence of retained paint commands, built from the layout tree.
@@ -105,6 +115,20 @@ public:
                   float bottom,
                   float left,
                   css::Color color);
+  // Outer box-shadow (CSS Backgrounds 3 §7.2): a rounded rect the size of the
+  // border box (x, y, width, height, radius), shifted by (offset_x, offset_y),
+  // inflated by |spread| and blurred by |blur|.  Painted below the element's
+  // background.
+  void DrawBoxShadow(float x,
+                     float y,
+                     float width,
+                     float height,
+                     float radius,
+                     float offset_x,
+                     float offset_y,
+                     float blur,
+                     float spread,
+                     css::Color color);
   void DrawText(float x,
                 float y,
                 std::string text,
