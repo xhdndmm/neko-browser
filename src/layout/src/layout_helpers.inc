@@ -802,7 +802,13 @@ void LayoutLines(std::vector<InlineItem>& items,
         collapsed.push_back(c);
       }
       if (!collapsed.empty()) {
-        add_word(collapsed, style, item.element, selector);
+        // CSS Text 3 §3: nowrap collapses whitespace but never wraps, even
+        // when the run starts after an atomic inline box and overflows the
+        // line.  add_word() defaults to may_wrap=true; passing that default
+        // flushed the preceding content into its own line and moved the text
+        // to a second, often clipped line (baidu.com's hot-search titles
+        // after the rank-number inline block disappeared entirely).
+        add_word(collapsed, style, item.element, selector, /*may_wrap=*/false);
       }
       continue;
     }

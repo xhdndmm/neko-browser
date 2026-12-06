@@ -464,6 +464,27 @@ TEST(LayoutTest, NowrapCollapsesWhitespace)
   EXPECT_EQ(joined, "alpha beta gamma");
 }
 
+TEST(LayoutTest, NowrapAfterAtomicInlineBoxDoesNotWrapToSecondLine)
+{
+  // white-space: nowrap must overflow the line, never create a second one.
+  // baidu.com's hot-search rows put the rank in an inline block before a
+  // nowrap title; a too-wide title used to be flushed onto a second line and
+  // then lost completely to the row's overflow:hidden / fixed height.
+  Page page = Build("<body><div style=\"width: 100px\">"
+                    "<span style=\"display:inline-block;width:40px;height:12px\"></span>"
+                    "<span style=\"white-space:nowrap\">abcdefghijklmnopqrstuvwxyz</span>"
+                    "</div></body>");
+  const LayoutBox* div = FindBox(*page.root, "div", *page.doc);
+  ASSERT_NE(div, nullptr);
+  ASSERT_EQ(div->lines.size(), 1u);
+  ASSERT_EQ(div->lines[0].boxes.size(), 1u);
+  ASSERT_EQ(div->lines[0].runs.size(), 1u);
+  EXPECT_EQ(div->lines[0].runs[0].text, "abcdefghijklmnopqrstuvwxyz");
+  // The run starts after the atomic box and is allowed to overflow.
+  EXPECT_GE(div->lines[0].runs[0].x, 40.0f);
+  EXPECT_GT(div->lines[0].runs[0].width, 60.0f);
+}
+
 TEST(LayoutTest, ExplicitHeight)
 {
   Page page = Build("<body><div style=\"height: 100px\">x</div></body>");
