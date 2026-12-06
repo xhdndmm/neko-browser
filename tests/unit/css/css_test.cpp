@@ -370,6 +370,47 @@ TEST(CssSelectorTest, NotPseudoClass)
   EXPECT_TRUE(MatchesSelector(*main, ParseSelectorList("div:not(#other)")[0]));
 }
 
+TEST(CssSelectorTest, HasPseudoClass)
+{
+  // :has(<relative selector list>) (Selectors 4 §4.5) -- Baidu's pages use it
+  // heavily (html:has(.feed-list-wrapper), .mnav:has(.s-top-ai-tab-container)).
+  auto doc = MakeTree();
+  dom::Element* main = ById(*doc, "main");
+  dom::Element* body = dom::QuerySelector(*doc, "body");
+  ASSERT_NE(main, nullptr);
+  ASSERT_NE(body, nullptr);
+
+  const auto matches = [](const dom::Element& element, const char* selector) {
+    const std::vector<ComplexSelector> list = ParseSelectorList(selector);
+    EXPECT_EQ(list.size(), 1u) << selector;
+    return !list.empty() && MatchesSelector(element, list[0]);
+  };
+
+  // Descendant argument.
+  EXPECT_TRUE(matches(*main, "div:has(p)"));
+  EXPECT_TRUE(matches(*main, "div:has(.note)"));
+  EXPECT_FALSE(matches(*main, "div:has(ul)"));
+  // The anchor itself must not count as a descendant.
+  EXPECT_FALSE(matches(*main, "div:has(#main)"));
+
+  // Relative combinators: child, next sibling, subsequent sibling.
+  EXPECT_TRUE(matches(*main, "div:has(> p)"));
+  EXPECT_TRUE(matches(*main, "div:has(> p > span)"));
+  EXPECT_FALSE(matches(*main, "div:has(> span)"));
+  EXPECT_TRUE(matches(*main, "div:has(p + p)"));
+  EXPECT_TRUE(matches(*main, "div:has(p ~ p)"));
+
+  // A selector list argument matches when any part does.
+  EXPECT_TRUE(matches(*main, "div:has(ul, span)"));
+  // Combined with :not(), as Baidu writes it.
+  EXPECT_TRUE(matches(*body, "body:not(:has(ul))"));
+  EXPECT_FALSE(matches(*body, "body:not(:has(p))"));
+
+  // Specificity of :has() is that of its most specific argument.
+  EXPECT_EQ(SelectorSpecificity(ParseSelectorList("div:has(p)")[0]), (Specificity{0, 0, 2}));
+  EXPECT_EQ(SelectorSpecificity(ParseSelectorList("div:has(#x)")[0]), (Specificity{1, 0, 1}));
+}
+
 TEST(CssSelectorTest, Specificity)
 {
   auto doc = MakeTree();

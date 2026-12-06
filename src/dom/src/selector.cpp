@@ -108,6 +108,8 @@ bool ParseCompound(std::string_view text, CompoundSelector& out);
 bool CompoundMatches(const dom::Element& element,
                      const CompoundSelector& compound,
                      const MatchState* state);
+// :has(<relative selector list>) -- defined after the matcher helpers below.
+bool HasMatches(const dom::Element& element, std::string_view args, const MatchState* state);
 
 // Parses a compound selector (no combinators).
 bool ParseCompound(std::string_view text, CompoundSelector& out)
@@ -212,15 +214,23 @@ bool ParseCompound(std::string_view text, CompoundSelector& out)
       }
       std::string pseudo = pseudo_name;
       if (j < text.size() && text[j] == '(') {
+        // The argument may nest parentheses (:not(:has(ul)), :has(:not(.x))),
+        // so scan to the matching close paren instead of the first one.
         std::size_t k = j + 1;
-        while (k < text.size() && text[k] != ')') {
+        int depth = 1;
+        while (k < text.size() && depth > 0) {
+          if (text[k] == '(') {
+            ++depth;
+          } else if (text[k] == ')') {
+            --depth;
+          }
           ++k;
         }
-        if (k >= text.size()) {
+        if (depth > 0) {
           return false;
         }
-        pseudo += std::string(text.substr(j, k - j + 1));
-        i = k + 1;
+        pseudo += std::string(text.substr(j, k - j));
+        i = k;
       } else {
         i = j;
       }
@@ -650,6 +660,12 @@ bool PseudoClassMatches(const dom::Element& element,
     }
     return !CompoundMatches(element, negated, state);
   }
+  if (pseudo.rfind("has(", 0) == 0 && pseudo.size() >= 5 && pseudo.back() == ')') {
+    // :has(<relative selector list>) (Selectors 4 §4.5).  Baidu's pages use
+    // it heavily (html:has(.feed-list-wrapper), .mnav:has(.s-top-ai-tab...)),
+    // so an unsupported :has() silently dropped many of their rules.
+    return HasMatches(element, std::string_view(pseudo).substr(4, pseudo.size() - 5), state);
+  }
   return false;
 }
 
@@ -735,6 +751,110 @@ bool MatchOnElement(const dom::Element& element,
   return false;
 }
 
+// Calls |visit| for every element related to |element| by |combinator| in the
+// forward (anchor -> related) direction; stops at the first true result.
+// :has() is matched forwards from the anchor, unlike normal selectors, which
+// are matched backwards from their subject.
+template <typename Visit>
+bool AnyDescendant(const dom::Element& element, Visit&& visit)
+{
+  for (dom::Node* child : element.ChildNodes()) {
+    if (child->node_type() != dom::NodeType::kElement) {
+      continue;
+    }
+    const dom::Element& child_element = *static_cast<const dom::Element*>(child);
+    if (visit(child_element) || AnyDescendant(child_element, visit)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+template <typename Visit>
+bool AnyRelated(const dom::Element& element, Combinator combinator, Visit&& visit)
+{
+  switch (combinator) {
+  case Combinator::kChild:
+    for (dom::Node* child : element.ChildNodes()) {
+      if (child->node_type() == dom::NodeType::kElement &&
+          visit(*static_cast<const dom::Element*>(child))) {
+        return true;
+      }
+    }
+    return false;
+  case Combinator::kNextSibling: {
+    const dom::Element* next = NextElementSibling(&element);
+    return next != nullptr && visit(*next);
+  }
+  case Combinator::kSubsequentSibling:
+    for (const dom::Element* sibling = NextElementSibling(&element); sibling != nullptr;
+         sibling = NextElementSibling(sibling)) {
+      if (visit(*sibling)) {
+        return true;
+      }
+    }
+    return false;
+  case Combinator::kDescendant:
+    break;
+  }
+  return AnyDescendant(element, visit);
+}
+
+// Matches |selector| forwards starting at |current| (which already matched
+// compounds[index]), following combinators towards the right.
+bool MatchRelativeFrom(const dom::Element& current,
+                       const ComplexSelector& selector,
+                       std::size_t index,
+                       const MatchState* state)
+{
+  if (index + 1 >= selector.compounds.size()) {
+    return true;
+  }
+  const Combinator combinator = selector.combinators[index];
+  return AnyRelated(current, combinator, [&](const dom::Element& candidate) {
+    return CompoundMatches(candidate, selector.compounds[index + 1], state) &&
+           MatchRelativeFrom(candidate, selector, index + 1, state);
+  });
+}
+
+bool HasMatches(const dom::Element& element, std::string_view args, const MatchState* state)
+{
+  for (std::string_view part : SplitOnCommas(args)) {
+    while (!part.empty() && IsWhitespace(part.front())) {
+      part.remove_prefix(1);
+    }
+    while (!part.empty() && IsWhitespace(part.back())) {
+      part.remove_suffix(1);
+    }
+    if (part.empty()) {
+      continue;
+    }
+    Combinator leading = Combinator::kDescendant;
+    if (part.front() == '>') {
+      leading = Combinator::kChild;
+      part.remove_prefix(1);
+    } else if (part.front() == '+') {
+      leading = Combinator::kNextSibling;
+      part.remove_prefix(1);
+    } else if (part.front() == '~') {
+      leading = Combinator::kSubsequentSibling;
+      part.remove_prefix(1);
+    }
+    ComplexSelector selector;
+    if (!ParseComplex(part, selector)) {
+      continue; // an unsupported argument matches nothing
+    }
+    const bool matched = AnyRelated(element, leading, [&](const dom::Element& candidate) {
+      return CompoundMatches(candidate, selector.compounds[0], state) &&
+             MatchRelativeFrom(candidate, selector, 0, state);
+    });
+    if (matched) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void CompoundSpecificity(const CompoundSelector& compound, Specificity& out)
 {
   if (compound.tag.has_value()) {
@@ -745,7 +865,27 @@ void CompoundSpecificity(const CompoundSelector& compound, Specificity& out)
   }
   out.b += static_cast<unsigned>(compound.classes.size());
   out.b += static_cast<unsigned>(compound.attributes.size());
-  out.b += static_cast<unsigned>(compound.pseudo_classes.size());
+  for (const std::string& pseudo : compound.pseudo_classes) {
+    // :has() and :not() take the specificity of their most specific
+    // argument (Selectors 4 §17), not one class like a plain pseudo-class.
+    const bool functional = pseudo.size() >= 5 && pseudo.back() == ')' &&
+                             (pseudo.rfind("has(", 0) == 0 || pseudo.rfind("not(", 0) == 0);
+    if (!functional) {
+      ++out.b;
+      continue;
+    }
+    Specificity best;
+    for (const ComplexSelector& argument :
+         ParseSelectorList(std::string_view(pseudo).substr(4, pseudo.size() - 5))) {
+      const Specificity argument_specificity = SelectorSpecificity(argument);
+      if (best < argument_specificity) {
+        best = argument_specificity;
+      }
+    }
+    out.a += best.a;
+    out.b += best.b;
+    out.c += best.c;
+  }
 }
 
 } // namespace
