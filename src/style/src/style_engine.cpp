@@ -3090,6 +3090,40 @@ void StyleEngine::ComputeElement(dom::Element& element,
   // Each margin side also tracks whether the value was "auto" (only legal for
   // margins).  Auto margins resolve to 0 in normal flow; flex layout uses the
   // flag to distribute free space (CSS Flexbox 1 §8.1).
+  //
+  // A shorthand expands to its longhands at the shorthand's own cascade
+  // priority (CSS Cascade 5 §6.1): `margin` must not overwrite a
+  // `margin-top` that won with higher specificity, a later source position
+  // or !important.  The winners map keeps only the final declaration per
+  // property name, so the shorthand's priority is compared against each
+  // longhand winner here rather than by applying the shorthand blindly.
+  struct DeclPriority
+  {
+    int rank;
+    css::Specificity specificity;
+    int order;
+  };
+  const auto property_priority = [&](std::string_view property) -> std::optional<DeclPriority> {
+    const auto it = winners.find(std::string(property));
+    if (it == winners.end()) {
+      return std::nullopt;
+    }
+    return DeclPriority{cascade_rank(it->second.declaration, it->second.author),
+                        it->second.specificity,
+                        it->second.order};
+  };
+  const auto outranks = [](const DeclPriority& lhs, const std::optional<DeclPriority>& rhs) {
+    if (!rhs.has_value()) {
+      return true;
+    }
+    if (lhs.rank != rhs->rank) {
+      return lhs.rank > rhs->rank;
+    }
+    if (!(lhs.specificity == rhs->specificity)) {
+      return rhs->specificity < lhs.specificity;
+    }
+    return lhs.order > rhs->order;
+  };
   auto set_margin = [&](const char* name, SizeSpec& target, bool& auto_flag) {
     if (const css::Declaration* d = find(name)) {
       const css::CssValue v = css::ParseCssValue(d->value);
@@ -3119,28 +3153,41 @@ void StyleEngine::ComputeElement(dom::Element& element,
   set_padding("padding-left", out.padding_left);
 
   if (const css::Declaration* d = find("margin")) {
+    const DeclPriority shorthand = *property_priority("margin");
     std::array<SizeSpec, 4> sides = {
         out.margin_top, out.margin_right, out.margin_bottom, out.margin_left};
     std::array<bool, 4> auto_flags = {
         out.margin_top_auto, out.margin_right_auto, out.margin_bottom_auto, out.margin_left_auto};
     ApplyMarginShorthand(d->value, size_ctx, sides, auto_flags);
-    out.margin_top = sides[0];
-    out.margin_right = sides[1];
-    out.margin_bottom = sides[2];
-    out.margin_left = sides[3];
-    out.margin_top_auto = auto_flags[0];
-    out.margin_right_auto = auto_flags[1];
-    out.margin_bottom_auto = auto_flags[2];
-    out.margin_left_auto = auto_flags[3];
+    std::array<SizeSpec*, 4> targets = {
+        &out.margin_top, &out.margin_right, &out.margin_bottom, &out.margin_left};
+    std::array<bool*, 4> auto_targets = {&out.margin_top_auto,
+                                        &out.margin_right_auto,
+                                        &out.margin_bottom_auto,
+                                        &out.margin_left_auto};
+    static constexpr std::array<const char*, 4> kNames = {
+        "margin-top", "margin-right", "margin-bottom", "margin-left"};
+    for (std::size_t side = 0; side < targets.size(); ++side) {
+      if (outranks(shorthand, property_priority(kNames[side]))) {
+        *targets[side] = sides[side];
+        *auto_targets[side] = auto_flags[side];
+      }
+    }
   }
   if (const css::Declaration* d = find("padding")) {
+    const DeclPriority shorthand = *property_priority("padding");
     std::array<SizeSpec, 4> sides = {
         out.padding_top, out.padding_right, out.padding_bottom, out.padding_left};
     ApplyBoxShorthand(d->value, size_ctx, sides);
-    out.padding_top = sides[0];
-    out.padding_right = sides[1];
-    out.padding_bottom = sides[2];
-    out.padding_left = sides[3];
+    std::array<SizeSpec*, 4> targets = {
+        &out.padding_top, &out.padding_right, &out.padding_bottom, &out.padding_left};
+    static constexpr std::array<const char*, 4> kNames = {
+        "padding-top", "padding-right", "padding-bottom", "padding-left"};
+    for (std::size_t side = 0; side < targets.size(); ++side) {
+      if (outranks(shorthand, property_priority(kNames[side]))) {
+        *targets[side] = sides[side];
+      }
+    }
   }
 
   // borders.

@@ -408,6 +408,52 @@ TEST(StyleTest, AutoMarginsParseLonghandAndShorthand)
   EXPECT_TRUE(s.margin_left_auto);
 }
 
+TEST(StyleTest, ShorthandDoesNotOverrideHigherPriorityLonghand)
+{
+  // CSS Cascade 5 §6.1: a shorthand expands to its longhands at its own
+  // priority.  Margin/padding used to be applied after the longhands
+  // regardless of specificity, importance or source order, so baidu.com's
+  // `.s-hotsearch-wrapper { margin: 45px auto 0 }` beat the id-specific
+  // margin-top: min(...) rule and moved the hot-search block 34px up.
+  auto doc = MakeDoc("<style>"
+                     "#x { margin-top: 120px; }"
+                     ".cls { margin: 45px auto 0; }"
+                     ".p .y { margin-top: 120px; }"
+                     ".y { margin: 45px auto 0; }"
+                     ".z { margin-top: 30px !important; }"
+                     ".z { margin: 45px auto 0; }"
+                     "#q { padding-top: 40px; }"
+                     ".q { padding: 5px; }"
+                     "</style>"
+                     "<body><div id=x class=cls></div><div class=p><div class=y></div></div>"
+                     "<div class=z></div><div id=q class=q></div></body>");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+
+  // id beats class: the shorthand must not overwrite margin-top, but it still
+  // owns the sides no longhand declares.
+  const ComputedStyle& x = Style(engine, *doc, "#x");
+  EXPECT_FLOAT_EQ(x.margin_top.value, 120.0f);
+  EXPECT_FLOAT_EQ(x.margin_bottom.value, 0.0f);
+  EXPECT_TRUE(x.margin_left_auto);
+  EXPECT_TRUE(x.margin_right_auto);
+
+  // Descendant combinator (0,2,0) beats the plain class shorthand (0,1,0).
+  const ComputedStyle& y = Style(engine, *doc, ".y");
+  EXPECT_FLOAT_EQ(y.margin_top.value, 120.0f);
+
+  // !important longhand beats a later normal shorthand.
+  const ComputedStyle& z = Style(engine, *doc, ".z");
+  EXPECT_FLOAT_EQ(z.margin_top.value, 30.0f);
+  EXPECT_FLOAT_EQ(z.margin_left.value, 0.0f);
+  EXPECT_TRUE(z.margin_left_auto);
+
+  // Same rule for the padding shorthand.
+  const ComputedStyle& q = Style(engine, *doc, "#q");
+  EXPECT_FLOAT_EQ(q.padding_top.value, 40.0f);
+  EXPECT_FLOAT_EQ(q.padding_left.value, 5.0f);
+}
+
 TEST(StyleTest, HeadingIsBlock)
 {
   auto doc = MakeDoc("<body><h1>x</h1><h2>y</h2></body>");
