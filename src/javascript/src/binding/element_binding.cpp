@@ -8,6 +8,7 @@
 #include "neko/dom/element.h"
 #include "neko/dom/node.h"
 #include "neko/dom/query.h"
+#include "neko/html/form_validation.h"
 #include "neko/html/input_value.h"
 #include "neko/html/parser.h"
 
@@ -590,6 +591,64 @@ JSValue ElementFocus(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValu
   }
   if (previous != element) {
     impl->PerformFocusUpdate(previous, element);
+  }
+  return JS_UNDEFINED;
+}
+
+// HTMLElement.click() (WHATWG HTML §6.6.1): runs the synthetic click
+// activation steps -- fire a cancelable, bubbling click event, then, unless it
+// was canceled, the element's activation behaviour.  The behaviours the script
+// layer can run without the browser controller are implemented here: form
+// submission for submit buttons (through the shared form_submit callback) and
+// hyperlink navigation (through the deferred navigate callback).  Checkable
+// inputs, <label> forwarding, <details>/<summary> toggling and media
+// play/pause are NOT IMPLEMENTED here (a real pointer click runs them in the
+// browser layer); see the compatibility matrix.
+JSValue ElementClick(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
+{
+  Impl* impl = ImplFor(ctx, this_val);
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr || impl == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  JSValue event = impl->MakeEvent("click", /*bubbles=*/true, /*cancelable=*/true);
+  const bool not_canceled = impl->DispatchPropagated(element, event);
+  JS_FreeValue(ctx, event);
+  impl->engine.RunPendingJobs();
+  if (!not_canceled) {
+    return JS_UNDEFINED;
+  }
+  const std::string_view tag = element->tag_name();
+
+  // Submit buttons submit their owner form (the button is the submitter).
+  bool submits = false;
+  if (tag == "button") {
+    const std::optional<std::string_view> type = element->GetAttribute("type");
+    submits = !type.has_value() || *type == "submit";
+  } else if (tag == "input") {
+    const std::string type = html::InputTypeKeyword(*element);
+    submits = type == "submit" || type == "image";
+  }
+  if (submits && impl->apis.form_submit) {
+    if (dom::Element* form = html::OwnerForm(*element)) {
+      impl->apis.form_submit(*form, element, /*request_submit=*/true);
+      return JS_UNDEFINED;
+    }
+  }
+
+  // Hyperlinks navigate to their resolved href.
+  if ((tag == "a" || tag == "area") && impl->apis.navigate) {
+    const std::optional<std::string_view> href = element->GetAttribute("href");
+    if (href.has_value() && !href->empty()) {
+      std::string resolved(*href);
+      if (impl->apis.resolve_url) {
+        const std::string from_page = impl->apis.resolve_url(resolved);
+        if (!from_page.empty()) {
+          resolved = from_page;
+        }
+      }
+      impl->apis.navigate(resolved);
+    }
   }
   return JS_UNDEFINED;
 }

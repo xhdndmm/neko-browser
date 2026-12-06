@@ -143,6 +143,7 @@ namespace {
 
 constexpr JSCFunctionListEntry kHTMLElementMethods[] = {
     JS_CFUNC_DEF("focus", 0, ElementFocus),
+    JS_CFUNC_DEF("click", 0, ElementClick),
 };
 
 } // namespace

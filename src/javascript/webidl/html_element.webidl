@@ -23,4 +23,9 @@ interface HTMLElement : Element {
   // The body of focus() is hand-written (focus controller lives in the
   // browser layer); the generator owns its registration.
   [CFunction=ElementFocus] void focus();
+
+  // click() runs synthetic click activation steps (HTML §6.6.1): the event is
+  // dispatched, then -- unless canceled -- the element's activation behaviour
+  // runs.  Hand-written like focus().
+  [CFunction=ElementClick] void click();
 };

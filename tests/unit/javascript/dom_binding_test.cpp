@@ -2141,6 +2141,61 @@ TEST_F(DomBinderTest, EventListenerFromScript)
       "return hits === 1 && window._ev.type === 'click' && window._ev.target === e; })()"));
 }
 
+
+TEST_F(DomBinderTest, ElementClickRunsSyntheticActivation)
+{
+  int submits = 0;
+  std::string submitter_id;
+  bool request_submit = false;
+  std::string navigated;
+  PageApis apis;
+  apis.location_href = []() { return "https://www.example.com/"; };
+  apis.resolve_url = [](const std::string& url) {
+    return url == "/x" ? std::string("https://www.example.com/x") : url;
+  };
+  apis.navigate = [&](const std::string& url) { navigated = url; };
+  apis.form_submit = [&](dom::Element& form, dom::Element* submitter, bool request) {
+    ++submits;
+    submitter_id = submitter != nullptr
+                       ? std::string(submitter->GetAttribute("id").value_or(""))
+                       : std::string();
+    request_submit = request;
+    (void)form;
+  };
+  DomBinder binder(*document_, apis);
+  const auto eval = [&](const std::string& code) {
+    const auto result = binder.Evaluate(code);
+    EXPECT_TRUE(result.has_value()) << (result.has_value() ? "" : result.error().message());
+    return result.has_value() ? result.value().ToString().value_or("") : std::string();
+  };
+
+  // click() fires a bubbling, cancelable click event, then the submit button's
+  // activation submits the owner form with itself as the submitter.
+  EXPECT_EQ(eval("(function(){ document.body.innerHTML = '<form id=f><button id=b>x</button></form>';"
+                 "window._seen = null;"
+                 "document.addEventListener('click', function(e){ window._seen = e; });"
+                 "document.getElementById('b').click();"
+                 "return String(window._seen !== null && window._seen.target.id === 'b' "
+                 "&& window._seen.bubbles && window._seen.cancelable); })()"),
+            "true");
+  EXPECT_EQ(submits, 1);
+  EXPECT_EQ(submitter_id, "b");
+  EXPECT_TRUE(request_submit);
+
+  // A canceled click runs no activation behaviour.
+  EXPECT_EQ(eval("(function(){ window._cancelNext = true;"
+                 "document.addEventListener('click', function(e){"
+                 "  if (window._cancelNext) { window._cancelNext = false; e.preventDefault(); } });"
+                 "document.getElementById('b').click(); return 'done'; })()"),
+            "done");
+  EXPECT_EQ(submits, 1) << "preventDefault suppresses the activation";
+
+  // A hyperlink navigates to its resolved href through the navigate callback.
+  eval("(function(){ document.body.innerHTML = '<a id=a href=\"/x\">x</a>';"
+       "document.getElementById('a').click(); return 'done'; })()");
+  EXPECT_EQ(navigated, "https://www.example.com/x");
+}
+
 TEST_F(DomBinderTest, RemoveEventListener)
 {
   EXPECT_TRUE(EvalBool("(function(){ var d = document; "
