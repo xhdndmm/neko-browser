@@ -162,6 +162,66 @@ TEST(FontSelectorTest, ResolveFamilyNameFindsCjk)
   EXPECT_FALSE(path.empty());
 }
 
+TEST(FontSelectorTest, CjkCollectionFaceFollowsLanguage)
+{
+  const std::vector<std::string> cjk = FindSystemFonts(GenericFamily::kCjkSans);
+  if (cjk.empty()) {
+    GTEST_SKIP() << "no system CJK font available";
+  }
+  const std::string& path = cjk.front();
+  const int simplified = SelectFaceIndexForLanguage(path, "zh-CN");
+  const int japanese = SelectFaceIndexForLanguage(path, "ja-JP");
+  const int traditional = SelectFaceIndexForLanguage(path, "zh-TW");
+  // Noto/Source Han collections carry JP/KR/SC/TC/HK faces; face 0 is
+  // Japanese, so Chinese used to be shaped with Japanese glyph variants.
+  if (japanese == simplified) {
+    GTEST_SKIP() << "the CJK font is not a multi-face collection";
+  }
+  EXPECT_EQ(japanese, 0) << "the collection's default face is Japanese";
+  EXPECT_NE(simplified, traditional);
+
+  // Both faces load and cover Han characters.
+  FontLibrary library;
+  const FontFace* sc = library.LoadFace(path, simplified);
+  ASSERT_NE(sc, nullptr);
+  EXPECT_TRUE(sc->HasGlyph(0x4E2D)); // 中
+  EXPECT_NE(sc->family_name().find("SC"), std::string::npos) << sc->family_name();
+  const FontFace* jp = library.LoadFace(path, japanese);
+  ASSERT_NE(jp, nullptr);
+  EXPECT_TRUE(jp->HasGlyph(0x4E2D));
+  EXPECT_NE(jp->family_name().find("JP"), std::string::npos) << jp->family_name();
+  // Faces are cached per (path, index), not per path.
+  EXPECT_NE(sc, jp);
+  EXPECT_EQ(library.LoadFace(path, simplified), sc);
+}
+
+TEST(FontSelectorTest, SelectorUsesLanguageForTheCjkFallback)
+{
+  const std::vector<std::string> cjk = FindSystemFonts(GenericFamily::kCjkSans);
+  if (cjk.empty()) {
+    GTEST_SKIP() << "no system CJK font available";
+  }
+  FontRegistry registry;
+  registry.SetLanguage("zh-CN");
+  const FontSelector* zh = registry.SelectorFor("No Such Family, sans-serif");
+  ASSERT_NE(zh, nullptr);
+  const FontFace* zh_cjk = zh->FaceForCodePoint(0x4E2D);
+  ASSERT_NE(zh_cjk, nullptr);
+
+  registry.SetLanguage("ja-JP");
+  const FontSelector* ja = registry.SelectorFor("No Such Family, sans-serif");
+  ASSERT_NE(ja, nullptr);
+  const FontFace* ja_cjk = ja->FaceForCodePoint(0x4E2D);
+  ASSERT_NE(ja_cjk, nullptr);
+
+  // A language change must not reuse the cached selector built for the old
+  // language (the CJK fallback face differs).
+  if (SelectFaceIndexForLanguage(cjk.front(), "zh-CN") !=
+      SelectFaceIndexForLanguage(cjk.front(), "ja-JP")) {
+    EXPECT_NE(zh_cjk, ja_cjk);
+  }
+}
+
 TEST(FontFaceTest, UnknownCodePointStillAdvances)
 {
   const std::vector<std::string> fonts = FindSystemFonts(GenericFamily::kSansSerif);

@@ -255,6 +255,19 @@ std::string Document::Title() const
   return title != nullptr ? title->TextContent() : std::string();
 }
 
+std::string Document::Language() const
+{
+  const Element* root = document_element();
+  if (root == nullptr) {
+    return {};
+  }
+  const std::optional<std::string_view> lang = root->GetAttribute("lang");
+  if (lang.has_value() && !lang->empty()) {
+    return std::string(*lang);
+  }
+  return {};
+}
+
 std::string Document::ToString() const
 {
   return Node::ToString();

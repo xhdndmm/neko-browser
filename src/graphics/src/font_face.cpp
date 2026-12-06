@@ -96,13 +96,13 @@ struct FontFace::Impl
   mutable std::mutex ft_mutex;
 };
 
-FontFace::FontFace(std::string path) : impl_(new Impl), path_(std::move(path))
+FontFace::FontFace(std::string path, int face_index) : impl_(new Impl), path_(std::move(path))
 {
   FT_Library library = SharedFreeTypeLibrary();
   if (library == nullptr) {
     return;
   }
-  if (FT_New_Face(library, path_.c_str(), 0, &impl_->face) != 0) {
+  if (FT_New_Face(library, path_.c_str(), face_index, &impl_->face) != 0) {
     impl_->face = nullptr;
   }
 }
@@ -134,6 +134,16 @@ FontFace::~FontFace()
 bool FontFace::valid() const
 {
   return impl_->face != nullptr;
+}
+
+std::string FontFace::family_name() const
+{
+  if (!valid()) {
+    return {};
+  }
+  std::lock_guard<std::mutex> lock(impl_->ft_mutex);
+  return impl_->face->family_name != nullptr ? std::string(impl_->face->family_name)
+                                             : std::string();
 }
 
 bool FontFace::HasGlyph(uint32_t code_point) const

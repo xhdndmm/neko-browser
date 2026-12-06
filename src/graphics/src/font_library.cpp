@@ -26,22 +26,25 @@ bool FontLibrary::valid() const
   return SharedFreeTypeLibrary() != nullptr;
 }
 
-const FontFace* FontLibrary::LoadFace(const std::string& path) const
+const FontFace* FontLibrary::LoadFace(const std::string& path, int face_index) const
 {
   if (!valid()) {
     return nullptr;
   }
+  // Face 0 keeps the plain path as its key; other collection faces get a
+  // suffix so both can be cached at once.
+  const std::string key = face_index == 0 ? path : path + "#" + std::to_string(face_index);
   std::lock_guard<std::mutex> lock(impl_->mutex);
-  const auto it = impl_->faces.find(path);
+  const auto it = impl_->faces.find(key);
   if (it != impl_->faces.end()) {
     return it->second.get();
   }
-  auto face = std::make_unique<FontFace>(path);
+  auto face = std::make_unique<FontFace>(path, face_index);
   if (!face->valid()) {
     return nullptr;
   }
   const FontFace* raw = face.get();
-  impl_->faces.emplace(path, std::move(face));
+  impl_->faces.emplace(key, std::move(face));
   return raw;
 }
 

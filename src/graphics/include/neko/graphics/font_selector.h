@@ -16,6 +16,18 @@ namespace neko::graphics {
 class FontFace;
 class FontLibrary;
 
+// Face index inside a font collection for |language| (a BCP 47 tag).  CJK
+// collections hold one regional face per script (JP/KR/SC/TC/HK) and face 0
+// is Japanese, so without this Chinese text is shaped with Japanese glyph
+// variants.  Returns 0 for single-face files or when no face matches.
+int SelectFaceIndexForLanguage(const std::string& path,
+                               std::string_view language,
+                               bool prefer_monospace = false);
+
+// The user's language as a BCP 47 tag from the process locale
+// ("zh_CN.UTF-8" -> "zh-CN"), or empty when it cannot be determined.
+std::string UserLanguage();
+
 // Resolves a CSS font-family value into an ordered stack of font faces and
 // provides per-character font fallback (WHATWG CSS Fonts / CSS Fonts 4
 // fallback).  The stack always ends with a CJK-capable face when one is
@@ -35,12 +47,15 @@ public:
   // |weight| >= 600 requests a bold variant; |italic| an italic variant
   // (falling back to the regular face when the variant file is missing).
   // |library| must outlive this selector.  |preseed_faces| are put ahead of
-  // every system face (web fonts registered via @font-face).
+  // every system face (web fonts registered via @font-face).  |language| is a
+  // BCP 47 tag (the document language) that picks the regional face of a CJK
+  // font collection; when empty the user's locale is used.
   FontSelector(const FontLibrary& library,
                std::string_view family,
                int weight = 400,
                bool italic = false,
-               const std::vector<const FontFace*>& preseed_faces = {});
+               const std::vector<const FontFace*>& preseed_faces = {},
+               std::string_view language = {});
 
   // First face in the stack that has a glyph for |code_point|, or nullptr.
   const FontFace* FaceForCodePoint(uint32_t code_point) const;
@@ -82,6 +97,9 @@ private:
   int weight_ = 400;
   bool italic_ = false;
   std::vector<const FontFace*> faces_;
+  // BCP 47 language used to pick the regional face of a CJK collection.
+  std::string language_;
+  bool monospace_requested_ = false;
 
   // Memoized TextWidth results; bounded (cleared when over the cap).  Guarded
   // for concurrent layout/paint (worker thread + raster pool).

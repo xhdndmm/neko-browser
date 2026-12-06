@@ -341,6 +341,11 @@ public:
   // Content of the first <title> element, or empty.
   std::string Title() const;
 
+  // The document's language as a BCP 47 tag from the root element's lang
+  // attribute (HTML §3.2.6.2), or empty when the document declares none.
+  // Descendants inherit it unless they carry their own lang.
+  std::string Language() const;
+
   std::string ToString() const override;
 };
 

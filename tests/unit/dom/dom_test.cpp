@@ -147,6 +147,24 @@ TEST(DomTest, TextContent)
   EXPECT_EQ(document->Title(), "Hello Page");
 }
 
+TEST(DomTest, DocumentLanguageComesFromTheRootElement)
+{
+  auto document = MakeSampleDocument();
+  Element* html = document->document_element();
+  ASSERT_NE(html, nullptr);
+  EXPECT_EQ(document->Language(), "") << "no lang attribute declared";
+
+  html->SetAttribute("lang", "zh-CN");
+  EXPECT_EQ(document->Language(), "zh-CN");
+
+  // Empty values declare nothing (HTML §3.2.6.2), and the attribute is read
+  // from the root element only.
+  html->SetAttribute("lang", "");
+  EXPECT_EQ(document->Language(), "");
+  html->SetAttribute("lang", "ja");
+  EXPECT_EQ(document->Language(), "ja");
+}
+
 TEST(DomTest, Serialization)
 {
   auto document = std::make_unique<Document>();

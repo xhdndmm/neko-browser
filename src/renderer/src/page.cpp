@@ -790,6 +790,9 @@ void Page::LayoutLocked(float viewport_width, float viewport_height, bool apply_
   if (apply_styles) {
     styles_.ApplyStyles(*document_);
   }
+  // The document language picks the regional face of a CJK font collection
+  // (Noto/Source Han face 0 is Japanese); see FontRegistry::SetLanguage.
+  fonts_.SetLanguage(document_->Language());
   page_zoom_ = user_zoom_;
   if (dom::Element* html = document_->document_element()) {
     for (dom::Node* child : html->ChildNodes()) {

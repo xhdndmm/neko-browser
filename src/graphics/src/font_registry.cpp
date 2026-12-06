@@ -10,6 +10,17 @@ namespace neko::graphics {
 FontRegistry::FontRegistry() = default;
 FontRegistry::~FontRegistry() = default;
 
+void FontRegistry::SetLanguage(std::string language) const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (language_ == language) {
+    return;
+  }
+  language_ = std::move(language);
+  // Cached selectors embedded the old language in their CJK fallback face.
+  selectors_.clear();
+}
+
 namespace {
 
 // Unquotes and lowercases one comma-separated family segment.
@@ -38,9 +49,14 @@ std::string NormalizeFamilyName(std::string_view name)
 const FontSelector*
 FontRegistry::SelectorFor(const std::string& family, int weight, bool italic) const
 {
-  const std::string key = family + "\x1f" + std::to_string(weight) + "\x1f" + (italic ? "i" : "r");
+  std::string language;
+  const std::string key_prefix =
+      family + "\x1f" + std::to_string(weight) + "\x1f" + (italic ? "i" : "r") + "\x1f";
+  std::string key;
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    language = language_;
+    key = key_prefix + language;
     auto it = selectors_.find(key);
     if (it != selectors_.end()) {
       return it->second.get();
@@ -75,7 +91,8 @@ FontRegistry::SelectorFor(const std::string& family, int weight, bool italic) co
       start = comma + 1;
     }
   }
-  auto selector = std::make_unique<FontSelector>(library_, family, weight, italic, preseed);
+  auto selector =
+      std::make_unique<FontSelector>(library_, family, weight, italic, preseed, language);
   const FontSelector* raw = selector.get();
   {
     std::lock_guard<std::mutex> lock(mutex_);

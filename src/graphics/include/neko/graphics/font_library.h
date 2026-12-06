@@ -23,9 +23,10 @@ public:
   bool valid() const;
 
   // Loads (or returns the cached) face for |path|; nullptr when the library is
-  // unusable or the file does not parse.  Const-safe: the face cache is a
-  // mutable memo.
-  const FontFace* LoadFace(const std::string& path) const;
+  // unusable or the file does not parse.  |face_index| selects a face inside a
+  // TrueType collection (.ttc): index 0 is the file's default face, and faces
+  // are cached per (path, index).  Const-safe: the face cache is a mutable memo.
+  const FontFace* LoadFace(const std::string& path, int face_index = 0) const;
 
   // Loads (or returns the cached) face from in-memory font bytes (TTF/OTF/
   // WOFF/WOFF2 per FreeType support).  |key| identifies the face (e.g. a

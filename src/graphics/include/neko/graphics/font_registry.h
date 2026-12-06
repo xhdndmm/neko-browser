@@ -28,6 +28,11 @@ public:
   const FontSelector*
   SelectorFor(const std::string& family, int weight = 400, bool italic = false) const;
 
+  // Document language (BCP 47) used to pick the regional CJK face; empty
+  // means "use the user's locale".  Cached selectors are rebuilt when it
+  // changes.  Per-element lang overrides are not modelled yet.
+  void SetLanguage(std::string language) const;
+
   // Registers an in-memory font (TTF/OTF/WOFF/WOFF2) as a web font for a
   // single CSS family name (from @font-face).  Later SelectorFor() calls
   // whose family list contains |family| resolve to this face first.
@@ -71,6 +76,9 @@ private:
 
   mutable std::mutex mutex_;
   mutable std::unordered_map<std::string, std::unique_ptr<FontSelector>> selectors_;
+  // Part of the selector cache key: a selector built for one language must not
+  // be reused for another (the CJK fallback face depends on it).
+  mutable std::string language_;
 };
 
 } // namespace neko::graphics

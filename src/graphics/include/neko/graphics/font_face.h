@@ -70,8 +70,10 @@ struct GlyphOutline
 class FontFace
 {
 public:
-  // Opens |path|; valid() reports whether the file parsed successfully.
-  explicit FontFace(std::string path);
+  // Opens face |face_index| of |path|; valid() reports whether the file
+  // parsed successfully.  TrueType collections (.ttc) hold several faces
+  // (e.g. one per regional script), so the index selects which one.
+  explicit FontFace(std::string path, int face_index = 0);
   // Loads |data| (TTF/OTF/WOFF/WOFF2 per FreeType support) from memory; the
   // face owns the bytes because FreeType requires the buffer to outlive it.
   // |key| identifies the face for caches (e.g. a URL or registry key).
@@ -86,6 +88,9 @@ public:
   {
     return path_;
   }
+  // The face's family name from the font itself (e.g. "Noto Sans CJK SC"),
+  // or empty when unusable.  Distinguishes the faces of a collection.
+  std::string family_name() const;
 
   // True when |code_point| has a glyph in this face (fallback support).
   bool HasGlyph(uint32_t code_point) const;
