@@ -2275,4 +2275,62 @@ TEST(UiSmokeTest, LanguageSelectionPersists)
   EXPECT_EQ(combo->currentData().toString(), QStringLiteral("ja"));
 }
 
+TEST(UiSmokeTest, ClickReachesTargetCaptureDocumentWindowAndOnclick)
+{
+  TempProfile tp;
+  const std::string html =
+      "<html><head><title>Bubble</title></head>"
+      "<body style=\"margin:0\">"
+      "<button id=\"btn\" style=\"width:200px;height:40px;margin:10px\">Go</button>"
+      "<script>"
+      "document.addEventListener('click', function(e){"
+      "  document.body.setAttribute('data-doc', e.target.id); });"
+      "window.addEventListener('click', function(e){"
+      "  document.body.setAttribute('data-win', e.target.id); });"
+      "document.addEventListener('click', function(e){"
+      "  document.body.setAttribute('data-capture', e.target.id); }, true);"
+      "document.getElementById('btn').addEventListener('click', function(e){"
+      "  document.body.setAttribute('data-btn', e.target.id); });"
+      "document.getElementById('btn').onclick = function(e){"
+      "  document.body.setAttribute('data-onclick-prop', e.target.id); };"
+      "</script></body></html>";
+  const std::string html_file = tp.path() + "/bubble.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(html_file, html).has_value());
+
+  neko::ui::BrowserWorker worker(QString::fromStdString(tp.path()));
+  neko::ui::MainWindow window(&worker);
+  window.resize(800, 600);
+  window.show();
+  worker.NavigateActive(QString::fromStdString(html_file));
+  window.AddressBar()->clearFocus();
+  ASSERT_TRUE(WaitFor([&] {
+    const auto snap = worker.SnapshotActiveTab();
+    const PageDomReadLock page_guard(snap.page);
+    return snap.page != nullptr && snap.page->layout_root() != nullptr;
+  }));
+  auto* view = window.findChild<neko::ui::WebView*>();
+  ASSERT_NE(view, nullptr);
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(100, 30));
+
+  const auto body_attr = [&](const char* name) {
+    const auto snap = worker.SnapshotActiveTab();
+    const PageDomReadLock page_guard(snap.page);
+    if (snap.page == nullptr || snap.page->document() == nullptr) {
+      return std::string();
+    }
+    neko::dom::Element* body = neko::dom::QuerySelector(*snap.page->document(), "body");
+    return body != nullptr ? std::string(body->GetAttribute(name).value_or("")) : std::string();
+  };
+  EXPECT_TRUE(WaitFor([&] { return body_attr("data-doc") == "btn"; }, 5000))
+      << "document listener saw: " << body_attr("data-doc");
+  EXPECT_TRUE(WaitFor([&] { return body_attr("data-win") == "btn"; }, 5000))
+      << "window listener saw: " << body_attr("data-win");
+  EXPECT_TRUE(WaitFor([&] { return body_attr("data-capture") == "btn"; }, 5000))
+      << "capture listener saw: " << body_attr("data-capture");
+  EXPECT_TRUE(WaitFor([&] { return body_attr("data-btn") == "btn"; }, 5000))
+      << "target listener saw: " << body_attr("data-btn");
+  EXPECT_TRUE(WaitFor([&] { return body_attr("data-onclick-prop") == "btn"; }, 5000))
+      << "onclick property saw: " << body_attr("data-onclick-prop");
+}
+
 } // namespace
