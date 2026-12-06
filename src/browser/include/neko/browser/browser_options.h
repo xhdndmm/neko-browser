@@ -70,6 +70,10 @@ struct BrowserOptions
   std::optional<std::string> video_out_ppm;   // --video-out <path> (first frame)
   // --eval <script>: evaluate a JavaScript expression (QuickJS runtime).
   std::optional<std::string> eval_script;
+  // --eval-page <script>: evaluate a script in the loaded page's JavaScript
+  // context (element APIs, page globals).  Needs --url and a page whose
+  // scripts are enabled.
+  std::optional<std::string> eval_page_script;
 };
 
 struct ParseResult

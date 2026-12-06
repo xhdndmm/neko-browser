@@ -1043,6 +1043,26 @@ int main(int argc, char** argv)
       perf.phases.late_images = elapsed_ms(pump_end, post_load_end);
       perf.phases.post_load = elapsed_ms(post_load_start, post_load_end);
     }
+
+    if (parsed.options.eval_page_script.has_value()) {
+      // --eval-page: run in the page's own JS context (after the timer pump and
+      // late image rounds, so the page is settled).  Mutations the script makes
+      // are visible to a later --dump-dom.  The renderer-process path keeps its
+      // DOM in the child, so there is nothing to evaluate against here.
+      if (renderer_result.has_value()) {
+        std::cerr << "error: --eval-page is not available with --renderer-process\n";
+      } else if (script_runtime == nullptr) {
+        std::cerr << "error: the page has no script context (scripts disabled or not HTML)\n";
+      } else {
+        const auto result =
+            script_runtime->Evaluate(parsed.options.eval_page_script.value(), "eval-page");
+        if (!result.has_value()) {
+          std::cerr << "error: " << result.error().message() << "\n";
+        } else if (result.value().Kind() != neko::javascript::ValueKind::kUndefined) {
+          PrintJsResult(result.value());
+        }
+      }
+    }
   } else {
     std::cout << "no URL given; run with --url <url> to load a page.\n";
   }

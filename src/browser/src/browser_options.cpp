@@ -36,6 +36,8 @@ std::string UsageText()
          "      --video-info <file>    Decode a video (FFmpeg); print container/codec/metadata.\n"
          "      --video-out <file>     With --video-info: write the first frame as PPM.\n"
          "      --eval <script>         Evaluate a JavaScript expression.\n"
+         "      --eval-page <script>    Evaluate a script in the loaded page's\n"
+         "                            JavaScript context (with --url).\n"
          "      --profile <dir>        Browser profile directory.\n"
          "      --disable-gpu          Force software rendering.\n"
          "      --renderer-process    Load pages through an out-of-process renderer\n"
@@ -269,6 +271,15 @@ ParseResult ParseCommandLine(int argc, char** argv)
         return result;
       }
       result.options.eval_script = std::string(args[++i]);
+      continue;
+    }
+    if (arg == "--eval-page") {
+      if (i + 1 >= args.size()) {
+        result.action = ParseResult::Action::kError;
+        result.error_message = "option '--eval-page' requires an argument";
+        return result;
+      }
+      result.options.eval_page_script = std::string(args[++i]);
       continue;
     }
     if (arg == "--profile") {
