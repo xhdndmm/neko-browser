@@ -3695,5 +3695,37 @@ TEST(LayoutTest, FlexItemWithSpecifiedHeightDoesNotGrowToContent)
   EXPECT_FLOAT_EQ(tall->height, 200.0f) << "the content still lays out and overflows";
 }
 
+TEST(LayoutTest, FlexItemWithPaddingIsPlacedAtItsMarginBox)
+{
+  // The item box is built with its margin-box origin at (0,0), i.e. its
+  // border box already sits at -border-padding.  Placement must add that
+  // back, or padded items land shifted by their padding (baidu.com's top bar
+  // started 24px off-screen and the right-hand login area 45px too far left).
+  Page page = Build(R"(
+<style>
+  body { margin: 0; }
+  .end { display: flex; justify-content: flex-end; width: 400px; }
+  .between { display: flex; justify-content: space-between; width: 400px; }
+  .col { display: flex; flex-direction: column; justify-content: flex-end; height: 200px; }
+  .padded { width: 100px; padding-left: 45px; height: 10px; }
+  .lead { width: 50px; padding-left: 24px; height: 10px; }
+  .citem { height: 50px; padding-top: 20px; }
+</style>
+<div class="end"><div class="padded"></div></div>
+<div class="between"><div class="lead"></div><div class="padded"></div></div>
+<div class="col"><div class="citem"></div></div>)");
+  const LayoutBox* end_item = FindBox(*page.root, ".end .padded", *page.doc);
+  ASSERT_NE(end_item, nullptr);
+  EXPECT_FLOAT_EQ(end_item->x, 400.0f - 145.0f) << "the border box ends the line";
+  const LayoutBox* lead = FindBox(*page.root, ".lead", *page.doc);
+  ASSERT_NE(lead, nullptr);
+  EXPECT_FLOAT_EQ(lead->x, 0.0f) << "the first item starts the line";
+  const LayoutBox* col_item = FindBox(*page.root, ".citem", *page.doc);
+  ASSERT_NE(col_item, nullptr);
+  const LayoutBox* col = FindBox(*page.root, ".col", *page.doc);
+  ASSERT_NE(col, nullptr);
+  EXPECT_FLOAT_EQ(col_item->y - col->y, 200.0f - 70.0f) << "same rule on the column main axis";
+}
+
 } // namespace
 } // namespace neko::layout

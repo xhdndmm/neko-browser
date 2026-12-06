@@ -979,7 +979,14 @@
           if (!row) {
             std::swap(dx, dy);
           }
-          TranslateBox(*it->box, box.content_x() + dx, box.content_y() + dy);
+          // The item box was built with its margin-box origin at (0,0), so its
+          // border box already sits at -border-padding.  Placing the margin box
+          // at (dx, dy) therefore needs that border/padding added back, or an
+          // item with padding lands shifted left/up by it (a 45px padded item
+          // at flex-end started 45px too far left).
+          TranslateBox(*it->box,
+                       box.content_x() + dx + it->box->border_left + it->box->padding_left,
+                       box.content_y() + dy + it->box->border_top + it->box->padding_top);
           box.children.push_back(std::move(it->box));
 
           main_cursor += outer_main + main_gap + extra_gap;
