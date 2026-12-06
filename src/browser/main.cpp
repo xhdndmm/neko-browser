@@ -1077,10 +1077,20 @@ int main(int argc, char** argv)
     } else {
       constexpr float kViewportWidth = 800;
       constexpr int kMinHeight = 600;
+      // A desktop browser window shows a classic vertical scrollbar when the
+      // page overflows, and the scrollbar narrows the layout viewport.  The
+      // headless canvas has no scrollbar widget, so the same width is
+      // reserved here to keep screenshots laid out like a real window
+      // (Chrome on Linux: 15px).  Two passes: the first layout tells whether
+      // the page overflows the window height at all.
+      constexpr float kClassicScrollbarWidth = 15;
       // A fixed initial viewport height gives percentage-height chains
       // (html/body/... { height: 100% }) a definite basis to resolve against,
       // matching a browser window rather than an unbounded "whole page" canvas.
       page.Layout(kViewportWidth, kMinHeight);
+      if (page.layout_root() != nullptr && page.ContentHeight() > kMinHeight) {
+        page.Layout(kViewportWidth - kClassicScrollbarWidth, kMinHeight);
+      }
       if (std::getenv("NEKO_DUMP_LAYOUT") != nullptr && page.layout_root() != nullptr) {
         std::fprintf(stderr, "content_height=%.0f\n", page.ContentHeight());
         DumpLayoutBox(*page.layout_root(), 0);
