@@ -376,11 +376,16 @@ struct SizeContext
   float viewport_height = 600;
 };
 
+// Defined after CalcParser; used by ParseAtom for nested min()/max()/clamp().
+std::optional<std::vector<CalcTerm>> ParseCalcArguments(std::string_view text,
+                                                        const SizeContext& ctx);
+
 // A tiny recursive-descent parser for calc() expressions, which are linear
 // combinations of lengths and percentages:
 //   <sum>     := <product> (('+' | '-') <product>)*
 //   <product> := <atom> (('*' | '/') <atom>)*
 //   <atom>    := number[unit] | '(' <sum> ')'
+//              | min(<sum>#) | max(<sum>#) | clamp(<sum>, <sum>, <sum>)
 //   unit      := px | em | rem | % | vw | vh | vmin | vmax | (none)
 // Multiplication and division follow CSS Values and Units 4 §10.5: for `*` at
 // least one operand must be a pure number, for `/` the right operand must be a
@@ -511,6 +516,71 @@ struct CalcParser
       }
       ++i;
       return inner;
+    }
+    // Nested min()/max()/clamp() (CSS Values 4 §10.6), e.g. Baidu's
+    // min(151px, max(calc(27vh - 123px), 79px)).  CalcTerm holds a single
+    // linear term, so the extremum can be folded here only when every
+    // argument is a plain length; a percentage argument needs the
+    // containing block and is left unsupported (the whole declaration is
+    // then dropped, as before).
+    const auto function_name = [&](const char* name) {
+      std::size_t n = 0;
+      while (name[n] != '\0') {
+        if (i + n >= s.size() ||
+            std::tolower(static_cast<unsigned char>(s[i + n])) != name[n]) {
+          return false;
+        }
+        ++n;
+      }
+      return i + n < s.size() && s[i + n] == '(';
+    };
+    const bool is_min = function_name("min");
+    const bool is_max = !is_min && function_name("max");
+    const bool is_clamp = !is_min && !is_max && function_name("clamp");
+    if (is_min || is_max || is_clamp) {
+      i += is_clamp ? 5 : 3; // at '('
+      int depth = 0;
+      std::size_t close = std::string_view::npos;
+      for (std::size_t p = i; p < s.size(); ++p) {
+        if (s[p] == '(') {
+          ++depth;
+        } else if (s[p] == ')' && --depth == 0) {
+          close = p;
+          break;
+        }
+      }
+      if (close == std::string_view::npos) {
+        return std::nullopt;
+      }
+      const std::optional<std::vector<CalcTerm>> args =
+          ParseCalcArguments(s.substr(i + 1, close - i - 1), ctx);
+      if (!args.has_value() || args->empty()) {
+        return std::nullopt;
+      }
+      i = close + 1;
+      bool all_numbers = true;
+      for (const CalcTerm& t : *args) {
+        if (t.percent != 0) {
+          return std::nullopt;
+        }
+        all_numbers = all_numbers && t.is_number;
+      }
+      CalcTerm out;
+      out.is_number = all_numbers;
+      if (is_clamp) {
+        if (args->size() != 3) {
+          return std::nullopt;
+        }
+        out.offset =
+            std::max((*args)[0].offset, std::min((*args)[1].offset, (*args)[2].offset));
+      } else {
+        out.offset = (*args)[0].offset;
+        for (std::size_t k = 1; k < args->size(); ++k) {
+          out.offset = is_max ? std::max(out.offset, (*args)[k].offset)
+                              : std::min(out.offset, (*args)[k].offset);
+        }
+      }
+      return out;
     }
     return ParseNumber();
   }

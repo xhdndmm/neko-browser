@@ -1426,6 +1426,43 @@ TEST(StyleTest, MinMaxClampParse)
   ASSERT_EQ(c.width.value().extremum_args.size(), 3u);
 }
 
+TEST(StyleTest, NestedMinMaxClampInsideCalc)
+{
+  // CSS Values 4 §10.6: min()/max()/clamp() may nest inside each other and
+  // inside calc().  Baidu's home page sizes its hot-search block with
+  // min(151px, max(calc(27vh - 123px), 79px)) and the search area with
+  // calc(76px + min(max(3vh, 18.5px), 50.5px)); both used to be dropped,
+  // leaving margin-top at 0.
+  auto doc = MakeDoc(
+      "<style>#a { margin-top: min(151px, max(calc(27vh - 123px), 79px)); }"
+      "#b { width: calc(76px + min(max(3vh, 18.5px), 50.5px)); }"
+      "#c { height: max(10px, min(50px, 30px)); }</style>"
+      "<body><div id=a>a</div><div id=b>b</div><div id=c>c</div></body>");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+
+  // 27vh = 162px at the 600px default viewport height: max(39, 79) then min(151, 79).
+  const ComputedStyle& a = Style(engine, *doc, "#a");
+  ASSERT_TRUE(a.margin_top.is_extremum);
+  ASSERT_EQ(a.margin_top.extremum_args.size(), 2u);
+  EXPECT_FLOAT_EQ(a.margin_top.extremum_args[0].offset, 151.0f);
+  EXPECT_FLOAT_EQ(a.margin_top.extremum_args[1].offset, 79.0f);
+
+  // 3vh = 18px: max(18, 18.5) then min(18.5, 50.5), plus 76px.
+  const ComputedStyle& b = Style(engine, *doc, "#b");
+  ASSERT_TRUE(b.width.has_value());
+  EXPECT_TRUE(b.width.value().is_calc);
+  EXPECT_FLOAT_EQ(b.width.value().calc.offset, 94.5f);
+
+  // max(10px, min(50px, 30px)) = 30px.
+  const ComputedStyle& c = Style(engine, *doc, "#c");
+  ASSERT_TRUE(c.height.has_value());
+  ASSERT_TRUE(c.height.value().is_extremum);
+  ASSERT_EQ(c.height.value().extremum_args.size(), 2u);
+  EXPECT_FLOAT_EQ(c.height.value().extremum_args[0].offset, 10.0f);
+  EXPECT_FLOAT_EQ(c.height.value().extremum_args[1].offset, 30.0f);
+}
+
 TEST(StyleTest, ClampFontSize)
 {
   // clamp(2rem, 5vw, 3.5rem): 2rem=32, 5vw=40, 3.5rem=56 at the default
