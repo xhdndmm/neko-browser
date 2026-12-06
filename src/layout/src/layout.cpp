@@ -9,6 +9,7 @@
 #include "neko/layout/layout_tree.h"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <string>

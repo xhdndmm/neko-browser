@@ -8,11 +8,24 @@ void ResolveBoxEdges(LayoutBox& box, float containing_width)
   // border-style: none makes the used border width 0 (CSS Backgrounds 3
   // §4.3), even though the computed width keeps its value.
   const bool border_visible = box.style.border_style != style::BorderStyle::kNone;
-  box.border_top = border_visible ? ResolveSize(box.style.border_top, containing_width) : 0.0f;
-  box.border_right = border_visible ? ResolveSize(box.style.border_right, containing_width) : 0.0f;
+  // CSS Backgrounds 3 §4.1: used border widths are snapped to whole device
+  // pixels -- rounded down, but a non-zero width is at least 1px.  Chrome does
+  // exactly this with fractional borders (.5px -> 1, 1.5px -> 1, 2.5px -> 2);
+  // keeping 1.5px shifted the content inside Baidu's search box by one pixel.
+  const auto snap_border = [](float width) {
+    if (width <= 0.0f) {
+      return 0.0f;
+    }
+    return std::max(1.0f, std::floor(width));
+  };
+  box.border_top =
+      border_visible ? snap_border(ResolveSize(box.style.border_top, containing_width)) : 0.0f;
+  box.border_right =
+      border_visible ? snap_border(ResolveSize(box.style.border_right, containing_width)) : 0.0f;
   box.border_bottom =
-      border_visible ? ResolveSize(box.style.border_bottom, containing_width) : 0.0f;
-  box.border_left = border_visible ? ResolveSize(box.style.border_left, containing_width) : 0.0f;
+      border_visible ? snap_border(ResolveSize(box.style.border_bottom, containing_width)) : 0.0f;
+  box.border_left =
+      border_visible ? snap_border(ResolveSize(box.style.border_left, containing_width)) : 0.0f;
   box.padding_top = ResolveSize(box.style.padding_top, containing_width);
   box.padding_right = ResolveSize(box.style.padding_right, containing_width);
   box.padding_bottom = ResolveSize(box.style.padding_bottom, containing_width);

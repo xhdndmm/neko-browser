@@ -3727,5 +3727,28 @@ TEST(LayoutTest, FlexItemWithPaddingIsPlacedAtItsMarginBox)
   EXPECT_FLOAT_EQ(col_item->y - col->y, 200.0f - 70.0f) << "same rule on the column main axis";
 }
 
+TEST(LayoutTest, FractionalBorderWidthsSnapToDevicePixels)
+{
+  // CSS Backgrounds 3 §4.1: used border widths snap to whole device pixels --
+  // rounded down, but non-zero is at least 1px (Chrome: .5 -> 1, 1.5 -> 1,
+  // 2.5 -> 2).  Baidu's search box uses a 1.5px border; keeping the fraction
+  // shifted its content by one pixel.
+  Page page = Build(R"(
+<style>body { margin: 0; } div { width: 10px; height: 10px; }</style>
+<div id="half" style="border: .5px solid #000"></div>
+<div id="one-half" style="border: 1.5px solid #000"></div>
+<div id="two-half" style="border: 2.5px solid #000"></div>
+<div id="none" style="border: 1.5px none #000"></div>)");
+  const auto border_left = [&](const char* id) {
+    const LayoutBox* box = FindBox(*page.root, id, *page.doc);
+    EXPECT_NE(box, nullptr) << id;
+    return box != nullptr ? box->border_left : -1.0f;
+  };
+  EXPECT_FLOAT_EQ(border_left("#half"), 1.0f);
+  EXPECT_FLOAT_EQ(border_left("#one-half"), 1.0f);
+  EXPECT_FLOAT_EQ(border_left("#two-half"), 2.0f);
+  EXPECT_FLOAT_EQ(border_left("#none"), 0.0f) << "border-style: none means zero used width";
+}
+
 } // namespace
 } // namespace neko::layout
