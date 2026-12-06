@@ -3673,5 +3673,27 @@ TEST(LayoutTest, FlexRowIntrinsicWidthSumsItsItems)
   EXPECT_FLOAT_EQ(inner->height, 10.0f) << "a narrower base width would wrap them";
 }
 
+TEST(LayoutTest, FlexItemWithSpecifiedHeightDoesNotGrowToContent)
+{
+  // CSS 2.2 §10.6.3: a specified height is the used height; taller content
+  // overflows.  The flex item path used max(content, specified), so a
+  // height:60px wrapper around wrapped content became 94px tall
+  // (baidu.com's #s-top-tabs).
+  Page page = Build(R"(
+<style>
+  body { margin: 0; }
+  .outer { display: flex; align-items: flex-start; }
+  .item { height: 60px; width: 100px; overflow: hidden; }
+  .tall { height: 200px; }
+</style>
+<div class="outer"><div class="item"><div class="tall"></div></div></div>)");
+  const LayoutBox* item = FindBox(*page.root, ".item", *page.doc);
+  ASSERT_NE(item, nullptr);
+  EXPECT_FLOAT_EQ(item->height, 60.0f) << "the specified height is the used height";
+  const LayoutBox* tall = FindBox(*page.root, ".tall", *page.doc);
+  ASSERT_NE(tall, nullptr);
+  EXPECT_FLOAT_EQ(tall->height, 200.0f) << "the content still lays out and overflows";
+}
+
 } // namespace
 } // namespace neko::layout

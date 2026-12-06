@@ -130,7 +130,11 @@
       } else if (box->style.height.has_value()) {
         const style::SizeSpec& height = box->style.height.value();
         if (!height.percent) {
-          content_height = std::max(content_height, definite_height);
+          // CSS 2.2 §10.6.3: a specified height is the used height; taller
+          // content overflows instead of growing the box.  max(content,
+          // specified) here made a flex item with height:60px grow to its
+          // wrapped content (baidu.com's #s-top-tabs: 94px instead of 60px).
+          content_height = definite_height;
         } else if (definite_height > 0) {
           // A definite percentage is exact: without this the item fell back
           // to its content height, breaking a 100%-height chain (the
