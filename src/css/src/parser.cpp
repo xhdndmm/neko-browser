@@ -187,11 +187,18 @@ std::vector<Declaration> ParseDeclarationBody(TokenStream& stream)
   return declarations;
 }
 
-std::string CollectPrelude(TokenStream& stream)
+// Collects a rule prelude up to its terminating token.  A qualified rule's
+// prelude runs to the `{` (CSS Syntax 3 §5.4.4) -- a `;` inside it is just a
+// token (e.g. `.a #p&gt;:not(.x)` where `&gt;` came from HTML-escaped CSS text)
+// and must not split the rule: truncating there re-parsed the remainder as a
+// fresh rule whose selector was only the tail (`:not(.x)`), which then matched
+// almost every element (Baidu's page turned `html` into display:none).  An
+// at-rule prelude, by contrast, ends at `;` (statement) or `{` (block).
+std::string CollectPrelude(TokenStream& stream, bool stop_at_semicolon)
 {
   std::string out;
   while (!stream.AtEnd() && stream.Peek().type != CssTokenType::kOpenBrace &&
-         stream.Peek().type != CssTokenType::kSemicolon &&
+         (!stop_at_semicolon || stream.Peek().type != CssTokenType::kSemicolon) &&
          stream.Peek().type != CssTokenType::kCloseBrace) {
     AppendTokenText(stream.Next(), out);
   }
@@ -216,7 +223,7 @@ void SkipNestedBlock(TokenStream& stream)
 StyleRule ParseQualifiedRule(TokenStream& stream)
 {
   StyleRule rule;
-  const std::string prelude = CollectPrelude(stream);
+  const std::string prelude = CollectPrelude(stream, /*stop_at_semicolon=*/false);
   rule.selectors = ParseSelectorList(prelude);
   if (!stream.AtEnd() && stream.Peek().type == CssTokenType::kOpenBrace) {
     stream.Next();
@@ -371,7 +378,7 @@ AtRule ParseAtRule(TokenStream& stream)
   // at_rule.name == "media" and at_rule.name == "font-face".  Without this an
   // `@MEDIA` / `@FONT-FACE` block had its rules silently discarded.
   at_rule.name = base::ToLower(stream.Next().text); // the at-keyword
-  const std::string prelude = CollectPrelude(stream);
+  const std::string prelude = CollectPrelude(stream, /*stop_at_semicolon=*/true);
   at_rule.prelude = prelude;
   if (!stream.AtEnd() && stream.Peek().type == CssTokenType::kSemicolon) {
     stream.Next();

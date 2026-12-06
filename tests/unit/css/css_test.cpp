@@ -423,6 +423,24 @@ TEST(CssParserTest, SelectorList)
   EXPECT_EQ(sheet.rules[0].selectors.size(), 3u);
 }
 
+TEST(CssParserTest, SemicolonInsideQualifiedRulePreludeDoesNotStartANewRule)
+{
+  // CSS Syntax 3 §5.4.4: a qualified rule's prelude runs to `{`.  Baidu's
+  // CSS contains `.a #p&gt;:not(.x){...}` (an HTML-escaped `>` inside a
+  // <style> raw-text element).  Stopping the prelude at `;` re-parsed the
+  // tail `:not(.x){...}` as a fresh rule, which then matched nearly every
+  // element and set `html { display: none }`.
+  const StyleSheet sheet = ParseStyleSheet(".a #p&gt;:not(.x){width:111px}");
+  ASSERT_EQ(sheet.rules.size(), 1u) << "the escaped text must stay in one rule";
+  EXPECT_TRUE(sheet.rules[0].selectors.empty()) << "the selector is invalid and must match nothing";
+  EXPECT_EQ(sheet.rules[0].declarations.size(), 1u);
+
+  const StyleSheet valid = ParseStyleSheet(".a #p > :not(.x){width:111px}");
+  ASSERT_EQ(valid.rules.size(), 1u);
+  ASSERT_EQ(valid.rules[0].selectors.size(), 1u);
+  EXPECT_EQ(valid.rules[0].selectors[0].compounds.size(), 3u);
+}
+
 TEST(CssParserTest, DeclarationBlock)
 {
   const std::vector<Declaration> decls =
@@ -492,13 +510,13 @@ TEST(CssParserTest, MalformedInputIsTolerated)
 // raw declarations separated by ";".
 TEST(CssParserTest, StraySemicolonAfterSelectorIsSkipped)
 {
+  // CSS Syntax 3 §5.4.4: the prelude of a qualified rule runs to `{`, so
+  // `p; .note` is ONE prelude.  It is not a valid selector list, so the whole
+  // rule is dropped -- browsers do the same; the declarations must not be
+  // re-attached to the tail `.note`.
   const StyleSheet sheet = ParseStyleSheet("p; .note { color: red; }");
-  // "p" is a valid type selector (empty declaration block), ".note" follows.
-  ASSERT_EQ(sheet.rules.size(), 2u);
-  EXPECT_EQ(sheet.rules[0].selectors.size(), 1u);
-  EXPECT_TRUE(sheet.rules[0].declarations.empty());
-  EXPECT_EQ(sheet.rules[1].selectors.size(), 1u);
-  EXPECT_EQ(sheet.rules[1].declarations[0].property, "color");
+  ASSERT_EQ(sheet.rules.size(), 1u);
+  EXPECT_TRUE(sheet.rules[0].selectors.empty()) << "the tail must not become its own matching rule";
 }
 
 TEST(CssParserTest, TrailingSemicolonDoesNotHang)
