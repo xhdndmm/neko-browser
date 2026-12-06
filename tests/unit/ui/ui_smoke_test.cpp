@@ -2381,4 +2381,87 @@ TEST(UiSmokeTest, ClickAfterMousedownReplacesTargetReachesListeners)
       << "document click listener saw: " << status();
 }
 
+// UI Events: mousedown fires first; moving focus is its *default action*, so
+// a canceled mousedown leaves the focus alone.  The engine used to focus the
+// clicked element before dispatching mousedown (so handlers saw the new
+// activeElement and preventDefault could not stop the focus move).
+TEST(UiSmokeTest, MousedownRunsBeforeFocusDefaultAction)
+{
+  TempProfile tp;
+  const std::string html =
+      "<html><body style=\"margin:0\">"
+      "<input id=\"i\" style=\"display:block;margin:10px;width:100px;height:20px\">"
+      "<input id=\"j\" style=\"display:block;margin:10px;width:100px;height:20px\">"
+      "<input id=\"k\" style=\"display:block;margin:10px;width:100px;height:20px\">"
+      "<div id=\"log\">none</div>"
+      "<script>"
+      "var order = [];"
+      "function rec(s) { order.push(s); document.getElementById('log').textContent = "
+      "order.join('|'); }"
+      "var j = document.getElementById('j'), k = document.getElementById('k');"
+      "j.addEventListener('mousedown', function() {"
+      "  rec('j-down active=' + (document.activeElement ? document.activeElement.id : '')); });"
+      "j.addEventListener('focus', function() { rec('j-focus'); });"
+      "j.addEventListener('click', function() { rec('j-click'); });"
+      "k.addEventListener('mousedown', function(e) {"
+      "  rec('k-down active=' + (document.activeElement ? document.activeElement.id : ''));"
+      "  e.preventDefault(); });"
+      "k.addEventListener('focus', function() { rec('k-focus'); });"
+      "</script></body></html>";
+  const std::string html_file = tp.path() + "/order.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(html_file, html).has_value());
+  neko::ui::BrowserWorker worker(QString::fromStdString(tp.path()));
+  neko::ui::MainWindow window(&worker);
+  window.resize(800, 600);
+  window.show();
+  worker.NavigateActive(QString::fromStdString(html_file));
+  window.AddressBar()->clearFocus();
+  ASSERT_TRUE(WaitFor([&] {
+    const auto snap = worker.SnapshotActiveTab();
+    const PageDomReadLock guard(snap.page);
+    return snap.page != nullptr && snap.page->layout_root() != nullptr &&
+           snap.page->document() != nullptr &&
+           neko::dom::QuerySelector(*snap.page->document(), "#k") != nullptr;
+  }));
+  auto* view = window.findChild<neko::ui::WebView*>();
+  ASSERT_NE(view, nullptr);
+  view->Refresh();
+  const auto log_text = [&] {
+    const auto snap = worker.SnapshotActiveTab();
+    const PageDomReadLock guard(snap.page);
+    neko::dom::Element* log = neko::dom::QuerySelector(*snap.page->document(), "#log");
+    return log != nullptr ? log->TextContent() : std::string("?");
+  };
+  const auto centre_of = [&](const char* selector) {
+    const auto snap = worker.SnapshotActiveTab();
+    const PageDomReadLock guard(snap.page);
+    neko::dom::Element* el = neko::dom::QuerySelector(*snap.page->document(), selector);
+    const auto g = el != nullptr ? snap.page->ElementBoxGeometry(*el) : std::nullopt;
+    return g.has_value() ? QPoint(static_cast<int>(g->x + g->width / 2),
+                                  static_cast<int>(g->y + g->height / 2))
+                         : QPoint(-1000, -1000);
+  };
+  // Focus #i first (no log entries are recorded for it).
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, centre_of("#i"));
+  ASSERT_TRUE(WaitFor([&] {
+    const auto snap = worker.SnapshotActiveTab();
+    const PageDomReadLock guard(snap.page);
+    const neko::dom::Element* focused = snap.page->FocusedElement();
+    return focused != nullptr && focused->GetAttribute("id").value_or("") == "i";
+  })) << "the first input did not take focus";
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, centre_of("#j"));
+  ASSERT_TRUE(WaitFor([&] { return log_text() != "none"; }, 3000));
+  EXPECT_EQ(log_text(), "j-down active=i|j-focus|j-click");
+  // A canceled mousedown keeps the focus where it was.
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, centre_of("#k"));
+  ASSERT_TRUE(WaitFor(
+      [&] {
+        const auto text = log_text();
+        return text.find("k-down") != std::string::npos;
+      },
+      3000));
+  EXPECT_EQ(log_text(), "j-down active=i|j-focus|j-click|k-down active=j")
+      << "preventDefault on mousedown must suppress the focus change";
+}
+
 } // namespace

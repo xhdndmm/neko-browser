@@ -197,6 +197,38 @@ base::Result<void> BrowserController::NavigateWithRequestBody(int tab_id,
   return base::Ok();
 }
 
+namespace {
+
+// Moves focus as the default action of a mousedown on |target| (UI Events
+// §3.3): a focusable area (form control, link, tabindex element) takes the
+// focus, clicking anywhere else clears it.  A click on the non-focusable
+// content of a disclosure control focuses the summary itself (HTML §4.11.1
+// makes it a focusable area).  Focus changes run the blur/focusout/focus/
+// focusin sequence.  Inert subtrees never take focus (HTML §6.6.1).
+void FocusOnPointerDown(Tab* tab, dom::Element* target)
+{
+  if (tab == nullptr || target == nullptr || InInertSubtree(*target)) {
+    return;
+  }
+  dom::Element* focus_target = target;
+  if (!IsFocusable(*focus_target)) {
+    dom::Element* summary = NearestSummary(*focus_target);
+    if (summary != nullptr && IsFocusable(*summary)) {
+      focus_target = summary;
+    }
+  }
+  if (IsFocusable(*focus_target)) {
+    // Pointer focus leaves a caret at the end rather than selecting the whole
+    // value (click-position hit testing is not modelled; keyboard and script
+    // focus do select the contents).
+    FocusControl(tab, focus_target, nullptr, nullptr, /*select_contents=*/false);
+  } else if (tab->focused_element != nullptr) {
+    FocusControl(tab, nullptr);
+  }
+}
+
+} // namespace
+
 bool BrowserController::DispatchPointerClick(int tab_id, float doc_x, float doc_y)
 {
   Tab* tab = FindTab(tab_id);
@@ -246,30 +278,6 @@ bool BrowserController::DispatchPointerClick(int tab_id, float doc_x, float doc_
   // would swallow them), but the element does not take focus and its default
   // action (toggle / navigation) does not run.
   const bool inert = InInertSubtree(*element);
-  // Focus the clicked element when it is a focusable area (a form control, a
-  // link, or anything with a tabindex attribute); clicking anywhere else
-  // clears the focus.  The page keeps the focused element for the UI's caret
-  // painting (read across threads under the page lock).  Focus changes run the
-  // blur/focusout/focus/focusin sequence.
-  if (!inert) {
-    dom::Element* focus_target = const_cast<dom::Element*>(element);
-    if (!IsFocusable(*focus_target)) {
-      // A click on the non-focusable content of a disclosure control focuses
-      // the summary itself (HTML §4.11.1 makes the summary a focusable area).
-      dom::Element* summary = NearestSummary(*focus_target);
-      if (summary != nullptr && IsFocusable(*summary)) {
-        focus_target = summary;
-      }
-    }
-    if (IsFocusable(*focus_target)) {
-      // Pointer focus leaves a caret at the end rather than selecting the
-      // whole value (click-position hit testing is not modelled; keyboard and
-      // script focus do select the contents).
-      FocusControl(tab, focus_target, nullptr, nullptr, /*select_contents=*/false);
-    } else if (tab->focused_element != nullptr) {
-      FocusControl(tab, nullptr);
-    }
-  }
   // Run the page's cancelable pointer events (mousedown -> mouseup -> click)
   // when a script runtime exists; a page with no scripts skips straight to the
   // default action.  The document owns the element, so const_cast is safe.
@@ -286,12 +294,18 @@ bool BrowserController::DispatchPointerClick(int tab_id, float doc_x, float doc_
   // element under the pointer at release is the documented approximation.
   const dom::Element* pointer_target = element;
   bool not_canceled = true;
+  if (tab->script_runtime == nullptr) {
+    // No script runtime: nothing can cancel the mousedown, so focus runs
+    // directly.
+    FocusOnPointerDown(tab, const_cast<dom::Element*>(pointer_target));
+  }
   if (tab->script_runtime != nullptr) {
-    (void)tab->script_runtime->DispatchMouseEvent(*const_cast<dom::Element*>(pointer_target),
-                                                  "mousedown",
-                                                  static_cast<double>(doc_x),
-                                                  static_cast<double>(doc_y),
-                                                  0);
+    const bool mousedown_not_canceled =
+        tab->script_runtime->DispatchMouseEvent(*const_cast<dom::Element*>(pointer_target),
+                                                "mousedown",
+                                                static_cast<double>(doc_x),
+                                                static_cast<double>(doc_y),
+                                                0);
     // Reflect the mousedown handler's mutations before hit testing again: the
     // rebuilt layout tree holds no boxes for removed elements.
     const bool down_style_changed = ReflectScriptStyleMutations(*tab);
@@ -307,6 +321,22 @@ bool BrowserController::DispatchPointerClick(int tab_id, float doc_x, float doc_
       return true;
     }
     pointer_target = release;
+    // Moving focus is the *default action* of mousedown (UI Events §3.3), so
+    // it runs after the event and only when the event was not canceled: a
+    // handler that calls preventDefault keeps the focus where it was.
+    if (mousedown_not_canceled) {
+      FocusOnPointerDown(tab, const_cast<dom::Element*>(pointer_target));
+      // blur/focus handlers may have mutated (or removed) the target as well;
+      // re-resolve it before dispatching the remaining events at it.
+      const bool focus_style_changed = ReflectScriptStyleMutations(*tab);
+      const bool focus_dom_changed = tab->script_runtime->TakeDomDirty();
+      if (focus_style_changed || focus_dom_changed) {
+        SchedulePendingImageFetch(*tab);
+        if (const dom::Element* after_focus = tab->page->ElementAt(doc_x, doc_y)) {
+          pointer_target = after_focus;
+        }
+      }
+    }
     (void)tab->script_runtime->DispatchMouseEvent(*const_cast<dom::Element*>(pointer_target),
                                                   "mouseup",
                                                   static_cast<double>(doc_x),
