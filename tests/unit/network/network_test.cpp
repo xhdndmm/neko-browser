@@ -405,8 +405,10 @@ public:
   // |keep_alive| makes the server answer further requests on the same TLS
   // connection instead of closing after one; the default (false) preserves the
   // one-request-per-connection behaviour the other TLS tests rely on.
-  explicit TestTlsServer(bool keep_alive = false)
-      : cert_(GenerateLocalhostCert()), keep_alive_(keep_alive)
+  // |abort_first| makes the server close the very first connection without a
+  // TLS alert, like the server edges that reject an offered TLS 1.3.
+  explicit TestTlsServer(bool keep_alive = false, bool abort_first = false)
+      : cert_(GenerateLocalhostCert()), keep_alive_(keep_alive), abort_first_(abort_first)
   {
     listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
     if (listen_fd_ < 0) {
@@ -507,6 +509,11 @@ private:
       if (cfd < 0) {
         return;
       }
+      if (abort_first_ && !aborted_first_) {
+        aborted_first_ = true;
+        ::close(cfd); // no ServerHello, no alert: the client must retry
+        continue;
+      }
       std::lock_guard<std::mutex> lock(mutex_);
       connection_fds_.push_back(cfd);
       handler_threads_.emplace_back([this, cfd] {
@@ -587,6 +594,8 @@ private:
   SSL_CTX* ctx_ = nullptr;
   TestCert cert_;
   bool keep_alive_ = false;
+  bool abort_first_ = false;
+  bool aborted_first_ = false;
   std::mutex mutex_;
   std::vector<std::string> requests_;
   std::vector<std::thread> handler_threads_;
@@ -1021,10 +1030,16 @@ public:
     }
     port_ = ntohs(addr.sin_port);
     thread_ = std::thread([this] {
-      sockaddr_in client{};
-      socklen_t client_len = sizeof(client);
-      const int cfd = ::accept(listen_fd_, reinterpret_cast<sockaddr*>(&client), &client_len);
-      if (cfd >= 0) {
+      // Keep resetting connections until destruction: the client retries a
+      // handshake the peer aborted (once, capped at TLS 1.2), so a single
+      // accept+close would leave the retry hanging in the listen backlog.
+      for (;;) {
+        sockaddr_in client{};
+        socklen_t client_len = sizeof(client);
+        const int cfd = ::accept(listen_fd_, reinterpret_cast<sockaddr*>(&client), &client_len);
+        if (cfd < 0) {
+          return;
+        }
         ::close(cfd); // no TLS ServerHello, no close_notify: just gone
       }
     });
@@ -1087,6 +1102,22 @@ TEST(TlsTest, PeerClosingDuringTheHandshakeIsReportedAsAPeerClose)
   EXPECT_NE(message.find("closed the connection during the TLS handshake"), std::string::npos)
       << message;
   EXPECT_EQ(message.find("certificate verification failed"), std::string::npos) << message;
+}
+
+TEST(TlsTest, RetriesWithTls12WhenThePeerAbortsTheFirstHandshake)
+{
+  // Some server edges reject an offered TLS 1.3 by closing the connection
+  // without a protocol_version alert (www.baidu.com does this); the client
+  // must retry once capped at TLS 1.2 instead of failing the load.
+  TestTlsServer server(/*keep_alive=*/false, /*abort_first=*/true);
+  ASSERT_TRUE(server.IsValid());
+  TlsOptions options;
+  options.extra_ca_cert_pem = server.cert_pem();
+  const auto url = url::Url::Parse("https://localhost:" + std::to_string(server.port()) + "/");
+  ASSERT_TRUE(url.has_value());
+  const auto result = HttpGet(url.value(), 5, {}, options);
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(result.value().body, "<h1>Hello TLS</h1>");
 }
 
 TEST(TlsTest, GetThroughHttpConnectProxy)
