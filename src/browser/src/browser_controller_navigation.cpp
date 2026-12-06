@@ -273,14 +273,51 @@ bool BrowserController::DispatchPointerClick(int tab_id, float doc_x, float doc_
   // Run the page's cancelable pointer events (mousedown -> mouseup -> click)
   // when a script runtime exists; a page with no scripts skips straight to the
   // default action.  The document owns the element, so const_cast is safe.
+  //
+  // The target is re-resolved between the events: UI Events §3.3 determines
+  // the mouseup/click targets when those events fire, and a mousedown handler
+  // may remove or replace the pressed element (baidu.com's search button
+  // re-renders on mousedown).  Reusing the pressed element both misses the
+  // click (it is detached, so propagation never reaches document) and risks a
+  // use-after-free (the handler may have destroyed it).  The spec's exact
+  // rule -- click fires at the nearest common inclusive ancestor of the
+  // mousedown and mouseup targets -- needs the press target to stay alive,
+  // which this tree's unique ownership does not provide; dispatching to the
+  // element under the pointer at release is the documented approximation.
+  const dom::Element* pointer_target = element;
+  bool not_canceled = true;
   if (tab->script_runtime != nullptr) {
-    dom::Element& el = const_cast<dom::Element&>(*element);
-    (void)tab->script_runtime->DispatchMouseEvent(
-        el, "mousedown", static_cast<double>(doc_x), static_cast<double>(doc_y), 0);
-    (void)tab->script_runtime->DispatchMouseEvent(
-        el, "mouseup", static_cast<double>(doc_x), static_cast<double>(doc_y), 0);
-    const bool not_canceled = tab->script_runtime->DispatchMouseEvent(
-        el, "click", static_cast<double>(doc_x), static_cast<double>(doc_y), 0);
+    (void)tab->script_runtime->DispatchMouseEvent(*const_cast<dom::Element*>(pointer_target),
+                                                  "mousedown",
+                                                  static_cast<double>(doc_x),
+                                                  static_cast<double>(doc_y),
+                                                  0);
+    // Reflect the mousedown handler's mutations before hit testing again: the
+    // rebuilt layout tree holds no boxes for removed elements.
+    const bool down_style_changed = ReflectScriptStyleMutations(*tab);
+    const bool down_dom_changed = tab->script_runtime->TakeDomDirty();
+    if (down_style_changed || down_dom_changed) {
+      SchedulePendingImageFetch(*tab);
+    }
+    const dom::Element* release = tab->page->ElementAt(doc_x, doc_y);
+    if (release == nullptr) {
+      release = tab->page->document()->document_element();
+    }
+    if (release == nullptr) {
+      return true;
+    }
+    pointer_target = release;
+    (void)tab->script_runtime->DispatchMouseEvent(*const_cast<dom::Element*>(pointer_target),
+                                                  "mouseup",
+                                                  static_cast<double>(doc_x),
+                                                  static_cast<double>(doc_y),
+                                                  0);
+    not_canceled =
+        tab->script_runtime->DispatchMouseEvent(*const_cast<dom::Element*>(pointer_target),
+                                                "click",
+                                                static_cast<double>(doc_x),
+                                                static_cast<double>(doc_y),
+                                                0);
     // A pointer handler may have mutated the DOM; reflect it before the
     // default action (which may navigate away).  Media-source mutations (a
     // lazy-load handler assigning img.src) only need the late-fetch pass.
@@ -300,7 +337,7 @@ bool BrowserController::DispatchPointerClick(int tab_id, float doc_x, float doc_
       return true; // preventDefault: the page handled the click.
     }
   }
-  if (inert) {
+  if (InInertSubtree(*pointer_target)) {
     // An inert element has no activation behaviour: no toggle, no navigation,
     // no form submission.  Events above already dispatched (approximation).
     return false;
@@ -308,22 +345,22 @@ bool BrowserController::DispatchPointerClick(int tab_id, float doc_x, float doc_
   // Default action: a checkable input toggles its checkedness (HTML
   // §4.10.5.3).  The toggle changes the cascade (input:checked) and the
   // widget paint state, so re-run styles; the frame pump rebuilds the rest.
-  if (ToggleCheckableInput(const_cast<dom::Element&>(*element))) {
-    dom::Element& el = const_cast<dom::Element&>(*element);
+  if (ToggleCheckableInput(const_cast<dom::Element&>(*pointer_target))) {
+    dom::Element& el = const_cast<dom::Element&>(*pointer_target);
     DispatchToggleEvents(tab->script_runtime.get(), el);
     tab->page->ReapplyStyles();
     return true;
   }
   // Default action: navigate an <a href> hyperlink (or a clickable element
   // nested inside one).
-  const std::optional<std::string> target = HyperlinkTarget(element, tab->url);
+  const std::optional<std::string> target = HyperlinkTarget(pointer_target, tab->url);
   if (target.has_value()) {
     static_cast<void>(Navigate(tab_id, target.value()));
     return true;
   }
   // Default action: a submit button submits its form (the clicked button is
   // the submitter: its name/value and form*method/enctype/target overrides).
-  if (dom::Element* submitter = FindSubmitButton(const_cast<dom::Element*>(element))) {
+  if (dom::Element* submitter = FindSubmitButton(const_cast<dom::Element*>(pointer_target))) {
     if (dom::Element* form = html::OwnerForm(*submitter)) {
       SubmitForm(tab_id, form, submitter);
       return true;
@@ -333,7 +370,7 @@ bool BrowserController::DispatchPointerClick(int tab_id, float doc_x, float doc_
   // child) toggles its <details> and fires the non-bubbling "toggle" event
   // (HTML §4.11.1).  A canceled click returned above, so preventDefault keeps
   // the widget closed/open.
-  if (dom::Element* details = DetailsForClick(*element)) {
+  if (dom::Element* details = DetailsForClick(*pointer_target)) {
     ToggleDetails(*details);
     // Re-lay out before the toggle listener runs so it observes the opened or
     // collapsed box tree (the spec's task is queued after the rendering update
