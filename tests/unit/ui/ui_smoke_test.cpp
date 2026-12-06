@@ -260,8 +260,12 @@ TEST(UiSmokeTest, NavigationUpdatesAddressBarAndHistory)
   // The address bar is updated on the GUI thread after navigation.  In the
   // offscreen platform the address bar keeps focus, which suppresses the
   // URL sync (the real GUI loses focus when the user clicks the page); mimic
-  // that by dropping focus so the refresh can write the URL.
+  // that by dropping focus so the refresh can write the URL.  Wait for the
+  // navigation to commit (history entry) first: the address-bar text and the
+  // history snapshot are published separately, so waiting on the text alone
+  // raced the history update under the offscreen platform.
   window.AddressBar()->clearFocus();
+  ASSERT_TRUE(WaitFor([&] { return worker.SnapshotHistory().size() == 1; }));
   ASSERT_TRUE(WaitFor([&] { return window.AddressBar()->text().contains("nav.html"); }));
   ASSERT_EQ(worker.SnapshotHistory().size(), 1u);
   EXPECT_NE(window.AddressBar()->text().toStdString().find("nav.html"), std::string::npos);
