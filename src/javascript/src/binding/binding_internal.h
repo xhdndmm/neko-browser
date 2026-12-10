@@ -195,6 +195,14 @@ std::unique_ptr<dom::Node> CloneNodeImpl(const dom::Node& source, bool deep);
 // InvalidNodeTypeError, etc. rather than a plain TypeError.
 JSValue ThrowDomException(JSContext* ctx, std::string_view name, std::string_view message);
 
+// Web IDL EventListener handling shared by every DOM event target: a listener
+// is either a function or an object with a callable handleEvent, and a
+// null/undefined listener means "none" (addEventListener is a no-op).
+bool IsEventListener(JSContext* ctx, JSValueConst value);
+bool IsNullishListener(JSValueConst value);
+JSValue CallEventListener(
+    JSContext* ctx, JSValueConst listener, JSValueConst this_val, int argc, JSValueConst* argv);
+
 // CORS (Fetch §4.1): a cross-origin response may only be exposed when it
 // grants access via Access-Control-Allow-Origin ("*" or the page's own
 // origin).  Same-origin responses pass unconditionally.  Returns an error

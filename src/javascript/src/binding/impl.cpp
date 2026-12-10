@@ -2621,7 +2621,7 @@ bool Impl::DispatchPropagated(dom::Node* target, JSValue event)
       if (w->immediate_stopped) {
         break;
       }
-      JSValue result = JS_Call(ctx, l.callback, this_wrap, 1, &event);
+      JSValue result = CallEventListener(ctx, l.callback, this_wrap, 1, &event);
       if (JS_IsException(result)) {
         JS_FreeValue(ctx, JS_GetException(ctx));
       } else {

@@ -422,8 +422,11 @@ JSValue NodeAddEventListener(JSContext* ctx, JSValueConst this_val, int argc, JS
   if (impl == nullptr || node == nullptr) {
     return JS_ThrowTypeError(ctx, "addEventListener: requires a node");
   }
-  if (argc < 2 || !JS_IsFunction(ctx, argv[1])) {
-    return JS_ThrowTypeError(ctx, "addEventListener requires (type, callback)");
+  if (argc < 2 || IsNullishListener(argv[1])) {
+    return JS_UNDEFINED;
+  }
+  if (!IsEventListener(ctx, argv[1])) {
+    return JS_ThrowTypeError(ctx, "addEventListener: the listener is not callable");
   }
   bool ok = false;
   const std::string type = ArgString(ctx, argv[0], &ok);
