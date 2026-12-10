@@ -817,34 +817,135 @@ JSValue HistoryGetState(JSContext* ctx, JSValueConst this_val)
   return value;
 }
 
+namespace {
+
+double PerformanceTimeNowMs(Impl& impl)
+{
+  const auto elapsed = std::chrono::steady_clock::now() - impl.performance_origin;
+  return std::chrono::duration<double, std::milli>(elapsed).count();
+}
+
+} // namespace
+
 JSValue PerformanceNow(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
 {
   Impl* impl = ImplFor(ctx, this_val);
   if (impl == nullptr) {
     return JS_ThrowTypeError(ctx, "no page runtime");
   }
-  const auto elapsed = std::chrono::steady_clock::now() - impl->performance_origin;
-  return JS_NewFloat64(ctx, std::chrono::duration<double, std::milli>(elapsed).count());
+  return JS_NewFloat64(ctx, PerformanceTimeNowMs(*impl));
 }
 
 namespace {
 
-JSValue MakeNavigationPerformanceEntry(JSContext* ctx, Impl& impl)
+// PerformanceEntry.toJSON(): a plain copy of the four exposed fields, as the
+// Performance Timeline spec defines it.
+JSValue
+PerformanceEntryToJSON(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
+{
+  JSValue out = JS_NewObject(ctx);
+  for (const char* key : {"name", "entryType", "startTime", "duration"}) {
+    JSValue value = JS_GetPropertyStr(ctx, this_val, key);
+    if (JS_IsException(value)) {
+      JS_FreeValue(ctx, out);
+      return JS_EXCEPTION;
+    }
+    JS_SetPropertyStr(ctx, out, key, value); // steals
+  }
+  return out;
+}
+
+JSValue MakePerformanceEntry(JSContext* ctx,
+                             std::string_view name,
+                             std::string_view entry_type,
+                             double start_time,
+                             double duration)
 {
   JSValue entry = JS_NewObject(ctx);
-  JS_SetPropertyStr(ctx, entry, "entryType", JS_NewString(ctx, "navigation"));
-  const std::string& location = impl.document_url;
-  JS_SetPropertyStr(ctx, entry, "name", JS_NewString(ctx, location.c_str()));
-  JS_SetPropertyStr(ctx, entry, "startTime", JS_NewFloat64(ctx, 0));
-  JS_SetPropertyStr(ctx, entry, "duration", PerformanceNow(ctx, entry, 0, nullptr));
+  JS_SetPropertyStr(ctx, entry, "name", JS_NewStringLen(ctx, name.data(), name.size()));
+  JS_SetPropertyStr(
+      ctx, entry, "entryType", JS_NewStringLen(ctx, entry_type.data(), entry_type.size()));
+  JS_SetPropertyStr(ctx, entry, "startTime", JS_NewFloat64(ctx, start_time));
+  JS_SetPropertyStr(ctx, entry, "duration", JS_NewFloat64(ctx, duration));
+  JS_SetPropertyStr(
+      ctx, entry, "toJSON", JS_NewCFunction(ctx, PerformanceEntryToJSON, "toJSON", 0));
   return entry;
 }
 
-JSValue MakeNavigationPerformanceEntries(JSContext* ctx, Impl& impl)
+JSValue MakeNavigationPerformanceEntry(JSContext* ctx, Impl& impl)
+{
+  return MakePerformanceEntry(
+      ctx, impl.document_url, "navigation", 0.0, PerformanceTimeNowMs(impl));
+}
+
+// Every entry the document produced, in creation order: the navigation entry
+// first (it has startTime 0), then User Timing marks/measures.
+JSValue MakePerformanceEntries(JSContext* ctx, Impl& impl, std::string_view type_filter)
 {
   JSValue entries = JS_NewArray(ctx);
-  JS_SetPropertyUint32(ctx, entries, 0, MakeNavigationPerformanceEntry(ctx, impl));
+  uint32_t index = 0;
+  const auto push = [&](JSValue entry) {
+    JS_SetPropertyUint32(ctx, entries, index++, entry); // steals
+  };
+  if (type_filter.empty() || type_filter == "navigation") {
+    push(MakeNavigationPerformanceEntry(ctx, impl));
+  }
+  for (const Impl::UserTimingEntry& entry : impl.user_timing_entries) {
+    if (!type_filter.empty() && type_filter != entry.entry_type) {
+      continue;
+    }
+    push(MakePerformanceEntry(ctx, entry.name, entry.entry_type, entry.start_time, entry.duration));
+  }
   return entries;
+}
+
+// User Timing L3 §3.1: a mark name that collides with a legacy PerformanceTiming
+// attribute (or with "navigation") is reserved and must throw a SyntaxError.
+bool IsReservedMarkName(std::string_view name)
+{
+  static constexpr std::string_view kReserved[] = {"navigation",
+                                                   "navigationStart",
+                                                   "unloadEventStart",
+                                                   "unloadEventEnd",
+                                                   "redirectStart",
+                                                   "redirectEnd",
+                                                   "fetchStart",
+                                                   "domainLookupStart",
+                                                   "domainLookupEnd",
+                                                   "connectStart",
+                                                   "connectEnd",
+                                                   "secureConnectionStart",
+                                                   "requestStart",
+                                                   "responseStart",
+                                                   "responseEnd",
+                                                   "domLoading",
+                                                   "domInteractive",
+                                                   "domContentLoadedEventStart",
+                                                   "domContentLoadedEventEnd",
+                                                   "domComplete",
+                                                   "loadEventStart",
+                                                   "loadEventEnd"};
+  return std::find(std::begin(kReserved), std::end(kReserved), name) != std::end(kReserved);
+}
+
+// Resolves a mark reference for performance.measure().  An empty name means
+// "the navigation start" for startMark and "now" for endMark (User Timing L3
+// §3.2.2).  Returns false when a non-empty mark has never been recorded.
+bool ResolveMarkTime(
+    Impl& impl, std::string_view name, bool is_start, double* out, std::string* error)
+{
+  if (name.empty()) {
+    *out = is_start ? 0.0 : PerformanceTimeNowMs(impl);
+    return true;
+  }
+  for (auto it = impl.user_timing_entries.rbegin(); it != impl.user_timing_entries.rend(); ++it) {
+    if (it->entry_type == "mark" && it->name == name) {
+      *out = it->start_time;
+      return true;
+    }
+  }
+  *error = "The mark '" + std::string(name) + "' does not exist.";
+  return false;
 }
 
 } // namespace
@@ -856,7 +957,7 @@ PerformanceGetEntries(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSVal
   if (impl == nullptr) {
     return JS_ThrowTypeError(ctx, "no page runtime");
   }
-  return MakeNavigationPerformanceEntries(ctx, *impl);
+  return MakePerformanceEntries(ctx, *impl, {});
 }
 
 JSValue
@@ -869,13 +970,225 @@ PerformanceGetEntriesByType(JSContext* ctx, JSValueConst this_val, int argc, JSV
   if (argc == 0) {
     return JS_NewArray(ctx);
   }
-  const char* type = JS_ToCString(ctx, argv[0]);
+  std::size_t size = 0;
+  const char* type = JS_ToCStringLen(ctx, &size, argv[0]);
   if (type == nullptr) {
     return JS_EXCEPTION;
   }
-  const bool is_navigation = std::string_view(type) == "navigation";
+  const std::string type_string(type, size);
   JS_FreeCString(ctx, type);
-  return is_navigation ? MakeNavigationPerformanceEntries(ctx, *impl) : JS_NewArray(ctx);
+  return MakePerformanceEntries(ctx, *impl, type_string);
+}
+
+JSValue
+PerformanceGetEntriesByName(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  Impl* impl = ImplFor(ctx, this_val);
+  if (impl == nullptr) {
+    return JS_ThrowTypeError(ctx, "no page runtime");
+  }
+  if (argc == 0) {
+    return JS_ThrowTypeError(ctx, "getEntriesByName requires a name");
+  }
+  std::size_t name_size = 0;
+  const char* name = JS_ToCStringLen(ctx, &name_size, argv[0]);
+  if (name == nullptr) {
+    return JS_EXCEPTION;
+  }
+  const std::string name_string(name, name_size);
+  JS_FreeCString(ctx, name);
+  std::string type_filter;
+  if (argc >= 2 && !JS_IsUndefined(argv[1])) {
+    std::size_t type_size = 0;
+    const char* type = JS_ToCStringLen(ctx, &type_size, argv[1]);
+    if (type == nullptr) {
+      return JS_EXCEPTION;
+    }
+    type_filter.assign(type, type_size);
+    JS_FreeCString(ctx, type);
+  }
+
+  JSValue entries = JS_NewArray(ctx);
+  uint32_t index = 0;
+  if ((type_filter.empty() || type_filter == "navigation") && impl->document_url == name_string) {
+    JS_SetPropertyUint32(ctx, entries, index++, MakeNavigationPerformanceEntry(ctx, *impl));
+  }
+  for (const Impl::UserTimingEntry& entry : impl->user_timing_entries) {
+    if (entry.name != name_string || (!type_filter.empty() && type_filter != entry.entry_type)) {
+      continue;
+    }
+    JS_SetPropertyUint32(
+        ctx,
+        entries,
+        index++,
+        MakePerformanceEntry(ctx, entry.name, entry.entry_type, entry.start_time, entry.duration));
+  }
+  return entries;
+}
+
+JSValue PerformanceMark(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  Impl* impl = ImplFor(ctx, this_val);
+  if (impl == nullptr) {
+    return JS_ThrowTypeError(ctx, "no page runtime");
+  }
+  if (argc == 0) {
+    return JS_ThrowTypeError(ctx, "mark requires a name");
+  }
+  std::size_t size = 0;
+  const char* raw = JS_ToCStringLen(ctx, &size, argv[0]);
+  if (raw == nullptr) {
+    return JS_EXCEPTION;
+  }
+  const std::string name(raw, size);
+  JS_FreeCString(ctx, raw);
+  if (IsReservedMarkName(name)) {
+    return ThrowDomException(ctx, "SyntaxError", "the mark name '" + name + "' is reserved");
+  }
+  double start_time = PerformanceTimeNowMs(*impl);
+  if (argc >= 2 && JS_IsObject(argv[1])) {
+    JSValue value = JS_GetPropertyStr(ctx, argv[1], "startTime");
+    if (JS_IsException(value)) {
+      return JS_EXCEPTION;
+    }
+    if (!JS_IsUndefined(value)) {
+      double parsed = 0.0;
+      if (JS_ToFloat64(ctx, &parsed, value) != 0) {
+        JS_FreeValue(ctx, value);
+        return JS_EXCEPTION;
+      }
+      start_time = parsed;
+    }
+    JS_FreeValue(ctx, value);
+  }
+  impl->user_timing_entries.push_back({"", "", 0.0, 0.0});
+  Impl::UserTimingEntry& entry = impl->user_timing_entries.back();
+  entry.name = name;
+  entry.entry_type = "mark";
+  entry.start_time = start_time;
+  entry.duration = 0.0;
+  return JS_UNDEFINED;
+}
+
+JSValue PerformanceMeasure(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  Impl* impl = ImplFor(ctx, this_val);
+  if (impl == nullptr) {
+    return JS_ThrowTypeError(ctx, "no page runtime");
+  }
+  if (argc == 0) {
+    return JS_ThrowTypeError(ctx, "measure requires a name");
+  }
+  std::size_t size = 0;
+  const char* raw = JS_ToCStringLen(ctx, &size, argv[0]);
+  if (raw == nullptr) {
+    return JS_EXCEPTION;
+  }
+  const std::string name(raw, size);
+  JS_FreeCString(ctx, raw);
+
+  std::string start_mark;
+  std::string end_mark;
+  if (argc >= 2 && JS_IsObject(argv[1]) && !JS_IsNull(argv[1])) {
+    for (const auto& [key, target] :
+         {std::pair{"start", &start_mark}, std::pair{"end", &end_mark}}) {
+      JSValue value = JS_GetPropertyStr(ctx, argv[1], key);
+      if (JS_IsException(value)) {
+        return JS_EXCEPTION;
+      }
+      if (!JS_IsUndefined(value)) {
+        std::size_t value_size = 0;
+        const char* text = JS_ToCStringLen(ctx, &value_size, value);
+        if (text == nullptr) {
+          JS_FreeValue(ctx, value);
+          return JS_EXCEPTION;
+        }
+        target->assign(text, value_size);
+        JS_FreeCString(ctx, text);
+      }
+      JS_FreeValue(ctx, value);
+    }
+  } else {
+    if (argc >= 2 && !JS_IsUndefined(argv[1])) {
+      std::size_t value_size = 0;
+      const char* text = JS_ToCStringLen(ctx, &value_size, argv[1]);
+      if (text == nullptr) {
+        return JS_EXCEPTION;
+      }
+      start_mark.assign(text, value_size);
+      JS_FreeCString(ctx, text);
+    }
+    if (argc >= 3 && !JS_IsUndefined(argv[2])) {
+      std::size_t value_size = 0;
+      const char* text = JS_ToCStringLen(ctx, &value_size, argv[2]);
+      if (text == nullptr) {
+        return JS_EXCEPTION;
+      }
+      end_mark.assign(text, value_size);
+      JS_FreeCString(ctx, text);
+    }
+  }
+
+  double start_time = 0.0;
+  double end_time = 0.0;
+  std::string error;
+  if (!ResolveMarkTime(*impl, start_mark, true, &start_time, &error) ||
+      !ResolveMarkTime(*impl, end_mark, false, &end_time, &error)) {
+    return ThrowDomException(ctx, "SyntaxError", error);
+  }
+  if (end_time < start_time) {
+    return ThrowDomException(
+        ctx, "InvalidStateError", "measure: the end time precedes the start time");
+  }
+  impl->user_timing_entries.push_back({name, "measure", start_time, end_time - start_time});
+  return JS_UNDEFINED;
+}
+
+namespace {
+
+// clearMarks()/clearMeasures(): drop every entry of |type|, or only the ones
+// whose name matches the (optional) first argument.
+JSValue ClearUserTimingEntries(
+    JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, std::string_view type)
+{
+  Impl* impl = ImplFor(ctx, this_val);
+  if (impl == nullptr) {
+    return JS_ThrowTypeError(ctx, "no page runtime");
+  }
+  std::string name;
+  bool has_name = false;
+  if (argc >= 1 && !JS_IsUndefined(argv[0])) {
+    std::size_t size = 0;
+    const char* raw = JS_ToCStringLen(ctx, &size, argv[0]);
+    if (raw == nullptr) {
+      return JS_EXCEPTION;
+    }
+    name.assign(raw, size);
+    JS_FreeCString(ctx, raw);
+    has_name = true;
+  }
+  auto& entries = impl->user_timing_entries;
+  entries.erase(std::remove_if(entries.begin(),
+                               entries.end(),
+                               [&](const Impl::UserTimingEntry& entry) {
+                                 return entry.entry_type == type &&
+                                        (!has_name || entry.name == name);
+                               }),
+                entries.end());
+  return JS_UNDEFINED;
+}
+
+} // namespace
+
+JSValue PerformanceClearMarks(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  return ClearUserTimingEntries(ctx, this_val, argc, argv, "mark");
+}
+
+JSValue
+PerformanceClearMeasures(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  return ClearUserTimingEntries(ctx, this_val, argc, argv, "measure");
 }
 
 JSValue PerformanceSetResourceTimingBufferSize(JSContext* ctx,

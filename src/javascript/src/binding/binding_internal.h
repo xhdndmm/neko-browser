@@ -739,6 +739,13 @@ JSValue PerformanceNow(JSContext* ctx, JSValueConst this_val, int argc, JSValueC
 JSValue PerformanceGetEntries(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue
 PerformanceGetEntriesByType(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue
+PerformanceGetEntriesByName(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue PerformanceMark(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue PerformanceMeasure(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue PerformanceClearMarks(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue
+PerformanceClearMeasures(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue PerformanceSetResourceTimingBufferSize(JSContext* ctx,
                                                JSValueConst this_val,
                                                int argc,
@@ -1054,6 +1061,17 @@ struct Impl
 
   // performance.now() origin (steady clock at binder construction).
   std::chrono::steady_clock::time_point performance_origin = std::chrono::steady_clock::now();
+  // User Timing (User Timing L3) entry buffer.  Marks and measures are recorded
+  // in creation order and exposed through performance.getEntries*(); the
+  // navigation entry is synthesised on demand and is not stored here.
+  struct UserTimingEntry
+  {
+    std::string name;
+    std::string entry_type; // "mark" or "measure"
+    double start_time = 0.0;
+    double duration = 0.0;
+  };
+  std::vector<UserTimingEntry> user_timing_entries;
   // performance.timing.navigationStart (wall-clock epoch ms at construction).
   double navigation_start_epoch_ms = 0.0;
   // performance.setResourceTimingBufferSize() limit.  The engine does not

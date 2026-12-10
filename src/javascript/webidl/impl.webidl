@@ -140,6 +140,11 @@ interface ImplPerformanceProto {
   [CFunction=PerformanceNow] void now();
   [CFunction=PerformanceGetEntries] void getEntries();
   [CFunction=PerformanceGetEntriesByType] void getEntriesByType(any a0);
+  [CFunction=PerformanceGetEntriesByName] void getEntriesByName(any a0);
+  [CFunction=PerformanceMark] void mark(any a0);
+  [CFunction=PerformanceMeasure] void measure(any a0);
+  [CFunction=PerformanceClearMarks] void clearMarks();
+  [CFunction=PerformanceClearMeasures] void clearMeasures();
   [CFunction=PerformanceSetResourceTimingBufferSize] void setResourceTimingBufferSize(any a0);
   [CFunction=PerformanceClearResourceTimings] void clearResourceTimings();
 };

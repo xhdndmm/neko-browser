@@ -5038,6 +5038,103 @@ TEST_F(DomBinderTest, PerformanceTimingNavigationStart)
   EXPECT_EQ(EvalString("performance.timing.navigationStart"), EvalString("performance.timeOrigin"));
 }
 
+// User Timing (User Timing L3): performance.mark()/measure() plus the
+// getEntries*/clear* queries.  bing's bootstrap calls performance.mark()
+// unconditionally (cn.bing.com threw "not a function" and aborted the whole
+// autosuggest loader) and taobao's inline RUM script calls
+// performance.getEntriesByName().
+TEST_F(DomBinderTest, PerformanceMarkAndMeasureAreQueryable)
+{
+  EXPECT_TRUE(EvalBool("typeof performance.mark === 'function'"));
+  EXPECT_TRUE(EvalBool("typeof performance.measure === 'function'"));
+  EXPECT_TRUE(EvalBool("typeof performance.getEntriesByName === 'function'"));
+  EXPECT_TRUE(EvalBool("performance.mark.length === 1 && performance.measure.length === 1"));
+
+  EXPECT_TRUE(EvalBool("(function(){"
+                       "  performance.mark('start');"
+                       "  performance.mark('end');"
+                       "  return true; })()"));
+  EXPECT_EQ(EvalNumber("performance.getEntriesByType('mark').length"), 2.0);
+  EXPECT_EQ(EvalString("performance.getEntriesByType('mark')[0].name"), "start");
+  EXPECT_EQ(EvalString("performance.getEntriesByType('mark')[0].entryType"), "mark");
+  EXPECT_EQ(EvalNumber("performance.getEntriesByType('mark')[0].duration"), 0.0);
+
+  // getEntries() lists the navigation entry first, then marks/measures.
+  EXPECT_EQ(EvalString("performance.getEntries()[0].entryType"), "navigation");
+  EXPECT_EQ(EvalNumber("performance.getEntries().length"), 3.0);
+
+  // getEntriesByName filters on the name, optionally on the entry type.
+  EXPECT_EQ(EvalNumber("performance.getEntriesByName('start').length"), 1.0);
+  EXPECT_EQ(EvalNumber("performance.getEntriesByName('start', 'mark').length"), 1.0);
+  EXPECT_EQ(EvalNumber("performance.getEntriesByName('start', 'measure').length"), 0.0);
+  EXPECT_EQ(EvalNumber("performance.getEntriesByName('missing').length"), 0.0);
+
+  // A measure spans two marks (legacy positional form).
+  EXPECT_TRUE(EvalBool("(function(){"
+                       "  performance.measure('span', 'start', 'end');"
+                       "  var m = performance.getEntriesByName('span', 'measure')[0];"
+                       "  return m.entryType === 'measure' && m.duration === "
+                       "    performance.getEntriesByName('end')[0].startTime -"
+                       "    performance.getEntriesByName('start')[0].startTime; })()"));
+
+  // The dictionary form is equivalent.
+  EXPECT_TRUE(EvalBool("(function(){"
+                       "  performance.measure('dict', {start: 'start', end: 'end'});"
+                       "  var a = performance.getEntriesByName('dict')[0].startTime;"
+                       "  var b = performance.getEntriesByName('span')[0].startTime;"
+                       "  return a === b; })()"));
+
+  // toJSON() copies the exposed fields.
+  EXPECT_TRUE(EvalBool("(function(){"
+                       "  var json = performance.getEntriesByName('start')[0].toJSON();"
+                       "  return json.name === 'start' && json.entryType === 'mark' &&"
+                       "         typeof json.startTime === 'number' && json.duration === 0; })()"));
+}
+
+TEST_F(DomBinderTest, PerformanceMarkRejectsReservedAndUnknownNames)
+{
+  // Legacy PerformanceTiming attribute names are reserved for marks.
+  EXPECT_EQ(EvalString("(function(){"
+                       "  try { performance.mark('navigation'); } catch (e) { return e.name; }"
+                       "  return 'no-error'; })()"),
+            "SyntaxError");
+  EXPECT_EQ(EvalString("(function(){"
+                       "  try { performance.mark('responseStart'); } catch (e) { return e.name; }"
+                       "  return 'no-error'; })()"),
+            "SyntaxError");
+  // measure() with a mark that was never recorded is a SyntaxError, and the
+  // bogus measure must not be recorded.
+  EXPECT_EQ(EvalString(
+                "(function(){"
+                "  try { performance.measure('bad', 'never-marked'); } catch (e) { return e.name; }"
+                "  return 'no-error'; })()"),
+            "SyntaxError");
+  EXPECT_EQ(EvalNumber("performance.getEntriesByName('bad').length"), 0.0);
+  // An end mark before the start mark is an InvalidStateError.
+  EXPECT_EQ(EvalString("(function(){"
+                       "  performance.mark('late', {startTime: 1000});"
+                       "  performance.mark('early', {startTime: 10});"
+                       "  try { performance.measure('backwards', 'late', 'early'); }"
+                       "  catch (e) { return e.name; }"
+                       "  return 'no-error'; })()"),
+            "InvalidStateError");
+}
+
+TEST_F(DomBinderTest, PerformanceClearMarksAndMeasures)
+{
+  EXPECT_TRUE(EvalBool("(function(){"
+                       "  performance.mark('a'); performance.mark('b');"
+                       "  performance.measure('m1', 'a', 'b'); performance.measure('m2', 'a', 'b');"
+                       "  performance.clearMarks('a');"
+                       "  var after_one = performance.getEntriesByType('mark').map(function(e){"
+                       "    return e.name; }).join(',');"
+                       "  performance.clearMarks();"
+                       "  var cleared = performance.getEntriesByType('mark').length;"
+                       "  performance.clearMeasures();"
+                       "  return after_one === 'b' && cleared === 0 &&"
+                       "         performance.getEntriesByType('measure').length === 0; })()"));
+}
+
 TEST_F(DomBinderTest, NavigatorAppVersionIsAString)
 {
   EXPECT_TRUE(EvalBool("typeof navigator.appVersion === 'string'"));

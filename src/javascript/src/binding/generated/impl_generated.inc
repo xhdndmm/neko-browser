@@ -307,6 +307,11 @@ constexpr JSCFunctionListEntry kImplPerformanceProtoMethods[] = {
     JS_CFUNC_DEF("now", 0, PerformanceNow),
     JS_CFUNC_DEF("getEntries", 0, PerformanceGetEntries),
     JS_CFUNC_DEF("getEntriesByType", 1, PerformanceGetEntriesByType),
+    JS_CFUNC_DEF("getEntriesByName", 1, PerformanceGetEntriesByName),
+    JS_CFUNC_DEF("mark", 1, PerformanceMark),
+    JS_CFUNC_DEF("measure", 1, PerformanceMeasure),
+    JS_CFUNC_DEF("clearMarks", 0, PerformanceClearMarks),
+    JS_CFUNC_DEF("clearMeasures", 0, PerformanceClearMeasures),
     JS_CFUNC_DEF("setResourceTimingBufferSize", 1, PerformanceSetResourceTimingBufferSize),
     JS_CFUNC_DEF("clearResourceTimings", 0, PerformanceClearResourceTimings),
 };
