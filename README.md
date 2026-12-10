@@ -81,10 +81,12 @@ Rasterization` 渲染管线，能抓取、解析、渲染**真实网站**，并�
   stream 与对象流、/MediaBox 继承、图像 XObject 与 W/W* 裁剪）—— **PARTIAL**
 - **JavaScript**：QuickJS（quickjs-ng）runtime 封装 —— 核心语言 + console
   + 执行时限/内存上限 + **DOM 绑定与页内脚本执行**（`window === globalThis`、
-  事件/CustomEvent、setTimeout 事件循环、fetch/**XMLHttpRequest**/localStorage/**sessionStorage**（标签页会话级）/indexedDB、matchMedia、
+  事件/CustomEvent（EventListener 支持函数与 `handleEvent` 对象）、setTimeout 事件循环
+  （含遗留字符串形式）、**performance.mark/measure**（User Timing）、fetch/**XMLHttpRequest**/
+  localStorage/**sessionStorage**（标签页会话级）/indexedDB、matchMedia、
   **`<script type="module">` ES 模块执行 + 动态 `import()` + import maps**（静态/
   动态导入走网络栈、相对解析、import.meta.url、共享模块缓存；import maps 支持
-  imports/scopes 子集）、innerText 等子集，
+  imports/scopes 子集）、**外部脚本按 `charset`/文档编码解码**、innerText 等子集，
   详见[兼容性矩阵](docs/compatibility/compatibility-matrix.md)）
 - **GUI（Qt6）**：标签页、地址栏、后退/前进/刷新/新标签/书签/下载、**页面缩放
   （Ctrl+= / Ctrl+- / Ctrl+0，工具栏显示百分比、点击复位）**、**页面内查找
@@ -106,7 +108,8 @@ Rasterization` 渲染管线，能抓取、解析、渲染**真实网站**，并�
 > 视频解码已接入 FFmpeg（MP4/H.264、WebM/VP9 实测），`<video>` 元素
 > 支持子集（播放/暂停/seek/duration，无 controls/音轨/缓冲）
 > （见[兼容性矩阵](docs/compatibility/compatibility-matrix.md)）。
-> JavaScript 为 QuickJS runtime + 常用 DOM 绑定子集（无完整 Web IDL、WebSocket/XHR 等；
+> JavaScript 为 QuickJS runtime + 常用 DOM 绑定子集（无完整 Web IDL；User Timing
+> 支持 mark/measure 但不向 PerformanceObserver 投递条目；fetch 无 FormData/streaming；
 > ES 模块已支持静态与动态 import() 与 import maps 子集）；
 > IndexedDB 为子集（无游标/索引；值走 JSON 克隆，无 Date/BinaryData）；
 > PDF 渲染为子集（矢量路径填充/描边、变换、文本、图像 XObject（1/2/4/8 位、
