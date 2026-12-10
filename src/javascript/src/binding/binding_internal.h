@@ -992,10 +992,16 @@ struct Impl
   // requestAnimationFrame callbacks.  Queued during a script run; the pump
   // (RunPendingTimers) moves them to |raf_pending| and invokes each with a
   // timestamp.  Callbacks are Dup'd.
+  //
+  // |raf_pending| is the live working list while a frame is being served:
+  // cancelAnimationFrame() may be called from inside a callback, so it marks
+  // the entry |cancelled| instead of erasing it (erasing would invalidate the
+  // pump's iteration and free a callback the pump is about to free again).
   struct RafEntry
   {
     int64_t id = 0;
     JSValue callback = JS_UNDEFINED;
+    bool cancelled = false;
   };
   std::vector<RafEntry> raf_queue;
   std::vector<RafEntry> raf_pending;

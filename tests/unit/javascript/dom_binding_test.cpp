@@ -2958,6 +2958,26 @@ TEST_F(DomBinderTest, WindowAnimationFrameAndPerformance)
   EXPECT_TRUE(EvalBool("typeof performance.now() === 'number' && performance.now() >= 0"));
 }
 
+// requestAnimationFrame callbacks run in one pump turn; one may cancel another
+// (or itself) with cancelAnimationFrame().  That used to free the callback out
+// of the live pending list while the pump was iterating it, so the pump freed
+// the same JSValue again -- www.apple.com segfaulted inside QuickJS on exit
+// (double free of the GC list entry).
+TEST_F(DomBinderTest, AnimationFrameCallbacksCanCancelEachOther)
+{
+  ASSERT_EQ(EvalString(
+                "(function(){ try { window._log = []; var id1 = requestAnimationFrame(function() { "
+                "window._log.push('a'); cancelAnimationFrame(watchdog); cancelAnimationFrame(id1); "
+                "}); var watchdog = requestAnimationFrame(function() { window._log.push('b'); }); "
+                "return 'ok'; } catch (e) { return 'threw ' + e.name + ': ' + e.message; } })()"),
+            "ok");
+  ASSERT_GT(binder_->RunPendingTimers(), 0);
+  EXPECT_EQ(EvalString("window._log.join(',')[0]"), "a");
+  EXPECT_EQ(EvalNumber("window._log.length"), 1.0);
+  // Pumping again must not resurrect or re-free anything.
+  EXPECT_EQ(binder_->RunPendingTimers(), 0);
+}
+
 TEST_F(DomBinderTest, PerformanceExposesTheDocumentNavigationEntry)
 {
   EXPECT_TRUE(EvalBool("performance instanceof Performance"));

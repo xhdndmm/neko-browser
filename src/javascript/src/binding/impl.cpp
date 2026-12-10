@@ -2301,7 +2301,15 @@ int Impl::RunPendingRaf()
   const auto elapsed = std::chrono::steady_clock::now() - performance_origin;
   const double timestamp = std::chrono::duration<double, std::milli>(elapsed).count();
   int ran = 0;
-  for (RafEntry& entry : raf_pending) {
+  // Index-based iteration: a running callback may call cancelAnimationFrame(),
+  // which only flags entries (see Impl::RafEntry).
+  for (std::size_t i = 0; i < raf_pending.size(); ++i) {
+    RafEntry& entry = raf_pending[i];
+    if (entry.cancelled) {
+      JS_FreeValue(ctx, entry.callback);
+      entry.callback = JS_UNDEFINED;
+      continue;
+    }
     JSValue argv[] = {JS_NewFloat64(ctx, timestamp)};
     JSValue result = JS_Call(ctx, entry.callback, JS_UNDEFINED, 1, argv);
     JS_FreeValue(ctx, argv[0]);
@@ -2311,6 +2319,7 @@ int Impl::RunPendingRaf()
       JS_FreeValue(ctx, result);
     }
     JS_FreeValue(ctx, entry.callback);
+    entry.callback = JS_UNDEFINED;
     engine.RunPendingJobs();
     ++ran;
   }
