@@ -668,7 +668,7 @@ RunPageScripts(renderer::Page& page,
     const base::Result<javascript::ScriptValue> result = binder.Evaluate(source, filename);
     binder.SetCurrentScript(nullptr);
     if (!result.has_value()) {
-      NEKO_LOG_WARNING("dynamic script error: " + result.error().message());
+      NEKO_LOG_WARNING("dynamic script error [" + filename + "]: " + result.error().message());
       if (error_sink) {
         error_sink("error", "Uncaught [" + filename + "] " + result.error().message());
       }
