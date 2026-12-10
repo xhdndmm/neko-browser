@@ -7326,5 +7326,21 @@ TEST(DynamicScriptBindingTest, ExecutorSeesCurrentScriptAndDispatchesLoad)
   EXPECT_EQ(binder.Evaluate("String(document.currentScript)").value().ToString().value(), "null");
 }
 
+// HTMLScriptElement.charset reflects the legacy charset attribute (HTML
+// §4.12.1.2).  A dynamic loader sets script.charset before appending the
+// element, so the setter must write the content attribute the decoder reads.
+TEST_F(DomBinderTest, ScriptCharsetReflectsTheAttribute)
+{
+  EXPECT_TRUE(
+      EvalBool("(function(){ var s = document.createElement('script');"
+               "  s.charset = 'gbk';"
+               "  return s.getAttribute('charset') === 'gbk' && s.charset === 'gbk'; })()"));
+  EXPECT_TRUE(EvalBool("(function(){ var s = document.createElement('script');"
+                       "  s.setAttribute('charset', 'shift_jis');"
+                       "  return s.charset === 'shift_jis'; })()"));
+  // The reflector lives on HTMLScriptElement, not on every element.
+  EXPECT_TRUE(EvalBool("!('charset' in document.createElement('div'))"));
+}
+
 } // namespace
 } // namespace neko::javascript

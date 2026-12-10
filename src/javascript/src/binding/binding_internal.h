@@ -603,6 +603,10 @@ JSValue ElementGetTarget(JSContext* ctx, JSValueConst this_val);
 JSValue ElementSetTarget(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 JSValue ElementGetRel(JSContext* ctx, JSValueConst this_val);
 JSValue ElementSetRel(JSContext* ctx, JSValueConst this_val, JSValueConst value);
+// HTMLScriptElement.charset (HTML §4.12.1.2): reflects the legacy charset=""
+// attribute that selects the script body's character encoding.
+JSValue ElementGetCharset(JSContext* ctx, JSValueConst this_val);
+JSValue ElementSetCharset(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 JSValue ElementGetSrc(JSContext* ctx, JSValueConst this_val);
 JSValue ElementSetSrc(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 JSValue ElementGetSrcSet(JSContext* ctx, JSValueConst this_val);

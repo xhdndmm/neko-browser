@@ -92,6 +92,11 @@ public:
   // algorithm gives the transport-layer encoding priority over the prescan).
   base::Result<void> LoadHtml(std::string_view bytes, base::encoding::Charset http_hint);
 
+  // Encoding the current document was decoded from (WHATWG Encoding label
+  // resolved by LoadHtml).  Used for resources that inherit the document
+  // encoding, e.g. external <script> bodies.
+  base::encoding::Charset document_charset() const;
+
   // Re-runs the style cascade over the document.  Needed after page scripts
   // mutate the DOM (attribute/style changes, node insertion) so the layout
   // reflects the new state.
@@ -526,6 +531,11 @@ private:
   // Element with keyboard focus; the UI paints the caret at the end of its
   // text.  Guards: mutex_ (written by the worker, read by the UI).
   const dom::Element* focused_element_ = nullptr;
+
+  // Encoding the current document was decoded from.  External classic scripts
+  // without a charset="" attribute are decoded with it (HTML §4.12.1.2).
+  // Guards: mutex_.
+  base::encoding::Charset document_charset_ = base::encoding::Charset::kWindows1252;
 
   // Guards document_/styles_/root_/images_ across the GUI (paint, hit-test)
   // and worker (navigation, image injection) threads.

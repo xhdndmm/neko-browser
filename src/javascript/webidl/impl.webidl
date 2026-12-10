@@ -57,6 +57,7 @@ interface ImplDocumentTypeProto {
 [Proto=html_script_element_proto]
 interface ImplHtmlScriptElementProto {
   [Getter=ElementGetSrc, Setter=ElementSetSrc] attribute any src;
+  [Getter=ElementGetCharset, Setter=ElementSetCharset] attribute any charset;
 };
 
 [Proto=html_base_element_proto]

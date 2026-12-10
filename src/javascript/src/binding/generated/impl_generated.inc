@@ -111,6 +111,11 @@ void DefineGeneratedImplHtmlScriptElementProto(JSContext* ctx, Impl& impl)
                  "src",
                  MakeGetter(ctx, "src", ElementGetSrc),
                  MakeSetter(ctx, "src", ElementSetSrc));
+  DefineAccessor(ctx,
+                 impl.html_script_element_proto,
+                 "charset",
+                 MakeGetter(ctx, "charset", ElementGetCharset),
+                 MakeSetter(ctx, "charset", ElementSetCharset));
 }
 
 void DefineGeneratedImplHtmlBaseElementProto(JSContext* ctx, Impl& impl)
