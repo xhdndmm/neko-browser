@@ -2218,6 +2218,7 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
       snapshot.repeating = it->repeating;
       snapshot.interval = it->interval;
       snapshot.due = it->due;
+      snapshot.code = it->code;
       snapshot.callback = JS_DupValue(ctx, it->callback); // extra ref for the snapshot
       due.push_back(snapshot); // Timer is trivially copyable; the copy owns the snapshot ref
       if (it->repeating) {
@@ -2250,11 +2251,19 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
   int ran = ports + sockets + xhr;
   for (Timer& timer : due) {
     const auto timer_start = std::chrono::steady_clock::now();
-    JSValue result = JS_Call(ctx, timer.callback, JS_UNDEFINED, 0, nullptr);
-    if (JS_IsException(result)) {
-      JS_FreeValue(ctx, JS_GetException(ctx));
+    if (!timer.code.empty()) {
+      // Legacy string handler: compile and run as a classic script in the
+      // global scope (HTML §8.6 "TimerHandler is DOMString or Function").  A
+      // failure is swallowed like any other callback exception.
+      const base::Result<ScriptValue> evaluated = engine.Evaluate(timer.code, "setTimeout");
+      (void)evaluated;
     } else {
-      JS_FreeValue(ctx, result);
+      JSValue result = JS_Call(ctx, timer.callback, JS_UNDEFINED, 0, nullptr);
+      if (JS_IsException(result)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+      } else {
+        JS_FreeValue(ctx, result);
+      }
     }
     JS_FreeValue(ctx, timer.callback);
     if (breakdown != nullptr) {

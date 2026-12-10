@@ -992,11 +992,15 @@ struct Impl
   };
   std::vector<LiveCollection> live_collections;
 
-  // Timers (setTimeout/setInterval).  Callback JSValues are Dup'd.
+  // Timers (setTimeout/setInterval).  Callback JSValues are Dup'd; a timer
+  // created with the legacy string form (HTML §8.6 TimerHandler is
+  // "DOMString or Function") keeps its source in |code| and is evaluated as a
+  // classic script in the global scope when it fires.
   struct Timer
   {
     int64_t id = 0;
     JSValue callback = JS_UNDEFINED;
+    std::string code;
     std::chrono::steady_clock::time_point due;
     std::chrono::milliseconds interval{0};
     bool repeating = false;

@@ -3084,6 +3084,29 @@ TEST_F(DomBinderTest, SetIntervalRepeats)
   EXPECT_TRUE(binder_->NextTimerDeadline().has_value());
 }
 
+// setTimeout/setInterval accept the legacy string form (HTML §8.6: TimerHandler
+// is DOMString or Function); the string is compiled and run in the global
+// scope.  sina's SSO login script (i.sso.sina.com.cn/js/ssologin.js) schedules
+// `setTimeout("SinaSSOController.updateCookie(...)", 1000)`; rejecting it
+// aborted the script and left sinaSSOController undefined for later scripts.
+TEST_F(DomBinderTest, SetTimeoutAcceptsTheLegacyStringForm)
+{
+  ASSERT_TRUE(EvalBool("(function(){ window._stringTimer = 0;"
+                       "  setTimeout('window._stringTimer = 42;', 1);"
+                       "  return true; })()"));
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  EXPECT_EQ(binder_->RunPendingTimers(), 1);
+  EXPECT_EQ(EvalNumber("window._stringTimer"), 42.0);
+
+  // Non-function, non-string handlers are stringified, not rejected.
+  ASSERT_TRUE(EvalBool("(function(){ window._stringTimer2 = 0;"
+                       "  setTimeout(undefined, 1);"
+                       "  setTimeout(7, 1);"
+                       "  return true; })()"));
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  binder_->RunPendingTimers();
+}
+
 TEST_F(DomBinderTest, TimerErrorDoesNotKillRuntime)
 {
   ASSERT_TRUE(EvalBool("(function(){ window._timerHits = 0; "

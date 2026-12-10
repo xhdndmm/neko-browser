@@ -241,8 +241,8 @@ JSValue TimerCreate(JSContext* ctx, JSValueConst this_val, int argc, JSValueCons
   if (impl == nullptr) {
     return JS_ThrowTypeError(ctx, "no page runtime");
   }
-  if (argc < 1 || !JS_IsFunction(ctx, argv[0])) {
-    return JS_ThrowTypeError(ctx, "the first argument must be a function");
+  if (argc < 1) {
+    return JS_ThrowTypeError(ctx, "setTimeout/setInterval require a handler");
   }
   int64_t ms = 0;
   if (argc >= 2) {
@@ -256,7 +256,21 @@ JSValue TimerCreate(JSContext* ctx, JSValueConst this_val, int argc, JSValueCons
   }
   Impl::Timer timer;
   timer.id = impl->next_timer_id++;
-  timer.callback = JS_DupValue(ctx, argv[0]);
+  if (JS_IsFunction(ctx, argv[0])) {
+    timer.callback = JS_DupValue(ctx, argv[0]);
+  } else {
+    // TimerHandler is (DOMString or Function): anything else is stringified
+    // and compiled when the timer fires, like a browser's legacy string form
+    // (i.sso.sina.com.cn/js/ssologin.js does
+    // setTimeout("SinaSSOController.updateCookie(...)")).
+    std::size_t length = 0;
+    const char* code = JS_ToCStringLen(ctx, &length, argv[0]);
+    if (code == nullptr) {
+      return JS_EXCEPTION;
+    }
+    timer.code.assign(code, length);
+    JS_FreeCString(ctx, code);
+  }
   timer.due = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
   timer.interval = std::chrono::milliseconds(ms);
   timer.repeating = magic == 1;
