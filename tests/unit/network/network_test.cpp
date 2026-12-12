@@ -1728,6 +1728,23 @@ TEST(CompressionTest, DecodeEmptyNoop)
   EXPECT_EQ(result.value(), "plain body");
 }
 
+// An empty payload is an empty body even when the header claims a coding: a
+// 204/304 or a zero-length CDN response must not become a network error.
+// (news.cctv.com served an empty gzip-labelled script and the fetch failed.)
+TEST(CompressionTest, DecodeEmptyBodyWithCodingIsEmpty)
+{
+  const auto gzip = DecodeContentEncodings("gzip", "");
+  ASSERT_TRUE(gzip.has_value());
+  EXPECT_TRUE(gzip.value().empty());
+  const auto chain = DecodeContentEncodings("gzip, deflate", "");
+  ASSERT_TRUE(chain.has_value());
+  EXPECT_TRUE(chain.value().empty());
+  // A non-empty bogus stream is still rejected.
+  const auto garbage = DecodeContentEncodings("gzip", "not a gzip stream");
+  ASSERT_FALSE(garbage.has_value());
+  EXPECT_EQ(garbage.error().category(), base::ErrorCategory::kParse);
+}
+
 TEST(CompressionTest, DecodeChain)
 {
   // Header lists codings in application order: gzip first, then deflate.

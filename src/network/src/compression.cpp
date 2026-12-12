@@ -114,6 +114,16 @@ base::Result<std::string> InflateDeflate(std::string_view data)
 base::Result<std::string> DecodeContentEncodings(std::string_view content_encoding,
                                                  std::string_view body)
 {
+  // An empty payload carries no coded bytes, whatever the header says: a
+  // 204/304, a zero-length resource, or a CDN that labels an empty response
+  // with Content-Encoding.  Browsers treat these as an empty body; trying to
+  // inflate them failed with "empty compressed stream", which turned a valid
+  // empty response into a network error (news.cctv.com's analytics script
+  // fetch died this way, aborting the rest of that script).  A non-empty
+  // stream is still validated strictly.
+  if (body.empty()) {
+    return std::string();
+  }
   const std::vector<std::string_view> codings = SplitCodings(content_encoding);
   if (codings.empty()) {
     return std::string(body);
