@@ -518,6 +518,20 @@ private:
   std::uint64_t version_ = 0;
   std::uint64_t document_version_ = 0;
 
+  // Whether the layout tree is current for |layout_version_|.  Geometry
+  // queries (ElementBoxGeometry and friends) used to run a whole layout pass
+  // each time they found a stale tree; a page that reads offsetWidth in a loop
+  // over many elements then laid the document out once per read.  The layout
+  // runs once per version and every query in between reads the same tree.
+  // Dropping the tree or re-running the cascade goes through InvalidateLayout()
+  // so this flag can never outlive the tree it describes.
+  bool layout_current_ = false;
+  std::uint64_t layout_version_ = 0;
+  void InvalidateLayout()
+  {
+    layout_current_ = false;
+  }
+
   // Animation time source (monotonic milliseconds); the steady clock unless a
   // test replaced it.  Guards: mutex_.  Caller of NowMs() must hold mutex_.
   std::function<double()> animation_clock_;

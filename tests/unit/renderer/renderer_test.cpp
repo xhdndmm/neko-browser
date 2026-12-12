@@ -531,6 +531,42 @@ TEST(PageTest, ReapplyStylesForSkipsLayoutWhenNothingChanged)
   EXPECT_GT(page.layout_version(), before);
 }
 
+// Geometry queries (offsetWidth, getBoundingClientRect, IntersectionObserver
+// entries) used to rebuild the whole layout tree whenever they found a stale
+// one -- once per read.  A page that reads geometry in a loop over many
+// elements then paid a full layout per element.  The tree is now reused until
+// something actually invalidates it, which the layout version reports.
+TEST(PageTest, RepeatedGeometryQueriesDoNotRelayout)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml("<body><div id=\"a\" style=\"width:40px;height:10px\">a</div>"
+                            "<div id=\"b\" style=\"width:60px;height:20px\">b</div></body>")
+                  .has_value());
+  page.Layout(200, 100);
+  dom::Element* a = dom::QuerySelector(*page.document(), "#a");
+  dom::Element* b = dom::QuerySelector(*page.document(), "#b");
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+
+  const std::uint64_t before = page.layout_version();
+  const auto first = page.ElementBoxGeometry(*a);
+  ASSERT_TRUE(first.has_value());
+  EXPECT_FLOAT_EQ(first->width, 40.0f);
+  for (int i = 0; i < 20; ++i) {
+    ASSERT_TRUE(page.ElementBoxGeometry(*a).has_value());
+    ASSERT_TRUE(page.ElementBoxGeometry(*b).has_value());
+    (void)page.ContentHeight();
+  }
+  EXPECT_EQ(page.layout_version(), before) << "reads of a current tree must not relayout";
+
+  // A style change invalidates the tree, so the next read sees the new size.
+  a->SetAttribute("style", "width:80px;height:10px");
+  EXPECT_TRUE(page.ReapplyStylesFor({a}));
+  const auto after = page.ElementBoxGeometry(*a);
+  ASSERT_TRUE(after.has_value());
+  EXPECT_FLOAT_EQ(after->width, 80.0f);
+}
+
 // pointer-events: none (CSS UI 4 §6.6): decorative overlays must be
 // transparent to hit testing so clicks reach the real control underneath.
 // baidu.com's chat-input wrapper layers (box-shadow/border/anime) cover the
