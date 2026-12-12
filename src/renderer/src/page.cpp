@@ -375,6 +375,7 @@ void Page::LoadHtmlImpl(std::string_view bytes, base::encoding::Charset charset)
   styles_.SetActiveElement(nullptr);
   focused_element_ = nullptr;
   styles_.ApplyStyles(*document_);
+  styles_current_ = true;
   root_.reset();
   InvalidateLayout();
   // The old DOM is gone; image entries keyed by element address are stale.
@@ -578,6 +579,7 @@ void Page::ReapplyStylesLocked()
     return;
   }
   styles_.ApplyStyles(*document_);
+  styles_current_ = true;
   // The cascade just changed the computed styles the tree was built from.
   InvalidateLayout();
   // Rebuild the layout tree right away so the document/root stays consistent
@@ -602,6 +604,7 @@ bool Page::ReapplyStylesFor(const std::vector<const dom::Element*>& roots)
   if (!styles_.RestyleAffected(mutable_roots)) {
     return false; // no computed style changed: layout and display list stay
   }
+  styles_current_ = true;
   InvalidateLayout(); // computed styles changed under the tree
   LayoutLocked(viewport_width_, viewport_height_, false);
   display_list_.reset();
@@ -791,8 +794,9 @@ void Page::LayoutLocked(float viewport_width, float viewport_height, bool apply_
   viewport_width_ = viewport_width;
   viewport_height_ = viewport_height;
   styles_.SetViewport(viewport_width_, viewport_height_);
-  if (apply_styles) {
+  if (apply_styles && !styles_current_) {
     styles_.ApplyStyles(*document_);
+    styles_current_ = true;
   }
   // The document language picks the regional face of a CJK font collection
   // (Noto/Source Han face 0 is Japanese); see FontRegistry::SetLanguage.

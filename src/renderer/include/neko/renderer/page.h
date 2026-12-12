@@ -532,6 +532,12 @@ private:
     layout_current_ = false;
   }
 
+  // Whether styles_ reflects the current document (LoadHtml and every
+  // ReapplyStyles variant set it; DOM mutations that bypass them do not).
+  // LayoutLocked skips its cascade pass when it is set, so a load does not
+  // style the document twice.
+  bool styles_current_ = false;
+
   // Animation time source (monotonic milliseconds); the steady clock unless a
   // test replaced it.  Guards: mutex_.  Caller of NowMs() must hold mutex_.
   std::function<double()> animation_clock_;
