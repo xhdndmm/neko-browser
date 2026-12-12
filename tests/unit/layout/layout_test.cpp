@@ -1400,6 +1400,61 @@ TEST(LayoutTest, InlineBlockShrinkToFitWidth)
   EXPECT_LT(block->width, 600.0f); // does not fill the container
 }
 
+// An inline-block's specified width and its margins are part of the outer size
+// it contributes to its parent's intrinsic width (CSS Sizing 1 §5.2).  Both
+// were dropped, so an empty `inline-block { width: 58px; margin-left: 32px }`
+// contributed 0 and a shrink-to-fit parent collapsed to its own padding; the
+// sibling inline content then wrapped onto a second line.  That is exactly
+// baidu.com's header: #u1 sized to 52px instead of 185px and its "登录" pill
+// dropped to a second row.
+TEST(LayoutTest, InlineBlockWidthAndMarginWidenTheShrinkToFitParent)
+{
+  Page page = Build("<html><body>"
+                    "<div id=\"u\" style=\"display:inline-block\">"
+                    "<a id=\"b\" style=\"display:inline-block;width:58px;height:20px;"
+                    "margin-left:32px\"></a></div>"
+                    "<div id=\"w\" style=\"display:inline-block\">"
+                    "<a id=\"c\" style=\"display:inline-block;width:58px;height:20px\"></a>"
+                    "</div></body></html>");
+  const auto inline_block = [&](std::string_view selector) -> const LayoutBox* {
+    dom::Element* element = dom::QuerySelector(*page.doc, selector);
+    if (element == nullptr) {
+      return nullptr;
+    }
+    const InlineBox* holder = nullptr;
+    return FindInlineBlock(*page.root, element, holder);
+  };
+  const LayoutBox* u = inline_block("#u");
+  ASSERT_NE(u, nullptr);
+  EXPECT_FLOAT_EQ(u->width, 90.0f); // 58 + margin-left 32
+
+  const LayoutBox* w = inline_block("#w");
+  ASSERT_NE(w, nullptr);
+  EXPECT_FLOAT_EQ(w->width, 58.0f); // the width alone, no margin
+
+  // The child keeps its place on the parent's only line, offset by its margin.
+  const LayoutBox* b = inline_block("#b");
+  ASSERT_NE(b, nullptr);
+  EXPECT_FLOAT_EQ(b->x - u->content_x(), 32.0f);
+  EXPECT_FLOAT_EQ(b->y - u->content_y(), 0.0f); // not pushed to a second line
+}
+
+// A specified width on a block-level child also bounds the parent's max-content
+// contribution (the child's own content may be empty).
+TEST(LayoutTest, BlockChildSpecifiedWidthWidensTheShrinkToFitParent)
+{
+  Page page = Build("<html><body>"
+                    "<div id=\"u\" style=\"display:inline-block\">"
+                    "<div id=\"b\" style=\"width:120px;margin-right:10px\"></div>"
+                    "</div></body></html>");
+  dom::Element* u_element = dom::QuerySelector(*page.doc, "#u");
+  ASSERT_NE(u_element, nullptr);
+  const InlineBox* holder = nullptr;
+  const LayoutBox* u = FindInlineBlock(*page.root, u_element, holder);
+  ASSERT_NE(u, nullptr);
+  EXPECT_FLOAT_EQ(u->width, 130.0f);
+}
+
 TEST(LayoutTest, InlineBlockHoldsBlockChildren)
 {
   // The inline-block's content is a block formatting context; a block child

@@ -935,6 +935,34 @@ float HorizontalBoxExtras(const style::ComputedStyle& style)
   return extras;
 }
 
+// Applies a child's definite specified width to the intrinsic sizes of its
+// CONTENT (CSS Sizing 1 §5.2: a box's own intrinsic sizes ignore its width,
+// but the size it contributes to its parent's intrinsic sizing uses it).
+// Only a plain length qualifies -- percentages, calc() and min()/max() need
+// the containing block, which intrinsic sizing does not have.
+//
+// |set_min| is for boxes that cannot shrink below their specified width
+// (atomic inline-level boxes and grid items).  A block-level or flex child may
+// still shrink/overflow, so only its max contribution is clamped.
+void ApplySpecifiedWidth(const style::ComputedStyle& style, IntrinsicWidths& widths, bool set_min)
+{
+  if (!style.width.has_value() || style.width.value().percent || style.width.value().is_calc ||
+      style.width.value().is_extremum) {
+    return;
+  }
+  float content = style.width.value().value;
+  if (style.box_sizing == style::BoxSizing::kBorderBox) {
+    const float border_padding =
+        ResolveSize(style.border_left, 0) + ResolveSize(style.border_right, 0) +
+        ResolveSize(style.padding_left, 0) + ResolveSize(style.padding_right, 0);
+    content = std::max(0.0f, content - border_padding);
+  }
+  widths.max = content;
+  if (set_min) {
+    widths.min = content;
+  }
+}
+
 IntrinsicWidths MeasureContent(const dom::Element& element,
                                const style::StyleEngine& styles,
                                const graphics::FontRegistry* registry)
@@ -1031,12 +1059,18 @@ IntrinsicWidths MeasureContent(const dom::Element& element,
           child_style.position == style::Position::kFixed) {
         continue;
       }
-      const IntrinsicWidths cw = MeasureContent(child_el, styles, registry);
-      gw.min = std::max(gw.min, cw.min);
+      IntrinsicWidths cw = MeasureContent(child_el, styles, registry);
+      // A grid item's definite width fixes its outer size; margins are part of
+      // that outer size.
+      ApplySpecifiedWidth(child_style, cw, /*set_min=*/true);
+      const float extras = HorizontalBoxExtras(child_style) +
+                           ResolveSize(child_style.margin_left, 0) +
+                           ResolveSize(child_style.margin_right, 0);
+      gw.min = std::max(gw.min, cw.min + extras);
       if (!first) {
         add_max(style.column_gap);
       }
-      add_max(cw.max);
+      add_max(cw.max + extras);
       first = false;
     }
     gw.max = static_cast<float>(sum_max);
@@ -1100,7 +1134,10 @@ IntrinsicWidths MeasureContent(const dom::Element& element,
           child_style.position == style::Position::kFixed) {
         continue;
       }
-      const IntrinsicWidths cw = MeasureContent(child_el, styles, registry);
+      IntrinsicWidths cw = MeasureContent(child_el, styles, registry);
+      // width (not flex-basis) bounds the content measurement...
+      ApplySpecifiedWidth(child_style, cw, /*set_min=*/false);
+      // ...and an empty inline-level item with only a width measured 0.
       float child_max = cw.max;
       // A definite main size (the item's width, or its flex-basis in a row) is
       // the flex base size, so it also bounds the container's max-content
@@ -1218,16 +1255,29 @@ IntrinsicWidths MeasureContent(const dom::Element& element,
                              child_style.display == style::Display::kTableRow ||
                              child_style.display == style::Display::kTableCell ||
                              child_style.display == style::Display::kTableCaption;
-    const float child_extras = HorizontalBoxExtras(child_style) + DisclosureMarkerGutter(child_el);
+    // Margins are part of a child's outer size, so they widen the line (and a
+    // block child's outer width) exactly like border and padding do.  Leaving
+    // them out let a container with `margin-left`-spaced inline-blocks size
+    // itself too narrow.
+    const float child_extras = HorizontalBoxExtras(child_style) + DisclosureMarkerGutter(child_el) +
+                               ResolveSize(child_style.margin_left, 0) +
+                               ResolveSize(child_style.margin_right, 0);
     if (block_level) {
       // Block-level content starts a new line.
       flush_line();
-      const IntrinsicWidths cw = MeasureContent(child_el, styles, registry);
+      IntrinsicWidths cw = MeasureContent(child_el, styles, registry);
+      ApplySpecifiedWidth(child_style, cw, /*set_min=*/false);
       out.min = std::max(out.min, cw.min + child_extras);
       out.max = std::max(out.max, cw.max + child_extras);
     } else {
-      // Inline content flows onto the current line.
-      const IntrinsicWidths cw = MeasureContent(child_el, styles, registry);
+      // Inline content flows onto the current line.  An atomic inline-level
+      // box (inline-block/inline-flex/inline-table/replaced) cannot shrink
+      // below its used width, so its specified width applies to both bounds;
+      // the others keep their content-based min.
+      const bool atomic = child_style.display == style::Display::kInlineBlock ||
+                          child_style.display == style::Display::kInlineFlex;
+      IntrinsicWidths cw = MeasureContent(child_el, styles, registry);
+      ApplySpecifiedWidth(child_style, cw, atomic);
       line_min = std::max(line_min, cw.min + child_extras);
       line_max += cw.max + child_extras;
     }
