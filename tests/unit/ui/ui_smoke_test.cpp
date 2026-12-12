@@ -2464,4 +2464,65 @@ TEST(UiSmokeTest, MousedownRunsBeforeFocusDefaultAction)
       << "preventDefault on mousedown must suppress the focus change";
 }
 
+// The baidu.com search-box shape: the textarea lives outside the form, the
+// button's click handler copies its value into a hidden input and calls
+// requestSubmit().  The real pointer path must run the handler and then the
+// form's default action (navigation with the query string).
+TEST(UiSmokeTest, RealClickScriptSubmitNavigatesWithQuery)
+{
+  TempProfile tp;
+  const std::string html =
+      "<html><head><title>Search</title></head><body style=\"margin:0\">"
+      "<textarea id=\"ta\" style=\"display:block;margin:10px;width:200px;height:30px\"></textarea>"
+      "<button id=\"b\" style=\"display:block;margin:10px;width:100px;height:30px\">Go</button>"
+      "<form id=\"f\" action=\"result.html\" method=\"get\">"
+      "<input type=\"hidden\" name=\"wd\" id=\"kw\"></form>"
+      "<script>"
+      "document.getElementById('b').addEventListener('click', function(){"
+      "  document.getElementById('kw').value = document.getElementById('ta').value;"
+      "  document.getElementById('f').requestSubmit(); });"
+      "</script></body></html>";
+  const std::string html_file = tp.path() + "/search.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(html_file, html).has_value());
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(tp.path() + "/result.html", "<title>Result</title>")
+                  .has_value());
+
+  neko::ui::BrowserWorker worker(QString::fromStdString(tp.path()));
+  neko::ui::MainWindow window(&worker);
+  window.resize(800, 600);
+  window.show();
+  worker.NavigateActive(QString::fromStdString(html_file));
+  window.AddressBar()->clearFocus();
+  const auto point_of = [&](const char* selector) {
+    const auto snap = worker.SnapshotActiveTab();
+    const PageDomReadLock guard(snap.page);
+    if (snap.page == nullptr || snap.page->document() == nullptr ||
+        snap.page->layout_root() == nullptr) {
+      return QPoint(-1, -1);
+    }
+    neko::dom::Element* el = neko::dom::QuerySelector(*snap.page->document(), selector);
+    const auto g = el != nullptr ? snap.page->ElementBoxGeometry(*el) : std::nullopt;
+    if (!g.has_value() || g->width <= 0) {
+      return QPoint(-1, -1);
+    }
+    return QPoint(static_cast<int>(g->x + g->width / 2), static_cast<int>(g->y + g->height / 2));
+  };
+  ASSERT_TRUE(WaitFor([&] { return point_of("#ta") != QPoint(-1, -1); }));
+  auto* view = window.findChild<neko::ui::WebView*>();
+  ASSERT_NE(view, nullptr);
+  view->Refresh();
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, point_of("#ta"));
+  for (const char* ch : {"o", "p", "e", "n"}) {
+    QKeyEvent down(QEvent::KeyPress, Qt::Key_O, Qt::NoModifier, QString::fromUtf8(ch));
+    QApplication::sendEvent(view, &down);
+    QKeyEvent up(QEvent::KeyRelease, Qt::Key_O, Qt::NoModifier, QString::fromUtf8(ch));
+    QApplication::sendEvent(view, &up);
+  }
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, point_of("#b"));
+  ASSERT_TRUE(WaitFor([&] {
+    return worker.SnapshotActiveTab().url.find("result.html?wd=open") != std::string::npos;
+  })) << "url after submit: "
+      << worker.SnapshotActiveTab().url;
+}
+
 } // namespace
