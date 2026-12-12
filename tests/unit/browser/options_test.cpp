@@ -111,6 +111,34 @@ TEST(OptionsTest, RafPerTurnFlag)
   EXPECT_EQ(Parse({"--raf-per-turn", "-1"}).action, ParseResult::Action::kError);
 }
 
+// --viewport-width/--viewport-height drive the headless layout viewport
+// (screenshot canvas, renderer child).  800x600 stays the default so existing
+// screenshot expectations do not move; desktop sites that declare a ~1200px
+// min-width only show their real layout above that width.
+TEST(OptionsTest, ViewportSizeFlags)
+{
+  const ParseResult defaults = Parse({"--dump-dom"});
+  EXPECT_EQ(defaults.options.viewport_width, 800);
+  EXPECT_EQ(defaults.options.viewport_height, 600);
+
+  const ParseResult wide = Parse({"--viewport-width", "1280", "--viewport-height", "900"});
+  EXPECT_EQ(wide.action, ParseResult::Action::kRun);
+  EXPECT_EQ(wide.options.viewport_width, 1280);
+  EXPECT_EQ(wide.options.viewport_height, 900);
+
+  // One flag without the other keeps the other default.
+  const ParseResult width_only = Parse({"--viewport-width", "1024"});
+  EXPECT_EQ(width_only.options.viewport_width, 1024);
+  EXPECT_EQ(width_only.options.viewport_height, 600);
+
+  EXPECT_EQ(Parse({"--viewport-width"}).action, ParseResult::Action::kError);
+  EXPECT_EQ(Parse({"--viewport-height"}).action, ParseResult::Action::kError);
+  EXPECT_EQ(Parse({"--viewport-width", "0"}).action, ParseResult::Action::kError);
+  EXPECT_EQ(Parse({"--viewport-height", "-1"}).action, ParseResult::Action::kError);
+  EXPECT_EQ(Parse({"--viewport-width", "wide"}).action, ParseResult::Action::kError);
+  EXPECT_EQ(Parse({"--viewport-width", "99999"}).action, ParseResult::Action::kError);
+}
+
 TEST(OptionsTest, DisableGpuFlag)
 {
   const ParseResult r = Parse({"--disable-gpu"});

@@ -933,7 +933,9 @@ int main(int argc, char** argv)
                        "renderer child fetches with its own stack); ignoring it");
     }
     neko::browser::RendererHost host(neko::platform::SelfExecutablePath());
-    auto loaded = host.Load(parsed.options.url.value(), /*width=*/800, /*height=*/600);
+    auto loaded = host.Load(parsed.options.url.value(),
+                            /*width=*/parsed.options.viewport_width,
+                            /*height=*/parsed.options.viewport_height);
     if (!loaded.has_value()) {
       std::cerr << "error: " << loaded.error().message() << "\n";
       return 1;
@@ -976,6 +978,15 @@ int main(int argc, char** argv)
       return 1;
     }
     NEKO_LOG_INFO("loaded document title: " + page.document()->Title());
+    // Lay the page out at the requested viewport before the event loop runs.
+    // Layout is otherwise lazy (first geometry query or rasterization), and a
+    // lazy first layout runs at whatever size the query inherits -- so
+    // --eval-page and --dump-dom used to report 800x600 geometry while the
+    // screenshot rendered at --viewport-width.  Working out the layout now is
+    // also what a real browser does on commit, and the screenshot path reuses
+    // this layout instead of paying for it twice.
+    page.Layout(static_cast<float>(parsed.options.viewport_width),
+                static_cast<float>(parsed.options.viewport_height));
     // Landing 0: the post-load work (timer pump + late image rounds) is not part
     // of LoadTarget's pipeline, so it is measured on its own.  A requested
     // screenshot is excluded and shows up as wall_ms minus the phases.
@@ -1102,8 +1113,8 @@ int main(int argc, char** argv)
       std::cout << "wrote screenshot (renderer process): " << parsed.options.screenshot_path.value()
                 << "\n";
     } else {
-      constexpr float kViewportWidth = 800;
-      constexpr int kMinHeight = 600;
+      const float kViewportWidth = static_cast<float>(parsed.options.viewport_width);
+      const int kMinHeight = parsed.options.viewport_height;
       // A desktop browser window shows a classic vertical scrollbar when the
       // page overflows, and the scrollbar narrows the layout viewport.  The
       // headless canvas has no scrollbar widget, so the same width is
@@ -1132,16 +1143,18 @@ int main(int argc, char** argv)
       // peak memory stays within one band.  The output is byte identical to
       // a single full-page rasterization.  Each band re-walks the display
       // list, so the band height also sets the memory/CPU trade-off: 4096
-      // rows cap the band buffer at 800 * 4096 * 4 = 13 MiB, and a page
-      // 460k rows tall only pays for ~112 passes over the list.
+      // rows cap the band buffer at viewport_width * 4096 * 4 bytes (13 MiB at
+      // the default 800), and a page 460k rows tall only pays for ~112 passes
+      // over the list.
       constexpr int kBandHeight = 4096;
-      auto writer =
-          neko::paint::PpmWriter::Create(parsed.options.screenshot_path.value(), 800, height);
+      const int output_width = parsed.options.viewport_width;
+      auto writer = neko::paint::PpmWriter::Create(
+          parsed.options.screenshot_path.value(), output_width, height);
       if (!writer) {
         std::cerr << "error: " << writer.error().message() << "\n";
         return 1;
       }
-      neko::paint::Rasterizer band(800, std::min(kBandHeight, height));
+      neko::paint::Rasterizer band(output_width, std::min(kBandHeight, height));
       // One pool for the whole loop; each band is rasterized in parallel
       // horizontal sub-bands.  The output stays byte-identical to the serial
       // path (RasterizeParallel honours the band's visible region).

@@ -48,6 +48,14 @@ struct BrowserOptions
   // the same page instead of being a constant nobody can vary.  Unset means the
   // engine default (javascript::DomBinder's), which is what the GUI uses.
   std::optional<std::size_t> raf_per_turn;
+  // --viewport-width <px> / --viewport-height <px>: the layout viewport the
+  // headless renderer uses (screenshot canvas, --renderer-process child and
+  // --eval-page geometry).  Defaults are the engine's historical 800x600.
+  // A real desktop window is wider, and many desktop sites declare a ~1200px
+  // min-width: at 800 they lay out wider than the screenshot canvas and the
+  // right-hand part of the page is simply not in the image (jd.com, taobao).
+  int viewport_width = 800;
+  int viewport_height = 600;
   // --verbose / --log-level <level>.
   base::LogLevel log_level = base::LogLevel::kInfo;
 

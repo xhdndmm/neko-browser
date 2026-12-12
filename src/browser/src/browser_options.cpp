@@ -21,6 +21,10 @@ std::string UsageText()
          "      --dump-dom             Dump the DOM after load (requires Phase 3).\n"
          "      --raf-per-turn <n>      Cap requestAnimationFrame callbacks per pump\n"
          "                            turn (0 = unlimited; default: engine value).\n"
+         "      --viewport-width <px>   Layout viewport width for headless rendering\n"
+         "                            (default 800).\n"
+         "      --viewport-height <px>  Layout viewport height for headless rendering\n"
+         "                            (default 600).\n"
          "      --perf-report           Print one JSON line of load counters and\n"
          "                            phase timings (docs/development/perf-baselines.md).\n"
          "      --screenshot <path>    Render a screenshot to <path> (requires Phase 6).\n"
@@ -57,6 +61,15 @@ std::string UsageText()
          "Phase 6 status: http:// fetching, HTML parsing, styling, layout and\n"
          "software rendering are implemented; the GUI is not yet available.\n";
 }
+
+namespace {
+
+// Upper bound for --viewport-width/--viewport-height: a rasterizer buffer at
+// 16384 px wide still fits comfortably (16384 * 4096 * 4 ~ 256 MiB per band)
+// while rejecting nonsense that would only fail later in the allocator.
+constexpr long long kMaxViewportDimension = 16384;
+
+} // namespace
 
 ParseResult ParseCommandLine(int argc, char** argv)
 {
@@ -124,6 +137,35 @@ ParseResult ParseCommandLine(int argc, char** argv)
         result.action = ParseResult::Action::kError;
         result.error_message = "--raf-per-turn requires a number";
         return result;
+      }
+      continue;
+    }
+    if (arg == "--viewport-width" || arg == "--viewport-height") {
+      const bool wants_width = arg == "--viewport-width";
+      if (i + 1 >= args.size()) {
+        result.action = ParseResult::Action::kError;
+        result.error_message = std::string(arg) + " requires a value";
+        return result;
+      }
+      int value = 0;
+      try {
+        const long long parsed = std::stoll(std::string(args[++i]));
+        if (parsed < 1 || parsed > kMaxViewportDimension) {
+          result.action = ParseResult::Action::kError;
+          result.error_message =
+              std::string(arg) + " must be between 1 and " + std::to_string(kMaxViewportDimension);
+          return result;
+        }
+        value = static_cast<int>(parsed);
+      } catch (const std::exception&) {
+        result.action = ParseResult::Action::kError;
+        result.error_message = std::string(arg) + " requires a number";
+        return result;
+      }
+      if (wants_width) {
+        result.options.viewport_width = value;
+      } else {
+        result.options.viewport_height = value;
       }
       continue;
     }
