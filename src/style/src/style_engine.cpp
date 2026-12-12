@@ -250,8 +250,9 @@ std::vector<std::string_view> SplitTopLevelCommas(std::string_view value)
   return parts;
 }
 
-// Splits on whitespace outside parentheses, so "0 2px 10px rgba(0, 0, 0, .1)"
-// yields four tokens rather than seven.
+// Splits on whitespace outside parentheses and quotes, so
+// "0 2px 10px rgba(0, 0, 0, .1)" yields four tokens rather than seven and
+// "\"Times New Roman\", serif" stays one family-list token.
 std::vector<std::string_view> SplitWhitespaceTopLevel(std::string_view value)
 {
   std::vector<std::string_view> parts;
@@ -262,9 +263,16 @@ std::vector<std::string_view> SplitWhitespaceTopLevel(std::string_view value)
     }
     const std::size_t start = i;
     int depth = 0;
+    char quote = 0;
     while (i < value.size()) {
       const char c = value[i];
-      if (c == '(') {
+      if (quote != 0) {
+        if (c == quote) {
+          quote = 0;
+        }
+      } else if (c == '"' || c == '\'') {
+        quote = c;
+      } else if (c == '(') {
         ++depth;
       } else if (c == ')' && depth > 0) {
         --depth;
@@ -353,6 +361,88 @@ std::vector<std::pair<std::string, std::string>> NormalizeDeclaration(const css:
     // The inline (justify) value is not implemented; keep align-items only.
     const std::vector<std::string> parts = SplitWhitespace(decl.value);
     return {{"align-items", parts.empty() ? "" : parts[0]}};
+  }
+  if (p == "font") {
+    // font shorthand (CSS Fonts 4 §6):
+    //   [ style || variant || weight || stretch ]? size [/ line-height]? family#
+    // Expanded into the longhands this engine models so the cascade compares
+    // each of them at the shorthand's own priority (the shorthand also
+    // *resets* every longhand it covers).  A shorthand that omits line-height
+    // does not reset an earlier line-height here (documented limitation).
+    const std::string lower = base::ToLower(std::string(base::Trim(decl.value)));
+    if (lower == "inherit" || lower == "initial" || lower == "unset" || lower == "revert") {
+      return {{"font-style", lower},
+              {"font-weight", lower},
+              {"font-size", lower},
+              {"line-height", lower},
+              {"font-family", lower}};
+    }
+    const std::vector<std::string_view> tokens = SplitWhitespaceTopLevel(decl.value);
+    std::string font_style = "normal";
+    std::string font_weight = "normal";
+    std::string size;
+    std::string line_height;
+    std::string family;
+    std::size_t i = 0;
+    for (; i < tokens.size(); ++i) {
+      const std::string token = base::ToLower(std::string(tokens[i]));
+      if (token == "italic" || token == "oblique") {
+        font_style = token;
+        continue;
+      }
+      if (token == "normal" || token == "small-caps") {
+        continue; // style/variant/weight keyword: font-variant is not modelled
+      }
+      if (token == "bold" || token == "bolder" || token == "lighter" ||
+          (token.size() == 3 && token[0] >= '1' && token[0] <= '9' && token[1] == '0' &&
+           token[2] == '0')) {
+        font_weight = token;
+        continue;
+      }
+      if (token == "condensed" || token == "expanded" || token == "semi-condensed" ||
+          token == "semi-expanded" || token == "extra-condensed" || token == "extra-expanded" ||
+          token == "ultra-condensed" || token == "ultra-expanded") {
+        continue; // font-stretch is not modelled
+      }
+      // The first remaining token is the size, optionally with /line-height.
+      std::string_view rest = tokens[i];
+      const std::size_t slash = rest.find('/');
+      if (slash != std::string_view::npos) {
+        size = std::string(rest.substr(0, slash));
+        line_height = std::string(rest.substr(slash + 1));
+      } else {
+        size = std::string(rest);
+        if (i + 1 < tokens.size() && tokens[i + 1] == "/") {
+          i += 2;
+          if (i < tokens.size()) {
+            line_height = std::string(tokens[i]);
+          }
+        } else if (i + 1 < tokens.size() && tokens[i + 1][0] == '/') {
+          ++i;
+          line_height = std::string(tokens[i].substr(1));
+        }
+      }
+      ++i;
+      break;
+    }
+    for (; i < tokens.size(); ++i) {
+      if (!family.empty()) {
+        family += ' ';
+      }
+      family += std::string(tokens[i]);
+    }
+    if (size.empty() || family.empty()) {
+      return {}; // invalid (or a system font keyword, which is not modelled)
+    }
+    std::vector<std::pair<std::string, std::string>> expanded;
+    expanded.emplace_back("font-style", font_style);
+    expanded.emplace_back("font-weight", font_weight);
+    expanded.emplace_back("font-size", size);
+    if (!line_height.empty()) {
+      expanded.emplace_back("line-height", line_height);
+    }
+    expanded.emplace_back("font-family", family);
+    return expanded;
   }
   // Two-axis shorthands: one value applies to both axes; two values are
   // start/end (inline) or block-start/block-end (block) — i.e. left/right or

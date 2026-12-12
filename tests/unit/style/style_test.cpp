@@ -1428,6 +1428,46 @@ TEST(StyleTest, ViewportUnitsResolveAgainstEngineViewport)
   EXPECT_FLOAT_EQ(p.width.value().value, 60.0f); // 10vmin = min(800,600)*0.1
 }
 
+TEST(StyleTest, FontShorthandExpands)
+{
+  // CSS Fonts 4 §6: `font: 13px/23px Arial, sans-serif` sets size, line-height
+  // and family (and resets style/weight to normal).  Baidu's `.c-font-normal`
+  // utility class is exactly this declaration; ignoring the shorthand left the
+  // top navigation at the inherited 12px instead of 13px/23px.
+  auto doc = MakeDoc("<style>#a { font: 13px/23px Arial, sans-serif; }"
+                     "#b { font: italic bold 2em/1.5 \"Times New Roman\", serif; }"
+                     "#c { font-size: 10px; font: 20px monospace; }"
+                     "#d { font: inherit; }"
+                     "#e { font: menu; }</style>"
+                     "<body><div id=a>a</div><div id=b>b</div><div id=c>c</div>"
+                     "<div id=d>d</div><div id=e>e</div></body>");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+
+  const ComputedStyle& a = Style(engine, *doc, "#a");
+  EXPECT_FLOAT_EQ(a.font_size, 13.0f);
+  EXPECT_FLOAT_EQ(a.line_height, 23.0f);
+  EXPECT_EQ(a.font_family, "Arial, sans-serif");
+  EXPECT_EQ(a.font_weight, 400);
+  EXPECT_FALSE(a.font_italic);
+
+  const ComputedStyle& b = Style(engine, *doc, "#b");
+  EXPECT_FLOAT_EQ(b.font_size, 32.0f) << "2em of the inherited 16px";
+  EXPECT_FLOAT_EQ(b.line_height, 48.0f) << "unitless 1.5 x font size";
+  EXPECT_TRUE(b.font_italic);
+  EXPECT_EQ(b.font_weight, 700);
+  EXPECT_EQ(b.font_family, "\"Times New Roman\", serif");
+
+  // The shorthand overrides an earlier longhand of the same specificity.
+  EXPECT_FLOAT_EQ(Style(engine, *doc, "#c").font_size, 20.0f);
+
+  // CSS-wide keywords expand to every longhand.
+  EXPECT_FLOAT_EQ(Style(engine, *doc, "#d").font_size, 16.0f);
+
+  // System font keywords are not modelled: the declaration is ignored.
+  EXPECT_FLOAT_EQ(Style(engine, *doc, "#e").font_size, 16.0f);
+}
+
 TEST(StyleTest, CalcFunctionParses)
 {
   auto doc = MakeDoc("<body><div style=\"width: calc(100% - 32px)\">x</div></body>");
