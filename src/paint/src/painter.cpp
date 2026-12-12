@@ -482,17 +482,35 @@ void Painter::PaintInFlowContent(const layout::LayoutBox& box, DisplayList& list
         pending_text.clear();
       }
     };
+    // The line's atomic boxes sorted by x: only the first one past the pen can
+    // separate two runs, so each run advances this cursor instead of rescanning
+    // every box (that scan was quadratic in line length).
+    std::vector<float> atomic_lefts;
+    atomic_lefts.reserve(line.boxes.size());
+    for (const layout::InlineBox& inline_box : line.boxes) {
+      atomic_lefts.push_back(inline_box.x);
+    }
+    std::sort(atomic_lefts.begin(), atomic_lefts.end());
+    std::size_t next_atomic = 0;
     for (const layout::TextRun& run : line.runs) {
       if (!run.visible || run.text.empty()) {
         flush();
         continue;
       }
+      while (next_atomic < atomic_lefts.size() && atomic_lefts[next_atomic] < run.x) {
+        ++next_atomic;
+      }
       const float gap = pending != nullptr ? run.x - pending_end_x : 0;
       const float space = run.font_size * 0.5f; // upper bound of one space
+      // An atomic box between the pending text and this run also breaks the
+      // chain: the merged text would be drawn past it.
+      const bool separated = pending != nullptr && next_atomic > 0 &&
+                             atomic_lefts[next_atomic - 1] >= pending_end_x &&
+                             atomic_lefts[next_atomic - 1] < run.x;
       // A run with an inline background keeps its own command: its background
       // rect is painted from this run's geometry.
       const bool compatible =
-          pending != nullptr && gap >= 0 && gap <= space && run.background.a == 0 &&
+          pending != nullptr && !separated && gap >= 0 && gap <= space && run.background.a == 0 &&
           run.y == pending->y && run.font_size == pending->font_size &&
           run.color.r == pending->color.r && run.color.g == pending->color.g &&
           run.color.b == pending->color.b && run.color.a == pending->color.a &&
