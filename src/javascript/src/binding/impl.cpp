@@ -2219,6 +2219,7 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
       snapshot.repeating = it->repeating;
       snapshot.interval = it->interval;
       snapshot.due = it->due;
+      snapshot.code = it->code;
       snapshot.callback = JS_DupValue(ctx, it->callback); // extra ref for the snapshot
       due.push_back(snapshot); // Timer is trivially copyable; the copy owns the snapshot ref
       if (it->repeating) {
@@ -2251,28 +2252,36 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
   int ran = ports + sockets + xhr;
   for (Timer& timer : due) {
     const auto timer_start = std::chrono::steady_clock::now();
-    JSValue result = JS_Call(ctx, timer.callback, JS_UNDEFINED, 0, nullptr);
-    if (JS_IsException(result)) {
-      // Never swallow the failure silently: page bugs (or our own bindings)
-      // throwing inside timers were previously invisible, which made
-      // framework boot failures undiagnosable.  Surface the message.
-      JSValue exc = JS_GetException(ctx);
-      std::string text = "<non-string exception>";
-      if (!JS_IsNull(exc) && !JS_IsUndefined(exc)) {
-        JSValue str = JS_ToString(ctx, exc);
-        const char* s = JS_ToCString(ctx, str);
-        if (s != nullptr) {
-          text = s;
-        }
-        JS_FreeCString(ctx, s);
-        JS_FreeValue(ctx, str);
-      }
-      JS_FreeValue(ctx, exc);
-      if (!text.empty()) {
-        NEKO_LOG_WARNING("timer callback error: " + text);
-      }
+    if (!timer.code.empty()) {
+      // Legacy string handler: compile and run as a classic script in the
+      // global scope (HTML §8.6 "TimerHandler is DOMString or Function").  A
+      // failure is swallowed like any other callback exception.
+      const base::Result<ScriptValue> evaluated = engine.Evaluate(timer.code, "setTimeout");
+      (void)evaluated;
     } else {
-      JS_FreeValue(ctx, result);
+      JSValue result = JS_Call(ctx, timer.callback, JS_UNDEFINED, 0, nullptr);
+      if (JS_IsException(result)) {
+        // Never swallow the failure silently: page bugs (or our own bindings)
+        // throwing inside timers were previously invisible, which made
+        // framework boot failures undiagnosable.  Surface the message.
+        JSValue exc = JS_GetException(ctx);
+        std::string text = "<non-string exception>";
+        if (!JS_IsNull(exc) && !JS_IsUndefined(exc)) {
+          JSValue str = JS_ToString(ctx, exc);
+          const char* s = JS_ToCString(ctx, str);
+          if (s != nullptr) {
+            text = s;
+          }
+          JS_FreeCString(ctx, s);
+          JS_FreeValue(ctx, str);
+        }
+        JS_FreeValue(ctx, exc);
+        if (!text.empty()) {
+          NEKO_LOG_WARNING("timer callback error: " + text);
+        }
+      } else {
+        JS_FreeValue(ctx, result);
+      }
     }
     JS_FreeValue(ctx, timer.callback);
     if (breakdown != nullptr) {
@@ -2319,7 +2328,15 @@ int Impl::RunPendingRaf()
   const auto elapsed = std::chrono::steady_clock::now() - performance_origin;
   const double timestamp = std::chrono::duration<double, std::milli>(elapsed).count();
   int ran = 0;
-  for (RafEntry& entry : raf_pending) {
+  // Index-based iteration: a running callback may call cancelAnimationFrame(),
+  // which only flags entries (see Impl::RafEntry).
+  for (std::size_t i = 0; i < raf_pending.size(); ++i) {
+    RafEntry& entry = raf_pending[i];
+    if (entry.cancelled) {
+      JS_FreeValue(ctx, entry.callback);
+      entry.callback = JS_UNDEFINED;
+      continue;
+    }
     JSValue argv[] = {JS_NewFloat64(ctx, timestamp)};
     JSValue result = JS_Call(ctx, entry.callback, JS_UNDEFINED, 1, argv);
     JS_FreeValue(ctx, argv[0]);
@@ -2329,6 +2346,7 @@ int Impl::RunPendingRaf()
       JS_FreeValue(ctx, result);
     }
     JS_FreeValue(ctx, entry.callback);
+    entry.callback = JS_UNDEFINED;
     engine.RunPendingJobs();
     ++ran;
   }
@@ -2630,7 +2648,7 @@ bool Impl::DispatchPropagated(dom::Node* target, JSValue event)
       if (w->immediate_stopped) {
         break;
       }
-      JSValue result = JS_Call(ctx, l.callback, this_wrap, 1, &event);
+      JSValue result = CallEventListener(ctx, l.callback, this_wrap, 1, &event);
       if (JS_IsException(result)) {
         JS_FreeValue(ctx, JS_GetException(ctx));
       } else {

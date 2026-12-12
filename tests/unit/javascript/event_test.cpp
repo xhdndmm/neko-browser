@@ -435,5 +435,55 @@ TEST_F(EventDispatchTest, WheelEventDelta)
   EXPECT_FALSE(binder_->DispatchWheelEvent(*body, "wheel", 40));
 }
 
+// Web IDL EventListener: null/undefined is a no-op, and an object with a
+// callable handleEvent is a valid listener (DOM Standard §2.9).  zhihu's
+// bundle registers a listener that can be undefined at bootstrap; before this
+// the engine threw "addEventListener requires (type, callback)" and aborted
+// the whole hydration pass.
+TEST_F(EventDispatchTest, NullishListenerIsANoOp)
+{
+  EXPECT_TRUE(EvalBool(R"(
+    var el = document.getElementById('leaf');
+    el.addEventListener('click', undefined);
+    el.addEventListener('click', null);
+    el.removeEventListener('click', undefined);
+    return el.dispatchEvent(new Event('click'));
+  )"));
+}
+
+TEST_F(EventDispatchTest, HandleEventListenerObjectReceivesEvents)
+{
+  ASSERT_TRUE(EvalBool(R"(
+    window._this = null;
+    window._type = '';
+    var el = document.getElementById('leaf');
+    window._listener = {
+      handleEvent: function(ev) { window._this = this; window._type = ev.type; }
+    };
+    el.addEventListener('click', window._listener);
+    return true;
+  )"));
+  dom::Element* leaf = ById("leaf");
+  ASSERT_NE(leaf, nullptr);
+  binder_->DispatchMouseEvent(*leaf, "click", 1, 1, 0);
+  EXPECT_TRUE(EvalBool("return window._this === window._listener;"));
+  EXPECT_EQ(EvalString("return window._type;"), "click");
+}
+
+// EventTarget (the generic base every DOM target derives from) accepts the
+// same listener forms.
+TEST_F(EventDispatchTest, EventTargetAcceptsHandleEventListenerObjects)
+{
+  EXPECT_TRUE(EvalBool(R"(
+    var target = new EventTarget();
+    var seen = 0;
+    var listener = { handleEvent: function() { seen++; } };
+    target.addEventListener('ping', listener);
+    target.addEventListener('ping', undefined);
+    target.dispatchEvent(new Event('ping'));
+    return seen === 1;
+  )"));
+}
+
 } // namespace
 } // namespace neko::javascript

@@ -3013,6 +3013,26 @@ TEST_F(DomBinderTest, WindowAnimationFrameAndPerformance)
   EXPECT_TRUE(EvalBool("typeof performance.now() === 'number' && performance.now() >= 0"));
 }
 
+// requestAnimationFrame callbacks run in one pump turn; one may cancel another
+// (or itself) with cancelAnimationFrame().  That used to free the callback out
+// of the live pending list while the pump was iterating it, so the pump freed
+// the same JSValue again -- www.apple.com segfaulted inside QuickJS on exit
+// (double free of the GC list entry).
+TEST_F(DomBinderTest, AnimationFrameCallbacksCanCancelEachOther)
+{
+  ASSERT_EQ(EvalString(
+                "(function(){ try { window._log = []; var id1 = requestAnimationFrame(function() { "
+                "window._log.push('a'); cancelAnimationFrame(watchdog); cancelAnimationFrame(id1); "
+                "}); var watchdog = requestAnimationFrame(function() { window._log.push('b'); }); "
+                "return 'ok'; } catch (e) { return 'threw ' + e.name + ': ' + e.message; } })()"),
+            "ok");
+  ASSERT_GT(binder_->RunPendingTimers(), 0);
+  EXPECT_EQ(EvalString("window._log.join(',')[0]"), "a");
+  EXPECT_EQ(EvalNumber("window._log.length"), 1.0);
+  // Pumping again must not resurrect or re-free anything.
+  EXPECT_EQ(binder_->RunPendingTimers(), 0);
+}
+
 TEST_F(DomBinderTest, PerformanceExposesTheDocumentNavigationEntry)
 {
   EXPECT_TRUE(EvalBool("performance instanceof Performance"));
@@ -3117,6 +3137,29 @@ TEST_F(DomBinderTest, SetIntervalRepeats)
   EXPECT_GE(EvalNumber("window._intervalHits"), 1.0);
   // The interval is still registered for future runs.
   EXPECT_TRUE(binder_->NextTimerDeadline().has_value());
+}
+
+// setTimeout/setInterval accept the legacy string form (HTML §8.6: TimerHandler
+// is DOMString or Function); the string is compiled and run in the global
+// scope.  sina's SSO login script (i.sso.sina.com.cn/js/ssologin.js) schedules
+// `setTimeout("SinaSSOController.updateCookie(...)", 1000)`; rejecting it
+// aborted the script and left sinaSSOController undefined for later scripts.
+TEST_F(DomBinderTest, SetTimeoutAcceptsTheLegacyStringForm)
+{
+  ASSERT_TRUE(EvalBool("(function(){ window._stringTimer = 0;"
+                       "  setTimeout('window._stringTimer = 42;', 1);"
+                       "  return true; })()"));
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  EXPECT_EQ(binder_->RunPendingTimers(), 1);
+  EXPECT_EQ(EvalNumber("window._stringTimer"), 42.0);
+
+  // Non-function, non-string handlers are stringified, not rejected.
+  ASSERT_TRUE(EvalBool("(function(){ window._stringTimer2 = 0;"
+                       "  setTimeout(undefined, 1);"
+                       "  setTimeout(7, 1);"
+                       "  return true; })()"));
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  binder_->RunPendingTimers();
 }
 
 TEST_F(DomBinderTest, TimerErrorDoesNotKillRuntime)
@@ -5071,6 +5114,103 @@ TEST_F(DomBinderTest, PerformanceTimingNavigationStart)
   EXPECT_TRUE(EvalBool("typeof performance.timing.navigationStart === 'number'"));
   EXPECT_TRUE(EvalNumber("performance.timing.navigationStart") > 1000000000000.0);
   EXPECT_EQ(EvalString("performance.timing.navigationStart"), EvalString("performance.timeOrigin"));
+}
+
+// User Timing (User Timing L3): performance.mark()/measure() plus the
+// getEntries*/clear* queries.  bing's bootstrap calls performance.mark()
+// unconditionally (cn.bing.com threw "not a function" and aborted the whole
+// autosuggest loader) and taobao's inline RUM script calls
+// performance.getEntriesByName().
+TEST_F(DomBinderTest, PerformanceMarkAndMeasureAreQueryable)
+{
+  EXPECT_TRUE(EvalBool("typeof performance.mark === 'function'"));
+  EXPECT_TRUE(EvalBool("typeof performance.measure === 'function'"));
+  EXPECT_TRUE(EvalBool("typeof performance.getEntriesByName === 'function'"));
+  EXPECT_TRUE(EvalBool("performance.mark.length === 1 && performance.measure.length === 1"));
+
+  EXPECT_TRUE(EvalBool("(function(){"
+                       "  performance.mark('start');"
+                       "  performance.mark('end');"
+                       "  return true; })()"));
+  EXPECT_EQ(EvalNumber("performance.getEntriesByType('mark').length"), 2.0);
+  EXPECT_EQ(EvalString("performance.getEntriesByType('mark')[0].name"), "start");
+  EXPECT_EQ(EvalString("performance.getEntriesByType('mark')[0].entryType"), "mark");
+  EXPECT_EQ(EvalNumber("performance.getEntriesByType('mark')[0].duration"), 0.0);
+
+  // getEntries() lists the navigation entry first, then marks/measures.
+  EXPECT_EQ(EvalString("performance.getEntries()[0].entryType"), "navigation");
+  EXPECT_EQ(EvalNumber("performance.getEntries().length"), 3.0);
+
+  // getEntriesByName filters on the name, optionally on the entry type.
+  EXPECT_EQ(EvalNumber("performance.getEntriesByName('start').length"), 1.0);
+  EXPECT_EQ(EvalNumber("performance.getEntriesByName('start', 'mark').length"), 1.0);
+  EXPECT_EQ(EvalNumber("performance.getEntriesByName('start', 'measure').length"), 0.0);
+  EXPECT_EQ(EvalNumber("performance.getEntriesByName('missing').length"), 0.0);
+
+  // A measure spans two marks (legacy positional form).
+  EXPECT_TRUE(EvalBool("(function(){"
+                       "  performance.measure('span', 'start', 'end');"
+                       "  var m = performance.getEntriesByName('span', 'measure')[0];"
+                       "  return m.entryType === 'measure' && m.duration === "
+                       "    performance.getEntriesByName('end')[0].startTime -"
+                       "    performance.getEntriesByName('start')[0].startTime; })()"));
+
+  // The dictionary form is equivalent.
+  EXPECT_TRUE(EvalBool("(function(){"
+                       "  performance.measure('dict', {start: 'start', end: 'end'});"
+                       "  var a = performance.getEntriesByName('dict')[0].startTime;"
+                       "  var b = performance.getEntriesByName('span')[0].startTime;"
+                       "  return a === b; })()"));
+
+  // toJSON() copies the exposed fields.
+  EXPECT_TRUE(EvalBool("(function(){"
+                       "  var json = performance.getEntriesByName('start')[0].toJSON();"
+                       "  return json.name === 'start' && json.entryType === 'mark' &&"
+                       "         typeof json.startTime === 'number' && json.duration === 0; })()"));
+}
+
+TEST_F(DomBinderTest, PerformanceMarkRejectsReservedAndUnknownNames)
+{
+  // Legacy PerformanceTiming attribute names are reserved for marks.
+  EXPECT_EQ(EvalString("(function(){"
+                       "  try { performance.mark('navigation'); } catch (e) { return e.name; }"
+                       "  return 'no-error'; })()"),
+            "SyntaxError");
+  EXPECT_EQ(EvalString("(function(){"
+                       "  try { performance.mark('responseStart'); } catch (e) { return e.name; }"
+                       "  return 'no-error'; })()"),
+            "SyntaxError");
+  // measure() with a mark that was never recorded is a SyntaxError, and the
+  // bogus measure must not be recorded.
+  EXPECT_EQ(EvalString(
+                "(function(){"
+                "  try { performance.measure('bad', 'never-marked'); } catch (e) { return e.name; }"
+                "  return 'no-error'; })()"),
+            "SyntaxError");
+  EXPECT_EQ(EvalNumber("performance.getEntriesByName('bad').length"), 0.0);
+  // An end mark before the start mark is an InvalidStateError.
+  EXPECT_EQ(EvalString("(function(){"
+                       "  performance.mark('late', {startTime: 1000});"
+                       "  performance.mark('early', {startTime: 10});"
+                       "  try { performance.measure('backwards', 'late', 'early'); }"
+                       "  catch (e) { return e.name; }"
+                       "  return 'no-error'; })()"),
+            "InvalidStateError");
+}
+
+TEST_F(DomBinderTest, PerformanceClearMarksAndMeasures)
+{
+  EXPECT_TRUE(EvalBool("(function(){"
+                       "  performance.mark('a'); performance.mark('b');"
+                       "  performance.measure('m1', 'a', 'b'); performance.measure('m2', 'a', 'b');"
+                       "  performance.clearMarks('a');"
+                       "  var after_one = performance.getEntriesByType('mark').map(function(e){"
+                       "    return e.name; }).join(',');"
+                       "  performance.clearMarks();"
+                       "  var cleared = performance.getEntriesByType('mark').length;"
+                       "  performance.clearMeasures();"
+                       "  return after_one === 'b' && cleared === 0 &&"
+                       "         performance.getEntriesByType('measure').length === 0; })()"));
 }
 
 TEST_F(DomBinderTest, NavigatorAppVersionIsAString)
@@ -7239,6 +7379,22 @@ TEST(DynamicScriptBindingTest, ExecutorSeesCurrentScriptAndDispatchesLoad)
   EXPECT_EQ(binder.Evaluate("String(window.__dynamicSawCurrent)").value().ToString().value(),
             "true");
   EXPECT_EQ(binder.Evaluate("String(document.currentScript)").value().ToString().value(), "null");
+}
+
+// HTMLScriptElement.charset reflects the legacy charset attribute (HTML
+// §4.12.1.2).  A dynamic loader sets script.charset before appending the
+// element, so the setter must write the content attribute the decoder reads.
+TEST_F(DomBinderTest, ScriptCharsetReflectsTheAttribute)
+{
+  EXPECT_TRUE(
+      EvalBool("(function(){ var s = document.createElement('script');"
+               "  s.charset = 'gbk';"
+               "  return s.getAttribute('charset') === 'gbk' && s.charset === 'gbk'; })()"));
+  EXPECT_TRUE(EvalBool("(function(){ var s = document.createElement('script');"
+                       "  s.setAttribute('charset', 'shift_jis');"
+                       "  return s.charset === 'shift_jis'; })()"));
+  // The reflector lives on HTMLScriptElement, not on every element.
+  EXPECT_TRUE(EvalBool("!('charset' in document.createElement('div'))"));
 }
 
 } // namespace

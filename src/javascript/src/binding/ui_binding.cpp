@@ -1748,6 +1748,37 @@ JSValue ElementSetRel(JSContext* ctx, JSValueConst this_val, JSValueConst value)
   return JS_UNDEFINED;
 }
 
+JSValue ElementGetCharset(JSContext* ctx, JSValueConst this_val)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  const std::string value = RawAttr(*element, "charset");
+  return JS_NewStringLen(ctx, value.data(), value.size());
+}
+
+JSValue ElementSetCharset(JSContext* ctx, JSValueConst this_val, JSValueConst value)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  bool ok = false;
+  const std::string text = ArgString(ctx, value, &ok);
+  if (!ok) {
+    return JS_EXCEPTION;
+  }
+  element->SetAttribute("charset", text);
+  // Reflector setter: a dynamic script loader sets script.charset before
+  // appending the element, and the script body's decoding reads the attribute
+  // from the DOM.
+  if (Impl* impl = ImplFor(ctx, this_val); impl != nullptr) {
+    impl->MarkDomDirty(element);
+  }
+  return JS_UNDEFINED;
+}
+
 JSValue ElementGetSrc(JSContext* ctx, JSValueConst this_val)
 {
   Impl* impl = ImplFor(ctx, this_val);

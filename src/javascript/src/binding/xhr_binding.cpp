@@ -125,12 +125,12 @@ void FireXhrEvent(JSContext* ctx, XhrWrapper* w, JSValueConst obj, const char* t
     handlers.push_back(JS_DupValue(ctx, w->on_abort));
   }
   for (auto& entry : w->listeners) {
-    if (entry.first == type && JS_IsFunction(ctx, entry.second)) {
+    if (entry.first == type && IsEventListener(ctx, entry.second)) {
       handlers.push_back(JS_DupValue(ctx, entry.second));
     }
   }
   for (JSValue handler : handlers) {
-    JSValue result = JS_Call(ctx, handler, obj, 0, nullptr);
+    JSValue result = CallEventListener(ctx, handler, obj, 0, nullptr);
     if (JS_IsException(result)) {
       JS_FreeValue(ctx, JS_GetException(ctx)); // reported via console sink by callers otherwise
     }
@@ -511,8 +511,11 @@ JSValue XhrAddEventListener(JSContext* ctx, JSValueConst this_val, int argc, JSV
   if (w == nullptr) {
     return JS_ThrowTypeError(ctx, "not an XMLHttpRequest");
   }
-  if (argc < 2 || !JS_IsFunction(ctx, argv[1])) {
-    return JS_ThrowTypeError(ctx, "addEventListener requires (type, callback)");
+  if (argc < 2 || IsNullishListener(argv[1])) {
+    return JS_UNDEFINED;
+  }
+  if (!IsEventListener(ctx, argv[1])) {
+    return JS_ThrowTypeError(ctx, "addEventListener: the listener is not callable");
   }
   bool ok = false;
   const std::string type = ArgString(ctx, argv[0], &ok);

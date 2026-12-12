@@ -366,6 +366,7 @@ void Page::LoadHtmlImpl(std::string_view bytes, base::encoding::Charset charset)
   // The HTML tokenizer consumes UTF-8; transcode the raw bytes (per WHATWG
   // the BOM, if present, overrides the label) before parsing.
   const std::string utf8 = base::encoding::DecodeToUtf8(bytes, charset);
+  document_charset_ = charset;
   document_ = html::Parser(utf8).Parse();
   ++document_version_;
   // The old document is gone: stale hover/active pointers must not survive
@@ -393,6 +394,12 @@ base::Result<void> Page::LoadHtml(std::string_view html)
   const base::encoding::Charset detected = base::encoding::DetectHtmlCharset(html, std::nullopt);
   LoadHtmlImpl(html, detected);
   return base::Ok();
+}
+
+base::encoding::Charset Page::document_charset() const
+{
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return document_charset_;
 }
 
 base::Result<void> Page::LoadHtml(std::string_view bytes, base::encoding::Charset http_hint)

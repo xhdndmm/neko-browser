@@ -10,6 +10,7 @@
 
 #include "neko/browser/page_scripts.h"
 
+#include "neko/base/encoding.h"
 #include "neko/base/logging.h"
 #include "neko/base/string_util.h"
 #include "neko/css/stylesheet.h"
@@ -122,6 +123,28 @@ std::map<std::string, std::string> SerializeComputedStyle(const style::ComputedS
   out["flex-shrink"] = std::to_string(s.flex_shrink);
   out["order"] = std::to_string(s.order);
   return out;
+}
+
+// HTML §4.12.1.2 "script's character encoding" for an external classic
+// script: the element's charset="" attribute labels the body; without it the
+// body is decoded with the document's encoding.  Legacy pages still rely on
+// this (www.sina.com.cn ships GBK-encoded scripts as `charset="gbk"`; before
+// this the bytes were fed to QuickJS as UTF-8 and the script failed with
+// "SyntaxError: invalid UTF-8 sequence").  Module scripts never use this:
+// JavaScript modules are always UTF-8.
+std::string DecodeExternalScript(const dom::Element& script,
+                                 std::string_view body,
+                                 base::encoding::Charset document_charset)
+{
+  const std::optional<std::string_view> declared = script.GetAttribute("charset");
+  if (declared.has_value() && !declared->empty()) {
+    if (const std::optional<base::encoding::Charset> label =
+            base::encoding::CharsetFromLabel(*declared);
+        label.has_value()) {
+      return base::encoding::DecodeToUtf8(body, label.value());
+    }
+  }
+  return base::encoding::DecodeToUtf8(body, document_charset);
 }
 
 // Collects <script> elements in document order (pre-order traversal), so
@@ -242,6 +265,9 @@ RunPageScripts(renderer::Page& page,
   }
   std::vector<dom::Element*> scripts;
   CollectScripts(*document, scripts);
+  // External classic scripts without a charset="" attribute inherit the
+  // document's encoding (HTML §4.12.1.2).
+  const base::encoding::Charset document_charset = page.document_charset();
   // Data blocks (<script type="application/json"> and friends) are
   // configuration, not code: drop them before any pass sees them.
   scripts.erase(
@@ -571,7 +597,7 @@ RunPageScripts(renderer::Page& page,
   // The callbacks outlive RunPageScripts (scripts inserted by timers/event
   // handlers run after it returns), so capture copies only -- never the local
   // lambdas or |services|.
-  apis.execute_script_element = [base_url, page_site, fetch, error_sink](
+  apis.execute_script_element = [base_url, page_site, fetch, error_sink, document_charset](
                                     javascript::DomBinder& binder, dom::Element& script) {
     // Data blocks (application/json, ...) and import maps are configuration,
     // not code.  Import maps added after load are deferred (see docs).
@@ -616,7 +642,12 @@ RunPageScripts(renderer::Page& page,
         fail("script: HTTP " + std::to_string(response.value().status_code) + " for " + absolute);
         return;
       }
-      source = response.value().body;
+      if (is_module) {
+        // JavaScript modules are always UTF-8 (no charset attribute).
+        source = response.value().body;
+      } else {
+        source = DecodeExternalScript(script, response.value().body, document_charset);
+      }
       filename = absolute;
     } else {
       source = script.TextContent();
@@ -654,7 +685,7 @@ RunPageScripts(renderer::Page& page,
     const base::Result<javascript::ScriptValue> result = binder.Evaluate(source, filename);
     binder.SetCurrentScript(nullptr);
     if (!result.has_value()) {
-      NEKO_LOG_WARNING("dynamic script error: " + result.error().message());
+      NEKO_LOG_WARNING("dynamic script error [" + filename + "]: " + result.error().message());
       if (error_sink) {
         error_sink("error", "Uncaught [" + filename + "] " + result.error().message());
       }
@@ -1069,7 +1100,7 @@ RunPageScripts(renderer::Page& page,
         }
         return std::nullopt;
       }
-      return response.value().body;
+      return DecodeExternalScript(*script, response.value().body, document_charset);
     }
     const std::string source = script->TextContent();
     return source.empty() ? std::nullopt : std::optional<std::string>(source);

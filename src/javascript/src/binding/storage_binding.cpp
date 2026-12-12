@@ -1492,13 +1492,22 @@ WindowCancelAnimationFrame(JSContext* ctx, JSValueConst this_val, int argc, JSVa
     for (auto it = v.begin(); it != v.end(); ++it) {
       if (it->id == id) {
         JS_FreeValue(ctx, it->callback);
+        it->callback = JS_UNDEFINED;
         v.erase(it);
         break;
       }
     }
   };
   erase_by_id(impl->raf_queue);
-  erase_by_id(impl->raf_pending);
+  // |raf_pending| is being iterated by RunPendingRaf() right now when this is
+  // called from inside a frame callback; flag it and let the pump skip and free
+  // it (erasing here would invalidate the pump's iteration and double-free).
+  for (Impl::RafEntry& entry : impl->raf_pending) {
+    if (entry.id == id) {
+      entry.cancelled = true;
+      break;
+    }
+  }
   return JS_UNDEFINED;
 }
 

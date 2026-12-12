@@ -367,9 +367,9 @@ TestCert GenerateLocalhostCert()
   X509_gmtime_adj(X509_getm_notBefore(out.cert), -60);
   X509_gmtime_adj(X509_getm_notAfter(out.cert), 60L * 60 * 24 * 365);
   X509_set_pubkey(out.cert, out.key);
-  // OpenSSL 4 made X509_get_subject_name() return a const pointer; the name
-  // is owned by the mutable certificate we are building, so mutating it is
-  // intentional.
+  // OpenSSL 4 returns a const X509_NAME*; the entry-adding API still wants a
+  // mutable name.  const_cast is safe here: `name` aliases this certificate's
+  // own subject name, which we own and are deliberately editing.
   X509_NAME* name = const_cast<X509_NAME*>(X509_get_subject_name(out.cert));
   X509_NAME_add_entry_by_txt(
       name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("localhost"), -1, -1, 0);

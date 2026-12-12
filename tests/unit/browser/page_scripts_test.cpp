@@ -214,6 +214,53 @@ TEST(PageScriptsTest, FailedFetchIsReportedAndLaterScriptsStillRun)
       << errors.front();
 }
 
+// A GBK-encoded external script labeled with charset="gbk" must be decoded with
+// that label (HTML §4.12.1.2), not fed to the JS parser as UTF-8 bytes.
+// www.sina.com.cn ships its car-picker script exactly this way; decoding as
+// UTF-8 produced "SyntaxError: invalid UTF-8 sequence" and the script never ran.
+TEST(PageScriptsTest, ExternalScriptHonoursItsCharsetAttribute)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(1);
+  ScriptFetcherRecorder::Reply reply;
+  // "/* 中文注释 */ document.title += 'G';" in GBK.
+  reply.body =
+      std::string("/* ") + "\xD6\xD0\xCE\xC4\xD7\xA2\xCA\xCD" + " */ document.title += 'G';";
+  recorder.SetReply("/gbk.js", reply);
+  base::ThreadPool pool(4);
+
+  const std::string html = "<!DOCTYPE html><html><head><title></title>"
+                           "<script src=\"/gbk.js\" charset=\"gbk\"></script>"
+                           "</head><body></body></html>";
+  std::vector<std::string> errors;
+  const std::shared_ptr<javascript::DomBinder> binder = RunScripts(
+      page, html, recorder, pool, [&errors](std::string_view level, std::string_view text) {
+        errors.push_back(std::string(level) + ": " + std::string(text));
+      });
+  ASSERT_NE(binder, nullptr);
+  EXPECT_EQ(page.document()->Title(), "G");
+  EXPECT_TRUE(errors.empty()) << errors.front();
+}
+
+// Without a charset attribute the body is decoded with the document's encoding
+// (here GBK, from the <meta charset> prescan).
+TEST(PageScriptsTest, ExternalScriptWithoutCharsetUsesTheDocumentEncoding)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(1);
+  ScriptFetcherRecorder::Reply reply;
+  reply.body = std::string("/* ") + "\xD6\xD0\xCE\xC4" + " */ document.title += 'D';";
+  recorder.SetReply("/page-encoding.js", reply);
+  base::ThreadPool pool(4);
+
+  const std::string html = "<!DOCTYPE html><html><head><meta charset=\"gbk\"><title></title>"
+                           "<script src=\"/page-encoding.js\"></script>"
+                           "</head><body></body></html>";
+  const std::shared_ptr<javascript::DomBinder> binder = RunScripts(page, html, recorder, pool);
+  ASSERT_NE(binder, nullptr);
+  EXPECT_EQ(page.document()->Title(), "D");
+}
+
 // The pump tracker is the smoothness signal --perf-report publishes, so it must
 // actually observe the turns: a page with a deferred callback produces at least
 // one turn, and the count matches the turns the function reported.

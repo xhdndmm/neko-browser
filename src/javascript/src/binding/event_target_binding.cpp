@@ -101,8 +101,11 @@ EventTargetAddEventListener(JSContext* ctx, JSValueConst this_val, int argc, JSV
   if (wrapper == nullptr) {
     return JS_ThrowTypeError(ctx, "not an EventTarget");
   }
-  if (argc < 2 || JS_IsNull(argv[1]) || JS_IsUndefined(argv[1])) {
+  if (argc < 2 || IsNullishListener(argv[1])) {
     return JS_UNDEFINED;
+  }
+  if (!IsEventListener(ctx, argv[1])) {
+    return JS_ThrowTypeError(ctx, "addEventListener: the listener is not callable");
   }
   bool ok = false;
   const std::string type = ArgString(ctx, argv[0], &ok);
@@ -181,7 +184,7 @@ EventTargetDispatchEvent(JSContext* ctx, JSValueConst this_val, int argc, JSValu
     }
     for (JSValue listener : listeners) {
       if (!event->immediate_stopped) {
-        JSValue result = JS_Call(ctx, listener, this_val, 1, argv);
+        JSValue result = CallEventListener(ctx, listener, this_val, 1, argv);
         if (JS_IsException(result)) {
           JS_FreeValue(ctx, result);
           for (JSValue remaining : listeners) {
@@ -207,6 +210,50 @@ EventTargetDispatchEvent(JSContext* ctx, JSValueConst this_val, int argc, JSValu
 }
 
 } // namespace
+
+// Web IDL EventListener callback interface: a function, or an object whose
+// "handleEvent" property is callable.  undefined/null converts to a null
+// callback, which addEventListener() treats as a no-op.
+bool IsEventListener(JSContext* ctx, JSValueConst value)
+{
+  if (JS_IsFunction(ctx, value)) {
+    return true;
+  }
+  if (!JS_IsObject(value) || JS_IsNull(value)) {
+    return false;
+  }
+  JSValue handler = JS_GetPropertyStr(ctx, value, "handleEvent");
+  const bool callable = JS_IsFunction(ctx, handler) != 0;
+  JS_FreeValue(ctx, handler);
+  return callable;
+}
+
+bool IsNullishListener(JSValueConst value)
+{
+  return JS_IsNull(value) || JS_IsUndefined(value);
+}
+
+// Invokes |listener| for |event|: functions are called with |this_val|, while
+// objects get their handleEvent method called with the object as |this| (DOM
+// Standard §2.9).
+JSValue CallEventListener(
+    JSContext* ctx, JSValueConst listener, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  if (JS_IsFunction(ctx, listener)) {
+    return JS_Call(ctx, listener, this_val, argc, argv);
+  }
+  JSValue handler = JS_GetPropertyStr(ctx, listener, "handleEvent");
+  if (JS_IsException(handler)) {
+    return handler;
+  }
+  if (!JS_IsFunction(ctx, handler)) {
+    JS_FreeValue(ctx, handler);
+    return JS_UNDEFINED;
+  }
+  JSValue result = JS_Call(ctx, handler, listener, argc, argv);
+  JS_FreeValue(ctx, handler);
+  return result;
+}
 
 void InstallEventTargetGlobal(JSContext* ctx, JSValue global, Impl& impl)
 {

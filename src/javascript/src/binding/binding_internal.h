@@ -195,6 +195,14 @@ std::unique_ptr<dom::Node> CloneNodeImpl(const dom::Node& source, bool deep);
 // InvalidNodeTypeError, etc. rather than a plain TypeError.
 JSValue ThrowDomException(JSContext* ctx, std::string_view name, std::string_view message);
 
+// Web IDL EventListener handling shared by every DOM event target: a listener
+// is either a function or an object with a callable handleEvent, and a
+// null/undefined listener means "none" (addEventListener is a no-op).
+bool IsEventListener(JSContext* ctx, JSValueConst value);
+bool IsNullishListener(JSValueConst value);
+JSValue CallEventListener(
+    JSContext* ctx, JSValueConst listener, JSValueConst this_val, int argc, JSValueConst* argv);
+
 // CORS (Fetch §4.1): a cross-origin response may only be exposed when it
 // grants access via Access-Control-Allow-Origin ("*" or the page's own
 // origin).  Same-origin responses pass unconditionally.  Returns an error
@@ -595,6 +603,10 @@ JSValue ElementGetTarget(JSContext* ctx, JSValueConst this_val);
 JSValue ElementSetTarget(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 JSValue ElementGetRel(JSContext* ctx, JSValueConst this_val);
 JSValue ElementSetRel(JSContext* ctx, JSValueConst this_val, JSValueConst value);
+// HTMLScriptElement.charset (HTML §4.12.1.2): reflects the legacy charset=""
+// attribute that selects the script body's character encoding.
+JSValue ElementGetCharset(JSContext* ctx, JSValueConst this_val);
+JSValue ElementSetCharset(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 JSValue ElementGetSrc(JSContext* ctx, JSValueConst this_val);
 JSValue ElementSetSrc(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 JSValue ElementGetSrcSet(JSContext* ctx, JSValueConst this_val);
@@ -731,6 +743,13 @@ JSValue PerformanceNow(JSContext* ctx, JSValueConst this_val, int argc, JSValueC
 JSValue PerformanceGetEntries(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue
 PerformanceGetEntriesByType(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue
+PerformanceGetEntriesByName(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue PerformanceMark(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue PerformanceMeasure(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue PerformanceClearMarks(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue
+PerformanceClearMeasures(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue PerformanceSetResourceTimingBufferSize(JSContext* ctx,
                                                JSValueConst this_val,
                                                int argc,
@@ -977,11 +996,15 @@ struct Impl
   };
   std::vector<LiveCollection> live_collections;
 
-  // Timers (setTimeout/setInterval).  Callback JSValues are Dup'd.
+  // Timers (setTimeout/setInterval).  Callback JSValues are Dup'd; a timer
+  // created with the legacy string form (HTML §8.6 TimerHandler is
+  // "DOMString or Function") keeps its source in |code| and is evaluated as a
+  // classic script in the global scope when it fires.
   struct Timer
   {
     int64_t id = 0;
     JSValue callback = JS_UNDEFINED;
+    std::string code;
     std::chrono::steady_clock::time_point due;
     std::chrono::milliseconds interval{0};
     bool repeating = false;
@@ -992,10 +1015,16 @@ struct Impl
   // requestAnimationFrame callbacks.  Queued during a script run; the pump
   // (RunPendingTimers) moves them to |raf_pending| and invokes each with a
   // timestamp.  Callbacks are Dup'd.
+  //
+  // |raf_pending| is the live working list while a frame is being served:
+  // cancelAnimationFrame() may be called from inside a callback, so it marks
+  // the entry |cancelled| instead of erasing it (erasing would invalidate the
+  // pump's iteration and free a callback the pump is about to free again).
   struct RafEntry
   {
     int64_t id = 0;
     JSValue callback = JS_UNDEFINED;
+    bool cancelled = false;
   };
   std::vector<RafEntry> raf_queue;
   std::vector<RafEntry> raf_pending;
@@ -1040,6 +1069,17 @@ struct Impl
 
   // performance.now() origin (steady clock at binder construction).
   std::chrono::steady_clock::time_point performance_origin = std::chrono::steady_clock::now();
+  // User Timing (User Timing L3) entry buffer.  Marks and measures are recorded
+  // in creation order and exposed through performance.getEntries*(); the
+  // navigation entry is synthesised on demand and is not stored here.
+  struct UserTimingEntry
+  {
+    std::string name;
+    std::string entry_type; // "mark" or "measure"
+    double start_time = 0.0;
+    double duration = 0.0;
+  };
+  std::vector<UserTimingEntry> user_timing_entries;
   // performance.timing.navigationStart (wall-clock epoch ms at construction).
   double navigation_start_epoch_ms = 0.0;
   // performance.setResourceTimingBufferSize() limit.  The engine does not
