@@ -273,6 +273,23 @@ TEST(EncodingTest, DefaultsToWindows1252)
   EXPECT_EQ(DetectHtmlCharset("<html><body>no meta</body></html>"), Charset::kWindows1252);
 }
 
+// Undeclared but valid UTF-8 with non-ASCII bytes is decoded as UTF-8.  Without
+// this a local UTF-8 page with no <meta charset> (a saved page, a hand-written
+// test fixture) is read as windows-1252 and shows mojibake; browsers' encoding
+// detectors reach the same conclusion.
+TEST(EncodingTest, UndeclaredValidUtf8IsUtf8)
+{
+  const std::string html = "<html><body><p>\xE4\xB8\xAD\xE6\x96\x87</p></body></html>";
+  EXPECT_EQ(DetectHtmlCharset(html), Charset::kUtf8);
+  // A declared encoding still wins over the heuristic.
+  EXPECT_EQ(DetectHtmlCharset("<meta charset=\"gbk\"><p>\xE4\xB8\xAD</p>"), Charset::kGb18030);
+  // GBK bytes are not valid UTF-8, so the legacy default is kept.
+  EXPECT_EQ(DetectHtmlCharset("<html><body>\xD6\xD0\xCE\xC4</body></html>"), Charset::kWindows1252);
+  // Overlong / surrogate encodings are rejected.
+  EXPECT_EQ(DetectHtmlCharset("<p>\xC0\xAF</p>"), Charset::kWindows1252);     // overlong "/"
+  EXPECT_EQ(DetectHtmlCharset("<p>\xED\xA0\x80</p>"), Charset::kWindows1252); // surrogate
+}
+
 TEST(EncodingTest, DetectsUtf16Signature)
 {
   // UTF-16LE "<?x" signature.

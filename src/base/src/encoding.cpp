@@ -1334,6 +1334,62 @@ std::optional<Charset> SniffBom(std::string_view bytes)
   return std::nullopt;
 }
 
+namespace {
+
+// Strict UTF-8 validation (RFC 3629): rejects overlong encodings, surrogate
+// code points and values above U+10FFFF.  |has_multibyte| reports whether a
+// non-ASCII sequence was seen.
+bool IsStrictUtf8(std::string_view bytes, bool* has_multibyte)
+{
+  std::size_t i = 0;
+  while (i < bytes.size()) {
+    const auto lead = static_cast<unsigned char>(bytes[i]);
+    if (lead < 0x80) {
+      ++i;
+      continue;
+    }
+    int extra = 0;
+    char32_t code_point = 0;
+    char32_t minimum = 0;
+    if ((lead & 0xE0) == 0xC0) {
+      extra = 1;
+      code_point = lead & 0x1F;
+      minimum = 0x80;
+    } else if ((lead & 0xF0) == 0xE0) {
+      extra = 2;
+      code_point = lead & 0x0F;
+      minimum = 0x800;
+    } else if ((lead & 0xF8) == 0xF0) {
+      extra = 3;
+      code_point = lead & 0x07;
+      minimum = 0x10000;
+    } else {
+      return false; // continuation byte or invalid lead
+    }
+    if (i + static_cast<std::size_t>(extra) >= bytes.size()) {
+      return false;
+    }
+    for (int k = 1; k <= extra; ++k) {
+      const auto next = static_cast<unsigned char>(bytes[i + static_cast<std::size_t>(k)]);
+      if ((next & 0xC0) != 0x80) {
+        return false;
+      }
+      code_point = (code_point << 6) | (next & 0x3F);
+    }
+    if (code_point < minimum || code_point > 0x10FFFF ||
+        (code_point >= 0xD800 && code_point <= 0xDFFF)) {
+      return false;
+    }
+    if (has_multibyte != nullptr) {
+      *has_multibyte = true;
+    }
+    i += static_cast<std::size_t>(extra) + 1;
+  }
+  return true;
+}
+
+} // namespace
+
 Charset DetectHtmlCharset(std::string_view bytes, std::optional<Charset> http_hint)
 {
   // BOM sniffing is the most authoritative (returns confidence certain).
@@ -1350,6 +1406,17 @@ Charset DetectHtmlCharset(std::string_view bytes, std::optional<Charset> http_hi
   }
   if (const auto xml = GetXmlEncoding(bytes); xml.has_value()) {
     return *xml;
+  }
+  // Nothing declared the encoding.  Browsers run an encoding detector here;
+  // the valuable half of one is "valid UTF-8 with non-ASCII bytes is UTF-8".
+  // Without it, a local UTF-8 HTML file with no <meta charset> (the common case
+  // when opening a saved page or a hand-written test page) is decoded as
+  // windows-1252 and every non-ASCII character becomes mojibake.  Pure ASCII
+  // keeps the spec default, and any declaration (BOM, HTTP, <meta>, <?xml?>)
+  // still wins.
+  bool has_multibyte = false;
+  if (IsStrictUtf8(bytes, &has_multibyte) && has_multibyte) {
+    return Charset::kUtf8;
   }
   // WHATWG suggested default for "all other locales".
   return Charset::kWindows1252;
