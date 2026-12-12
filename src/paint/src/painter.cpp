@@ -455,21 +455,63 @@ void Painter::PaintInFlowContent(const layout::LayoutBox& box, DisplayList& list
     }
   }
 
-  // Inline text.
+  // Inline text.  Words are separate runs (that is what line breaking
+  // produces), but they share one draw state, so consecutive compatible runs
+  // are painted as one command: the rasterizer's per-run overhead (selector
+  // lookup, UTF-8 decode, ascent) then amortizes over the whole line instead
+  // of once per word.  The space between two words is not a run -- layout only
+  // advances the pen -- so a gap no wider than one space is restored as a
+  // space; anything wider (an atomic box, a tab, letter spacing) breaks the
+  // chain and keeps the runs apart.
   for (const layout::Line& line : box.lines) {
-    for (const layout::TextRun& run : line.runs) {
-      if (run.visible && !run.text.empty()) {
-        list.DrawText(run.x,
-                      run.y,
-                      run.text,
-                      run.font_size,
-                      run.color,
-                      run.underline,
-                      run.font_family,
-                      run.font_weight,
-                      run.font_italic);
+    const layout::TextRun* pending = nullptr;
+    std::string pending_text;
+    float pending_end_x = 0;
+    const auto flush = [&]() {
+      if (pending != nullptr) {
+        list.DrawText(pending->x,
+                      pending->y,
+                      pending_text,
+                      pending->font_size,
+                      pending->color,
+                      pending->underline,
+                      pending->font_family,
+                      pending->font_weight,
+                      pending->font_italic);
+        pending = nullptr;
+        pending_text.clear();
       }
+    };
+    for (const layout::TextRun& run : line.runs) {
+      if (!run.visible || run.text.empty()) {
+        flush();
+        continue;
+      }
+      const float gap = pending != nullptr ? run.x - pending_end_x : 0;
+      const float space = run.font_size * 0.5f; // upper bound of one space
+      // A run with an inline background keeps its own command: its background
+      // rect is painted from this run's geometry.
+      const bool compatible =
+          pending != nullptr && gap >= 0 && gap <= space && run.background.a == 0 &&
+          run.y == pending->y && run.font_size == pending->font_size &&
+          run.color.r == pending->color.r && run.color.g == pending->color.g &&
+          run.color.b == pending->color.b && run.color.a == pending->color.a &&
+          run.underline == pending->underline && run.font_family == pending->font_family &&
+          run.font_weight == pending->font_weight && run.font_italic == pending->font_italic &&
+          pending_text.size() < 4096;
+      if (compatible) {
+        if (gap > 0) {
+          pending_text += ' ';
+        }
+        pending_text += run.text;
+      } else {
+        flush();
+        pending = &run;
+        pending_text = run.text;
+      }
+      pending_end_x = run.x + run.width;
     }
+    flush();
   }
 
   if (clips) {

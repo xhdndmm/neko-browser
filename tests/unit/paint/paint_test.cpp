@@ -956,6 +956,36 @@ TEST(PainterTest, VisibilityHiddenKeepsLayoutButSkipsPainting)
   EXPECT_TRUE(has_shown_text) << "text of a visibility:visible child paints";
 }
 
+// Consecutive text runs with the same draw state are painted as one command
+// (fewer rasterizer calls per line), but an atomic inline box between them
+// must break the chain: the merged text would be drawn past the box.
+TEST(PainterTest, AdjacentRunsMergeButNotAcrossAnInlineBox)
+{
+  auto doc = html::Parser("<body style=\"margin:0\"><div style=\"width:300px\">"
+                          "alpha beta gamma"
+                          "<span style=\"display:inline-block;width:40px;height:10px\"></span>"
+                          "delta epsilon</div></body>")
+                 .Parse();
+  style::StyleEngine styles;
+  styles.ApplyStyles(*doc);
+  layout::LayoutEngine layout(styles);
+  std::unique_ptr<layout::LayoutBox> root = layout.BuildLayoutTree(*doc, 300);
+
+  Painter painter(root.get());
+  const DisplayList list = painter.Paint();
+  std::vector<std::string> texts;
+  for (const DrawCommand& command : list.commands()) {
+    if (command.type == CommandType::kDrawText) {
+      texts.push_back(command.text);
+    }
+  }
+  // The words before the inline-block merge into one command, the ones after
+  // into another; neither side may contain the other side's text.
+  ASSERT_EQ(texts.size(), 2u);
+  EXPECT_EQ(texts[0], "alpha beta gamma");
+  EXPECT_EQ(texts[1], "delta epsilon");
+}
+
 TEST(PainterTest, InlineElementBackgroundAndPaddingArePainted)
 {
   // A padded inline element with a background paints a filled rect behind its
