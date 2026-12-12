@@ -1061,6 +1061,13 @@ int main(int argc, char** argv)
         } else if (result.value().Kind() != neko::javascript::ValueKind::kUndefined) {
           PrintJsResult(result.value());
         }
+        // Let the script's asynchronous continuations (timers, XHR callbacks,
+        // promises) run, so a later --dump-dom sees their DOM writes.
+        neko::browser::PumpScriptTimersUntilQuiet(*script_runtime,
+                                                  neko::browser::kDefaultPumpIterations);
+        if (script_runtime->TakeDomDirty()) {
+          page.ReapplyStyles();
+        }
       }
     }
   } else {
