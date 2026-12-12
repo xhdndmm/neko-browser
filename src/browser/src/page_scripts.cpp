@@ -224,7 +224,7 @@ RunPageScripts(renderer::Page& page,
                javascript::ScriptEngine::ConsoleSink sink,
                base::ThreadPool& pool,
                const PageScriptServices& services,
-               ScriptRequestedNavigation* out_navigation,
+               std::shared_ptr<ScriptRequestedNavigation> out_navigation,
                ScriptTimings* timings,
                ScriptRequestedFormSubmission* out_form_submission)
 {

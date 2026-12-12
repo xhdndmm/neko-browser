@@ -448,4 +448,42 @@ TEST(PageScriptsTest, InlineScriptsNeedNoFetch)
 }
 
 } // namespace
+
+// The runtime's location callbacks keep the navigation storage alive: a page
+// timer may assign location.href long after RunPageScripts returned, so a
+// caller-owned stack local would dangle (it crashed the browser with a
+// SIGSEGV in LocationHrefSetter on baidu.com's form submit).
+TEST(PageScriptsTest, LocationCallbackOutlivesRunPageScripts)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(0);
+  base::ThreadPool pool(2);
+  ASSERT_TRUE(page.LoadHtml("<!DOCTYPE html><html><body><script>"
+                            "setTimeout(function(){ location.href = '/later'; }, 0);"
+                            "</script></body></html>")
+                  .has_value());
+  std::weak_ptr<ScriptRequestedNavigation> weak;
+  std::shared_ptr<javascript::DomBinder> binder;
+  {
+    auto navigation = std::make_shared<ScriptRequestedNavigation>();
+    weak = navigation;
+    binder = RunPageScripts(
+        page,
+        "https://example.test/",
+        [&recorder](const url::Url& url, const RequestContext&) { return recorder.Fetch(url); },
+        {},
+        pool,
+        {},
+        navigation);
+  }
+  ASSERT_NE(binder, nullptr);
+  ASSERT_FALSE(weak.expired()) << "the runtime must own the navigation storage";
+  // Run the timer after the local handle is gone; the write must still land
+  // in the live storage.
+  binder->RunPendingTimers();
+  const std::shared_ptr<ScriptRequestedNavigation> navigation = weak.lock();
+  ASSERT_NE(navigation, nullptr);
+  EXPECT_EQ(navigation->url, "https://example.test/later");
+}
+
 } // namespace neko::browser

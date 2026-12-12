@@ -227,7 +227,9 @@ struct ScriptRequestedFormSubmission
 // provided) and does not stop the remaining scripts.
 //
 // When a script requests a navigation (window.location), it is recorded in
-// |out_navigation| (last request wins).  A scripted form submission
+// |out_navigation| (last request wins); the runtime keeps the shared handle
+// alive, so the storage must be shared ownership (a stack local would dangle
+// once the caller returns while the page keeps running).  A scripted form submission
 // (form.submit()/requestSubmit()) is recorded in |out_form_submission| instead;
 // the caller runs the submission algorithm after this function returns.  Both
 // are recorded rather than acted on so RunPageScripts never recurses into the
@@ -243,7 +245,7 @@ RunPageScripts(renderer::Page& page,
                javascript::ScriptEngine::ConsoleSink sink,
                base::ThreadPool& pool,
                const PageScriptServices& services = {},
-               ScriptRequestedNavigation* out_navigation = nullptr,
+               std::shared_ptr<ScriptRequestedNavigation> out_navigation = nullptr,
                ScriptTimings* timings = nullptr,
                ScriptRequestedFormSubmission* out_form_submission = nullptr);
 

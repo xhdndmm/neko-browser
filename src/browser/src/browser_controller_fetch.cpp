@@ -407,6 +407,11 @@ void BrowserController::LoadBytes(Tab& tab,
     // callback keeps writing into it when a timer navigates later.
     tab.pending_script_navigation = {};
     tab.pending_form_submission = {};
+    // The runtime's location callbacks keep this handle alive; alias the tab's
+    // storage (owned by the tab, which outlives the runtime) instead of
+    // handing out a bare pointer.
+    std::shared_ptr<ScriptRequestedNavigation> nav_recorder(&tab.pending_script_navigation,
+                                                            [](ScriptRequestedNavigation*) {});
     tab.script_runtime = RunPageScripts(
         *new_page,
         final_url,
@@ -421,7 +426,7 @@ void BrowserController::LoadBytes(Tab& tab,
         [this](std::string_view level, std::string_view text) { LogConsole(level, text); },
         pool(),
         services,
-        &tab.pending_script_navigation,
+        std::move(nav_recorder),
         /*timings=*/nullptr,
         &tab.pending_form_submission);
 

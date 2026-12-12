@@ -150,7 +150,7 @@ neko::base::Result<void> LoadLocalTarget(
   }
   // Shared pool for the parallel script prefetch and the subresource passes.
   neko::base::ThreadPool pool;
-  neko::browser::ScriptRequestedNavigation requested;
+  auto requested = std::make_shared<neko::browser::ScriptRequestedNavigation>();
   neko::browser::PageScriptServices services;
   services.local_storage = local_storage;
   services.indexed_db = indexed_db;
@@ -167,7 +167,7 @@ neko::base::Result<void> LoadLocalTarget(
         },
         pool,
         services,
-        &requested);
+        requested);
   } else {
     neko::browser::RunPageScripts(
         page,
@@ -180,12 +180,12 @@ neko::base::Result<void> LoadLocalTarget(
         },
         pool,
         services,
-        &requested);
+        requested);
   }
-  if (!requested.url.empty()) {
-    NEKO_LOG_INFO("script navigated to " + requested.url);
+  if (!requested->url.empty()) {
+    NEKO_LOG_INFO("script navigated to " + requested->url);
     return LoadTarget(page,
-                      requested.url,
+                      requested->url,
                       local_storage,
                       indexed_db,
                       depth + 1,
@@ -290,7 +290,7 @@ neko::base::Result<void> LoadTarget(
       // Phase 8 M2: execute the page's scripts (inline + external src=,
       // async/defer); scripts may mutate the DOM and RunPageScripts
       // re-applies styles inside.
-      neko::browser::ScriptRequestedNavigation requested;
+      auto requested = std::make_shared<neko::browser::ScriptRequestedNavigation>();
       neko::browser::PageScriptServices services;
       services.local_storage = local_storage;
       services.indexed_db = indexed_db;
@@ -307,7 +307,7 @@ neko::base::Result<void> LoadTarget(
             },
             pool,
             services,
-            &requested,
+            requested,
             &script_timings);
       } else {
         neko::browser::RunPageScripts(
@@ -321,7 +321,7 @@ neko::base::Result<void> LoadTarget(
             },
             pool,
             services,
-            &requested,
+            requested,
             &script_timings);
       }
       phase(&phases.scripts);
@@ -329,10 +329,10 @@ neko::base::Result<void> LoadTarget(
       // would go unnoticed by every test).
       neko::browser::ApplyScriptTimings(script_timings, phases);
       // A script may have redirected the page (e.g. location.replace()).
-      if (!requested.url.empty()) {
-        NEKO_LOG_INFO("script navigated to " + requested.url);
+      if (!requested->url.empty()) {
+        NEKO_LOG_INFO("script navigated to " + requested->url);
         return LoadTarget(page,
-                          requested.url,
+                          requested->url,
                           local_storage,
                           indexed_db,
                           depth + 1,
@@ -341,7 +341,7 @@ neko::base::Result<void> LoadTarget(
                           final_url,
                           perf);
       }
-      if (requested.is_reload) {
+      if (requested->is_reload) {
         NEKO_LOG_INFO("script reloaded " + url.Serialize());
         return LoadTarget(page,
                           url.Serialize(),
@@ -399,7 +399,7 @@ neko::base::Result<void> LoadTarget(
         return r;
       }
       neko::base::ThreadPool pool;
-      neko::browser::ScriptRequestedNavigation requested;
+      auto requested = std::make_shared<neko::browser::ScriptRequestedNavigation>();
       neko::browser::PageScriptServices services;
       services.local_storage = local_storage;
       services.indexed_db = indexed_db;
@@ -418,7 +418,7 @@ neko::base::Result<void> LoadTarget(
             },
             pool,
             services,
-            &requested);
+            requested);
       } else {
         neko::browser::RunPageScripts(
             page,
@@ -431,12 +431,12 @@ neko::base::Result<void> LoadTarget(
             },
             pool,
             services,
-            &requested);
+            requested);
       }
-      if (!requested.url.empty()) {
-        NEKO_LOG_INFO("script navigated to " + requested.url);
+      if (!requested->url.empty()) {
+        NEKO_LOG_INFO("script navigated to " + requested->url);
         return LoadTarget(page,
-                          requested.url,
+                          requested->url,
                           local_storage,
                           indexed_db,
                           depth + 1,
