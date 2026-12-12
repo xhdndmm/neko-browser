@@ -122,14 +122,27 @@ FontSelector::FontSelector(const FontLibrary& library,
   for (const std::string& path : cjk_paths) {
     const FontFace* face =
         library_.LoadFace(path, SelectFaceIndexForLanguage(path, language_, monospace_requested_));
-    if (face == nullptr) {
-      continue;
-    }
-    const bool already = std::any_of(
-        faces_.begin(), faces_.end(), [&](const FontFace* f) { return f->path() == path; });
-    if (!already) {
-      faces_.push_back(face);
-    }
+    AppendFaceIfNew(face);
+  }
+
+  // Every other non-Latin script falls back to the platform's script faces
+  // (Arabic, Hebrew, Thai, Indic, ...).  Without them any text outside Han/Kana/
+  // Hangul rendered as tofu even though the system had a font for it
+  // (example.com serves an Arabic paragraph: every glyph was a box).
+  for (const std::string& path : FindScriptFallbackFonts()) {
+    AppendFaceIfNew(library_.LoadFace(path));
+  }
+}
+
+void FontSelector::AppendFaceIfNew(const FontFace* face)
+{
+  if (face == nullptr) {
+    return;
+  }
+  const bool already =
+      std::any_of(faces_.begin(), faces_.end(), [&](const FontFace* f) { return f == face; });
+  if (!already) {
+    faces_.push_back(face);
   }
 }
 

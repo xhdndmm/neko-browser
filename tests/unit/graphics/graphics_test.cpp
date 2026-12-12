@@ -153,6 +153,47 @@ TEST(FontFaceTest, OutlineGlyphKeepsAdvanceForWhitespace)
   EXPECT_TRUE(outline->edges.empty());
 }
 
+// Non-CJK, non-Latin scripts must find the platform's script faces.  Before
+// this the fallback chain was DejaVu + CJK only, so Arabic/Hebrew/Thai/Devanagari
+// text rendered as tofu even when the system had a font (example.com serves an
+// Arabic paragraph, every glyph was a box).
+TEST(FontSelectorTest, ScriptFallbackProvidesNonCjkGlyphs)
+{
+  if (FindScriptFallbackFonts().empty()) {
+    GTEST_SKIP() << "no script fallback fonts installed";
+  }
+  FontRegistry registry;
+  const FontSelector* selector = registry.SelectorFor("No Such Family, sans-serif");
+  ASSERT_NE(selector, nullptr);
+  struct ScriptCase
+  {
+    uint32_t code_point;
+    const char* name;
+  };
+  const ScriptCase cases[] = {
+      {0x0627, "ARABIC LETTER ALEF"},
+      {0x05D0, "HEBREW LETTER ALEF"},
+      {0x0E01, "THAI CHARACTER KO KAI"},
+      {0x0915, "DEVANAGARI LETTER KA"},
+  };
+  int covered = 0;
+  for (const ScriptCase& script : cases) {
+    const FontFace* face = selector->FaceForCodePoint(script.code_point);
+    if (face == nullptr || !face->HasGlyph(script.code_point)) {
+      continue;
+    }
+    ++covered;
+    EXPECT_GT(selector->Advance(script.code_point, 16), 0.0f) << script.name;
+    const auto glyph = selector->RenderGlyph(script.code_point, 16);
+    ASSERT_TRUE(glyph.has_value()) << script.name;
+    EXPECT_GT(glyph->glyph.width, 0) << script.name;
+  }
+  // DejaVu (the primary) has none of these, so they all come from the script
+  // fallback chain.  Require at least the Arabic and Hebrew ones, which every
+  // Linux Noto install provides.
+  EXPECT_GE(covered, 2);
+}
+
 TEST(FontSelectorTest, ResolveFamilyNameFindsCjk)
 {
   if (FindSystemFonts(GenericFamily::kCjkSans).empty()) {

@@ -91,6 +91,8 @@ public:
   }
 
 private:
+  // Appends |face| to the fallback chain unless an equivalent face is present.
+  void AppendFaceIfNew(const FontFace* face);
   void AddFamily(const FontLibrary& library, std::string_view family_name);
 
   const FontLibrary& library_;

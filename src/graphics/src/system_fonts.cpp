@@ -161,6 +161,86 @@ std::vector<std::string> FindSystemFonts(GenericFamily family)
   return found;
 }
 
+std::vector<std::string> FindScriptFallbackFonts()
+{
+#if defined(_WIN32)
+  static const char* const kCandidates[] = {
+      "C:/Windows/Fonts/tahoma.ttf",  // Arabic, Hebrew, Thai
+      "C:/Windows/Fonts/micross.ttf", // Microsoft Sans Serif (many scripts)
+      "C:/Windows/Fonts/seguisym.ttf",
+      "C:/Windows/Fonts/ebrima.ttf",   // NKo, Ethiopic, Tifinagh
+      "C:/Windows/Fonts/mangal.ttf",   // Devanagari
+      "C:/Windows/Fonts/ntailu.ttf",   // Thai
+      "C:/Windows/Fonts/leelawui.ttf", // Indic
+  };
+#elif defined(__APPLE__)
+  static const char* const kCandidates[] = {
+      "/System/Library/Fonts/GeezaPro.ttf", // Arabic
+      "/System/Library/Fonts/Supplemental/Arial Hebrew.ttf",
+      "/System/Library/Fonts/Thonburi.ttf", // Thai
+      "/System/Library/Fonts/Supplemental/Kohinoor Devanagari.ttc",
+      "/System/Library/Fonts/Supplemental/Tamil Sangam MN.ttc",
+      "/System/Library/Fonts/Supplemental/Kefa.ttf",
+      "/System/Library/Fonts/Supplemental/NotoSansGurmukhi.ttf",
+  };
+#else
+  // Debian/Ubuntu/Arch/Fedora install the Noto script families under one of
+  // these directories.
+  static const char* const kDirectories[] = {
+      "/usr/share/fonts/noto/",
+      "/usr/share/fonts/truetype/noto/",
+      "/usr/share/fonts/google-noto/",
+      "/usr/share/fonts/TTF/",
+  };
+  static const char* const kFiles[] = {
+      "NotoSansArabic-Regular.ttf",
+      "NotoSansHebrew-Regular.ttf",
+      "NotoSansThai-Regular.ttf",
+      "NotoSansDevanagari-Regular.ttf",
+      "NotoSansBengali-Regular.ttf",
+      "NotoSansTamil-Regular.ttf",
+      "NotoSansTelugu-Regular.ttf",
+      "NotoSansKannada-Regular.ttf",
+      "NotoSansMalayalam-Regular.ttf",
+      "NotoSansGujarati-Regular.ttf",
+      "NotoSansGurmukhi-Regular.ttf",
+      "NotoSansSinhala-Regular.ttf",
+      "NotoSansMyanmar-Regular.ttf",
+      "NotoSansKhmer-Regular.ttf",
+      "NotoSansGeorgian-Regular.ttf",
+      "NotoSansArmenian-Regular.ttf",
+      "NotoSansEthiopic-Regular.ttf",
+  };
+#endif
+  std::vector<std::string> found;
+#if !defined(_WIN32) && !defined(__APPLE__)
+  for (const char* dir : kDirectories) {
+    for (const char* file : kFiles) {
+      const std::string path = std::string(dir) + file;
+      if (FileExists(path)) {
+        found.push_back(path);
+      }
+    }
+  }
+  // User-installed script fonts, same directories as the family fallbacks.
+  for (const std::string& dir : UserFontDirs()) {
+    for (const char* file : kFiles) {
+      const std::string path = dir + file;
+      if (FileExists(path)) {
+        found.push_back(path);
+      }
+    }
+  }
+#else
+  for (const char* file : kCandidates) {
+    if (FileExists(file)) {
+      found.push_back(file);
+    }
+  }
+#endif
+  return found;
+}
+
 std::string ResolveFamilyName(std::string_view name)
 {
   if (NameMatches(name, "noto sans cjk") || NameMatches(name, "source han sans") ||
