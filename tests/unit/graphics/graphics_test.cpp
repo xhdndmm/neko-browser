@@ -235,6 +235,27 @@ TEST(FontFaceTest, UnknownCodePointStillAdvances)
   EXPECT_GE(face->Advance(0x10FFFF, 16), 0.0f);
 }
 
+TEST(FontFaceTest, AdvanceIsCachedPerCodePointAndPixelSize)
+{
+  const std::vector<std::string> fonts = FindSystemFonts(GenericFamily::kSansSerif);
+  if (fonts.empty()) {
+    GTEST_SKIP() << "no system sans-serif font available";
+  }
+  FontLibrary library;
+  const FontFace* face = library.LoadFace(fonts[0]);
+  ASSERT_NE(face, nullptr);
+  // A repeated query must return the cached advance unchanged, and the cache
+  // is keyed by pixel size: asking at another size is a different entry with
+  // its own (scaled) value, never the first size's answer.
+  const float at_16 = face->Advance('A', 16);
+  EXPECT_GT(at_16, 0.0f);
+  EXPECT_EQ(face->Advance('A', 16), at_16);
+  const float at_32 = face->Advance('A', 32);
+  EXPECT_GT(at_32, at_16);
+  EXPECT_EQ(face->Advance('A', 32), at_32);
+  EXPECT_EQ(face->Advance('A', 16), at_16);
+}
+
 TEST(FontVariantTest, BoldSelectsBoldVariant)
 {
   const std::vector<std::string> fonts = FindSystemFonts(GenericFamily::kSansSerif);

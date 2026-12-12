@@ -2,6 +2,8 @@
 
 #include <cstring>
 #include <ft2build.h>
+#include <functional>
+#include <unordered_map>
 #include <vector>
 #include FT_FREETYPE_H
 #include FT_OUTLINE_H
@@ -94,6 +96,30 @@ struct FontFace::Impl
   // (current pixel size, glyph slot), so concurrent users must be serialized;
   // this also keeps the font caches' rasterization atomic per face.
   mutable std::mutex ft_mutex;
+  // Advance widths already computed, keyed by (code point, pixel size).  Text
+  // measurement asks for the same characters over and over (every layout pass
+  // re-measures the same strings), and each miss costs FT_Set_Pixel_Sizes plus
+  // a full FT_Load_Glyph under |ft_mutex| -- the dominant cost of layout on
+  // text-heavy pages.  Guarded by its own mutex so a hit never waits behind a
+  // miss on another thread.
+  struct AdvanceKey
+  {
+    uint32_t code_point = 0;
+    int px = 0;
+    bool operator==(const AdvanceKey&) const = default;
+  };
+  struct AdvanceKeyHash
+  {
+    std::size_t operator()(const AdvanceKey& key) const
+    {
+      std::size_t hash = std::hash<uint32_t>{}(key.code_point);
+      hash ^= std::hash<int>{}(key.px) + 0x9e3779b9U + (hash << 6) + (hash >> 2);
+      return hash;
+    }
+  };
+  static constexpr std::size_t kAdvanceCacheCap = 8192;
+  mutable std::mutex advance_mutex;
+  mutable std::unordered_map<AdvanceKey, float, AdvanceKeyHash> advances;
 };
 
 FontFace::FontFace(std::string path, int face_index) : impl_(new Impl), path_(std::move(path))
@@ -157,20 +183,38 @@ bool FontFace::HasGlyph(uint32_t code_point) const
 
 float FontFace::Advance(uint32_t code_point, float px_size) const
 {
-  if (!valid()) {
+  if (!valid() || px_size <= 0.0f) {
     return 0.0f;
   }
-  std::lock_guard<std::mutex> lock(impl_->ft_mutex);
-  if (!SetPixelSize(impl_->face, px_size)) {
-    return 0.0f;
+  const int px = static_cast<int>(px_size + 0.5f);
+  const Impl::AdvanceKey key{code_point, px};
+  {
+    std::lock_guard<std::mutex> lock(impl_->advance_mutex);
+    const auto it = impl_->advances.find(key);
+    if (it != impl_->advances.end()) {
+      return it->second;
+    }
   }
-  const FT_UInt glyph_index = FT_Get_Char_Index(impl_->face, static_cast<FT_ULong>(code_point));
-  // glyph_index 0 is the .notdef glyph; loading it yields the missing-glyph
-  // advance so unknown characters still take horizontal space.
-  if (FT_Load_Glyph(impl_->face, glyph_index, FT_LOAD_DEFAULT) != 0) {
-    return 0.0f;
+  float advance = 0.0f;
+  {
+    std::lock_guard<std::mutex> lock(impl_->ft_mutex);
+    if (!SetPixelSize(impl_->face, px_size)) {
+      return 0.0f;
+    }
+    const FT_UInt glyph_index = FT_Get_Char_Index(impl_->face, static_cast<FT_ULong>(code_point));
+    // glyph_index 0 is the .notdef glyph; loading it yields the missing-glyph
+    // advance so unknown characters still take horizontal space.
+    if (FT_Load_Glyph(impl_->face, glyph_index, FT_LOAD_DEFAULT) != 0) {
+      return 0.0f;
+    }
+    advance = static_cast<float>(impl_->face->glyph->advance.x) / 64.0f;
   }
-  return static_cast<float>(impl_->face->glyph->advance.x) / 64.0f;
+  std::lock_guard<std::mutex> lock(impl_->advance_mutex);
+  if (impl_->advances.size() >= Impl::kAdvanceCacheCap) {
+    impl_->advances.clear();
+  }
+  impl_->advances.emplace(key, advance);
+  return advance;
 }
 
 float FontFace::TextWidth(std::string_view text, float px_size) const
