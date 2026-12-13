@@ -1710,6 +1710,30 @@ TEST_F(DomBinderTest, DOMParserParsesIndependentHtmlDocument)
                        "    && parsed.querySelector('#content').textContent === 'Hello'; })()"));
 }
 
+// document.adoptNode (DOM §3.4.1): Bilibili's player does
+// document.adoptNode(new DOMParser().parseFromString(tpl).body.firstChild)
+// to build its template; a missing adoptNode threw "not a function" and
+// aborted player construction.
+TEST_F(DomBinderTest, AdoptNodeMovesParsedNodeIntoDocument)
+{
+  EXPECT_TRUE(EvalBool("(function(){ var parsed = new DOMParser().parseFromString("
+                       "  '<div class=\"tpl\"><span>y</span></div>', 'text/html'); "
+                       "var node = document.adoptNode(parsed.body.firstChild); "
+                       "if (node.parentNode !== null) return false; "
+                       "var host = document.createElement('section'); "
+                       "host.appendChild(node); "
+                       "return host.querySelector('span') !== null "
+                       "    && host.querySelector('.tpl') === node "
+                       "    && host.firstChild === node; })()"));
+  EXPECT_TRUE(EvalBool("(function(){ var parsed = new DOMParser().parseFromString("
+                       "  '<div><span>y</span></div>', 'text/html'); "
+                       "var shallow = document.importNode(parsed.body.firstChild, false); "
+                       "var deep = document.importNode(parsed.body.firstChild, true); "
+                       "return shallow.childNodes.length === 0 "
+                       "    && deep.querySelector('span') !== null "
+                       "    && deep !== parsed.body.firstChild; })()"));
+}
+
 TEST_F(DomBinderTest, DOMParserRejectsUnsupportedMimeType)
 {
   EXPECT_TRUE(EvalBool(

@@ -44,6 +44,8 @@ constexpr JSCFunctionListEntry kDocumentBindingDocumentProtoMethods[] = {
     JS_CFUNC_DEF("write", 1, DocWrite),
     JS_CFUNC_DEF("writeln", 1, DocWrite),
     JS_CFUNC_DEF("hasFocus", 0, DocHasFocus),
+    JS_CFUNC_DEF("adoptNode", 1, DocAdoptNode),
+    JS_CFUNC_DEF("importNode", 2, DocImportNode),
 };
 
 } // namespace

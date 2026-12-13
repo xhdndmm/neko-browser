@@ -189,6 +189,70 @@ JSValue DocHasFocus(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValue
   return JS_NewBool(ctx, impl->apis.has_focus && impl->apis.has_focus());
 }
 
+// Document.adoptNode (DOM §3.4.1): remove |node| from its parent (and its
+// document's ownership) and return it under this document, ready to insert.
+// Bilibili's player builds its template through DOMParser +
+// document.adoptNode(...), so the call must exist and actually move the node.
+JSValue DocAdoptNode(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  Impl* impl = ImplFor(ctx, this_val);
+  dom::Node* document_node = UnwrapNode(ctx, this_val);
+  if (impl == nullptr || document_node == nullptr ||
+      document_node->node_type() != dom::NodeType::kDocument) {
+    return JS_ThrowTypeError(ctx, "not a document");
+  }
+  if (argc < 1) {
+    return JS_ThrowTypeError(ctx, "adoptNode requires a node");
+  }
+  dom::Node* node = UnwrapNode(ctx, argv[0]);
+  if (node == nullptr) {
+    return JS_ThrowTypeError(ctx, "adoptNode argument is not a node");
+  }
+  if (node->node_type() == dom::NodeType::kDocument) {
+    return ThrowDomException(ctx, "HierarchyRequestError", "adoptNode: cannot adopt a Document");
+  }
+  if (node->parent() != nullptr) {
+    dom::Node* previous_parent = node->parent();
+    std::unique_ptr<dom::Node> removed = previous_parent->RemoveChild(node);
+    impl->MarkDomDirty(previous_parent);
+    impl->TakeOwnership(node, std::move(removed));
+  }
+  // Detached nodes need no transfer: their binder ownership already lets
+  // this document insert them (InsertNodeChecked releases it).
+  return impl->WrapNode(node);
+}
+
+// Document.importNode (DOM §3.4.2): deep/shallow clone of |node| into this
+// document (CloneNodeImpl already clones into detached, binder-ownable
+// trees; register ownership so insertion accepts it).
+JSValue DocImportNode(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  Impl* impl = ImplFor(ctx, this_val);
+  dom::Node* document_node = UnwrapNode(ctx, this_val);
+  if (impl == nullptr || document_node == nullptr ||
+      document_node->node_type() != dom::NodeType::kDocument) {
+    return JS_ThrowTypeError(ctx, "not a document");
+  }
+  if (argc < 1) {
+    return JS_ThrowTypeError(ctx, "importNode requires a node");
+  }
+  dom::Node* node = UnwrapNode(ctx, argv[0]);
+  if (node == nullptr) {
+    return JS_ThrowTypeError(ctx, "importNode argument is not a node");
+  }
+  if (node->node_type() == dom::NodeType::kDocument) {
+    return ThrowDomException(ctx, "NotSupportedError", "importNode: cannot import a Document");
+  }
+  const bool deep = argc >= 2 && JS_ToBool(ctx, argv[1]) > 0;
+  std::unique_ptr<dom::Node> clone = CloneNodeImpl(*node, deep);
+  if (clone == nullptr) {
+    return JS_ThrowTypeError(ctx, "importNode: unsupported node type");
+  }
+  dom::Node* raw = clone.get();
+  impl->TakeOwnership(raw, std::move(clone));
+  return impl->WrapNode(raw);
+}
+
 JSValue DocGetHead(JSContext* ctx, JSValueConst this_val)
 {
   Impl* impl = ImplFor(ctx, this_val);

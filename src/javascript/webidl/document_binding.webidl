@@ -50,4 +50,6 @@ interface DocumentBindingDocumentProto {
   [CFunction=DocWrite] void write(any a0);
   [CFunction=DocWrite] void writeln(any a0);
   [CFunction=DocHasFocus] void hasFocus();
+  [CFunction=DocAdoptNode] void adoptNode(any a0);
+  [CFunction=DocImportNode] void importNode(any a0, any a1);
 };

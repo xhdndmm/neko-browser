@@ -425,6 +425,8 @@ const char* OnHandlerForType(std::string_view type);
 // DocGetHead/DocGetTitle and the element file's head/title helpers).
 dom::Element* FindElementByTag(const dom::Node& root, std::string_view tag);
 JSValue DocCreateTreeWalker(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue DocAdoptNode(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue DocImportNode(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue TreeWalkerNextNode(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 
 // range_binding.cpp — the Range interface (DOM §5.5).  MakeRangeObject creates
