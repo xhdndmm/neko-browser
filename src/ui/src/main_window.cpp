@@ -1368,7 +1368,7 @@ void MainWindow::PopulateComputedStyle(QTreeWidget* tree, QTreeWidgetItem* item)
   }
   add_row(tr("order"), QString::number(style.order));
   if (!style.custom_properties.empty()) {
-    for (const auto& [name, value] : style.custom_properties) {
+    for (const auto& [name, value] : style.custom_properties.values()) {
       add_row(FromUtf8(name), FromUtf8(value));
     }
   }

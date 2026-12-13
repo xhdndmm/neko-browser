@@ -1288,6 +1288,41 @@ TEST(StyleTest, RootPseudoClassMatchesDocumentElement)
   EXPECT_FALSE(Style(engine, *doc, "p").background_color.has_value());
 }
 
+// Custom properties are inherited through a copy-on-write set.  Sites that
+// define their design tokens as root variables (bilibili.com: 957 of them) used
+// to pay for a deep copy per element -- measured ~105 KiB per element, half a
+// gigabyte on the home page.  The storage must be shared while nothing is
+// written, and a local declaration must not leak to the parent or to siblings.
+TEST(StyleTest, CustomPropertiesAreSharedUntilWritten)
+{
+  auto doc = MakeDoc("<style>:root { --bg: #123456 }"
+                     ".a { --local: red }</style>"
+                     "<body><p id=\"one\">1</p><p id=\"two\">2</p>"
+                     "<p id=\"three\" style=\"--child: blue\">3</p></body>");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+
+  const ComputedStyle& root = Style(engine, *doc, "#one");
+  const ComputedStyle& sibling = Style(engine, *doc, "#two");
+  // Two inheriting elements with no local variables share one map.
+  EXPECT_TRUE(root.custom_properties.SharesStorageWith(sibling.custom_properties));
+
+  const ComputedStyle& child = Style(engine, *doc, "#three");
+  // The child declared --child, so it owns a map of its own that still has the
+  // inherited value...
+  EXPECT_FALSE(child.custom_properties.SharesStorageWith(root.custom_properties));
+  EXPECT_EQ(*child.custom_properties.Find("--bg"), "#123456");
+  EXPECT_EQ(*child.custom_properties.Find("--child"), "blue");
+  // ...and the parent never sees the child's variable.
+  EXPECT_EQ(root.custom_properties.Find("--child"), nullptr);
+  // Equality compares contents, not pointers: the restyle comparison depends
+  // on it.
+  CustomProperties copy = root.custom_properties;
+  EXPECT_TRUE(copy == root.custom_properties);
+  copy.Set("--extra", "1px");
+  EXPECT_FALSE(copy == root.custom_properties);
+}
+
 TEST(StyleTest, CustomPropertiesDefineAndInherit)
 {
   auto doc = MakeDoc("<style>:root { --bg: #123456; --text: rgb(10, 20, 30); }</style>"
@@ -1296,13 +1331,13 @@ TEST(StyleTest, CustomPropertiesDefineAndInherit)
   engine.ApplyStyles(*doc);
 
   const ComputedStyle& root = Style(engine, *doc, "html");
-  ASSERT_NE(root.custom_properties.find("--bg"), root.custom_properties.end());
-  EXPECT_EQ(root.custom_properties.at("--bg"), "#123456");
+  ASSERT_NE(root.custom_properties.Find("--bg"), nullptr);
+  EXPECT_EQ(*root.custom_properties.Find("--bg"), "#123456");
 
   const ComputedStyle& p = Style(engine, *doc, "p");
   // Custom properties inherit from :root.
-  EXPECT_EQ(p.custom_properties.at("--bg"), "#123456");
-  EXPECT_EQ(p.custom_properties.at("--text"), "rgb(10, 20, 30)");
+  EXPECT_EQ(*p.custom_properties.Find("--bg"), "#123456");
+  EXPECT_EQ(*p.custom_properties.Find("--text"), "rgb(10, 20, 30)");
   // var() in a used property resolves to the inherited value.
   ASSERT_TRUE(p.background_color.has_value());
   EXPECT_EQ(p.background_color.value(), (css::Color{0x12, 0x34, 0x56, 255}));
@@ -1344,7 +1379,7 @@ TEST(StyleTest, ElementCustomPropertyOverridesInherited)
   engine.ApplyStyles(*doc);
 
   const ComputedStyle& p = Style(engine, *doc, "p");
-  EXPECT_EQ(p.custom_properties.at("--c"), "blue");
+  EXPECT_EQ(*p.custom_properties.Find("--c"), "blue");
   ASSERT_TRUE(p.color.has_value());
   EXPECT_EQ(p.color.value(), (css::Color{0, 0, 255, 255}));
 }

@@ -474,7 +474,7 @@ std::vector<std::pair<std::string, std::string>> NormalizeDeclaration(const css:
 // time (treated as unset).  Nested var() inside a fallback is not supported
 // (documented limitation).
 std::optional<std::string> ResolveVars(const std::string& value,
-                                       const std::map<std::string, std::string>& custom_properties)
+                                       const CustomProperties& custom_properties)
 {
   std::string out;
   out.reserve(value.size());
@@ -493,9 +493,9 @@ std::optional<std::string> ResolveVars(const std::string& value,
     const std::string body = value.substr(start + 4, close - start - 4);
     const std::size_t comma = body.find(',');
     const std::string name = std::string(neko::base::Trim(body.substr(0, comma)));
-    const auto it = custom_properties.find(name);
-    if (it != custom_properties.end()) {
-      out += it->second;
+    const std::string* found = custom_properties.Find(name);
+    if (found != nullptr) {
+      out += *found;
     } else if (comma != std::string::npos) {
       out += std::string(neko::base::Trim(body.substr(comma + 1)));
     } else {
@@ -2344,7 +2344,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
     }
     if (const std::optional<std::string> resolved =
             ResolveVars(entry.second.value, out.custom_properties)) {
-      out.custom_properties[entry.first] = *resolved;
+      out.custom_properties.Set(entry.first, *resolved);
     }
   }
 

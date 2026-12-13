@@ -3,6 +3,7 @@
 #include "neko/css/color.h"
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -368,6 +369,79 @@ struct LinearGradient
 };
 
 // Fully resolved style for one element (px values unless noted).
+// Custom properties (CSS Variables Level 1 §2).  They are inherited, so
+// storing a std::map<std::string, std::string> inline deep-copied the whole
+// inherited set into every element's computed style.  Sites that define their
+// design tokens as root variables pay for it hard: bilibili.com's stylesheet
+// declares 957 unique custom properties, and with ~1500 elements the copies
+// alone measured ~105 KiB per element (hundreds of MiB of peak RSS).
+//
+// The set is therefore copy-on-write behind a shared_ptr: an element that only
+// inherits shares its parent's map (no allocation at all), and writing a
+// variable clones the map once for that element.  operator== compares contents
+// (with a pointer fast path), because the scoped-restyle path compares computed
+// styles to decide whether layout must follow.
+class CustomProperties
+{
+public:
+  using Map = std::map<std::string, std::string>;
+
+  bool empty() const
+  {
+    return values_ == nullptr || values_->empty();
+  }
+  std::size_t size() const
+  {
+    return values_ == nullptr ? 0U : values_->size();
+  }
+  // Read-only view (never null).
+  const Map& values() const
+  {
+    static const Map kEmpty;
+    return values_ == nullptr ? kEmpty : *values_;
+  }
+  // True when both sets are literally the same object, i.e. nothing has been
+  // written on either side since they diverged.  Exposed for the memory tests.
+  bool SharesStorageWith(const CustomProperties& other) const
+  {
+    return values_ == other.values_;
+  }
+  const std::string* Find(const std::string& name) const
+  {
+    if (values_ == nullptr) {
+      return nullptr;
+    }
+    const auto it = values_->find(name);
+    return it == values_->end() ? nullptr : &it->second;
+  }
+  // Sets one variable, cloning the shared map first when it is not exclusively
+  // owned.
+  void Set(const std::string& name, std::string value)
+  {
+    if (values_ != nullptr && values_.use_count() == 1) {
+      values_->insert_or_assign(name, std::move(value));
+      return;
+    }
+    auto copy = std::make_shared<Map>(values());
+    copy->insert_or_assign(name, std::move(value));
+    values_ = std::move(copy);
+  }
+  void Clear()
+  {
+    values_.reset();
+  }
+  friend bool operator==(const CustomProperties& a, const CustomProperties& b)
+  {
+    if (a.values_ == b.values_) {
+      return true;
+    }
+    return a.values() == b.values();
+  }
+
+private:
+  std::shared_ptr<Map> values_;
+};
+
 struct ComputedStyle
 {
   // Field-by-field equality (C++20 defaulted): the scoped restyle compares a
@@ -574,7 +648,7 @@ struct ComputedStyle
   // Level 1).  Values are the raw declaration text with var() references
   // already resolved.  Custom properties inherit, so the map is copied from
   // the parent and extended by declarations on the element itself.
-  std::map<std::string, std::string> custom_properties;
+  CustomProperties custom_properties;
 };
 
 // String forms of the style enums / SizeSpec, used by DevTools and debug
