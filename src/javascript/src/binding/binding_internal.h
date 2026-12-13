@@ -755,6 +755,10 @@ void InstallAbortGlobals(JSContext* ctx, JSValue global, Impl& impl);
 void ForgetAbortRuntime(JSRuntime* rt);
 // IntersectionObserver (intersection_observer_binding.cpp).
 void InstallIntersectionObserverGlobal(JSContext* ctx, JSValue global, Impl& impl);
+// ResizeObserver (resize_observer_binding.cpp).
+void InstallResizeObserverGlobal(JSContext* ctx, JSValue global, Impl& impl);
+bool RefreshResizeObservers(JSContext* ctx);
+void ForgetResizeObserverRuntime(JSRuntime* rt);
 // Recomputes every live IntersectionObserver of |ctx| (scroll / layout
 // driven; see intersection_observer_binding.cpp).  Returns true when any
 // observer was live (callers use this to know whether script callbacks may
@@ -919,6 +923,7 @@ struct Impl
   JSValue abort_signal_proto = JS_UNDEFINED;
   JSValue abort_controller_proto = JS_UNDEFINED;
   JSValue intersection_observer_proto = JS_UNDEFINED;
+  JSValue resize_observer_proto = JS_UNDEFINED;
   JSValue class_list_proto = JS_UNDEFINED;
   JSValue node_list_proto = JS_UNDEFINED;
   JSValue html_collection_proto = JS_UNDEFINED;
@@ -1492,6 +1497,7 @@ struct Impl
   void SetTurnBudgetMs(int budget_ms);
   int RunPendingRaf();
   std::optional<std::chrono::steady_clock::time_point> NextTimerDeadline() const;
+  std::optional<std::chrono::steady_clock::time_point> NextOneShotTimerDeadline() const;
   void DispatchToNode(dom::Node* node, std::string_view type);
   // Non-bubbling variant (like focus/blur and the media element events): the
   // listeners/handlers on |node| fire, ancestors do not.  Used for the

@@ -271,12 +271,17 @@ RunPageScripts(renderer::Page& page,
 // long task, and the breakdown is what makes a long turn actionable.  Waiting
 // time between turns is deliberately excluded: it is idle, not work.
 inline constexpr int kDefaultPumpIterations = 1000;
-inline constexpr int kPumpQuietBudgetMs = 250;
+// How far ahead a lone pending timer is worth waiting for.  Real pages arm
+// fallback timers seconds out (bilibili's player bootstrap: insertScript
+// after 2500 ms unless Player_Initialized fires first); a 250 ms budget
+// abandoned them, so the player script was never even fetched.  The total
+// budget below still bounds the whole settle pass.
+inline constexpr int kPumpQuietBudgetMs = 3000;
 // Wall-clock cap for one settle pass.  A page that keeps scheduling timers
 // (carousels, polling, a setInterval(0) animation loop -- baidu.com does this)
 // would otherwise run every iteration and block the caller for minutes: the
 // iteration cap bounds the work per turn, not the waiting between turns.
-inline constexpr int kPumpTotalBudgetMs = 2000;
+inline constexpr int kPumpTotalBudgetMs = 10000;
 // Early-settle rule: once the pass has run for at least this long, a run of
 // kSettleIdleTurns turns that executed callbacks *without* changing the DOM is
 // treated as polling and ends the pass.  Without it a page with a

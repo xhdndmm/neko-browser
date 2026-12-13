@@ -108,6 +108,11 @@ std::optional<std::chrono::steady_clock::time_point> DomBinder::NextTimerDeadlin
   return impl_->NextTimerDeadline();
 }
 
+std::optional<std::chrono::steady_clock::time_point> DomBinder::NextOneShotTimerDeadline() const
+{
+  return impl_->NextOneShotTimerDeadline();
+}
+
 void DomBinder::DispatchEvent(dom::Element& element, std::string_view type)
 {
   impl_->DispatchEvent(element, type);
@@ -121,6 +126,11 @@ void DomBinder::DispatchNonBubblingEvent(dom::Element& element, std::string_view
 bool DomBinder::RefreshIntersectionObservers()
 {
   return ::neko::javascript::RefreshIntersectionObservers(impl_->ctx);
+}
+
+bool DomBinder::RefreshResizeObservers()
+{
+  return ::neko::javascript::RefreshResizeObservers(impl_->ctx);
 }
 
 bool DomBinder::DispatchCancelableEvent(dom::Element& element, std::string_view type)

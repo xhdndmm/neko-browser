@@ -526,6 +526,12 @@ public:
   // The deadline of the next pending timer, or nullopt when none.
   [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> NextTimerDeadline() const;
 
+  // Earliest deadline among ONE-SHOT timers only (repeating intervals
+  // excluded): bootstrap fallbacks (setTimeout at +2.5 s) must hold the
+  // settle pass open, while a repeating poller must not.
+  [[nodiscard]] std::optional<std::chrono::steady_clock::time_point>
+  NextOneShotTimerDeadline() const;
+
   // Dispatches a synthetic event of |type| to |element|; registered listeners
   // run synchronously (no bubbling).  No default action is defined for any
   // event type.
@@ -543,6 +549,10 @@ public:
   // activates lazy-loading wiring on real pages.  Returns true when any
   // observer was live.
   bool RefreshIntersectionObservers();
+
+  // Recomputes every live ResizeObserver of this binder (size changes are
+  // picked up from the layout geometry on refresh, like intersections).
+  bool RefreshResizeObservers();
 
   // Dispatches a user-interaction event (e.g. "click", "submit", "keydown")
   // to |element| with full capture -> target -> bubble propagation and

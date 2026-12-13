@@ -674,6 +674,7 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   InstallEventTargetGlobal(ctx, global, *this);
   InstallAbortGlobals(ctx, global, *this);
   InstallIntersectionObserverGlobal(ctx, global, *this);
+  InstallResizeObserverGlobal(ctx, global, *this);
   InstallMessageChannelGlobals(ctx, global, *this);
 
   // No fabricated jQuery/$ aliases.  Browsers do not define these globals,
@@ -1822,6 +1823,7 @@ Impl::~Impl()
   JS_FreeValue(ctx, abort_signal_proto);
   JS_FreeValue(ctx, abort_controller_proto);
   JS_FreeValue(ctx, intersection_observer_proto);
+  JS_FreeValue(ctx, resize_observer_proto);
   JS_FreeValue(ctx, class_list_proto);
   JS_FreeValue(ctx, node_list_proto);
   JS_FreeValue(ctx, html_collection_proto);
@@ -1921,6 +1923,7 @@ Impl::~Impl()
   ForgetEventTargetRuntime(rt);
   ForgetAbortRuntime(rt);
   ForgetIntersectionObserverRuntime(rt);
+  ForgetResizeObserverRuntime(rt);
 
   // Free owned C++ nodes.  Wrappers were detached and finalized above, so
   // nothing can reach them; ~ScriptEngine (member, destroyed after this body)
@@ -2605,6 +2608,20 @@ std::optional<std::chrono::steady_clock::time_point> Impl::NextTimerDeadline() c
 {
   std::optional<std::chrono::steady_clock::time_point> next;
   for (const Timer& timer : timers) {
+    if (!next.has_value() || timer.due < next.value()) {
+      next = timer.due;
+    }
+  }
+  return next;
+}
+
+std::optional<std::chrono::steady_clock::time_point> Impl::NextOneShotTimerDeadline() const
+{
+  std::optional<std::chrono::steady_clock::time_point> next;
+  for (const Timer& timer : timers) {
+    if (timer.repeating) {
+      continue;
+    }
     if (!next.has_value() || timer.due < next.value()) {
       next = timer.due;
     }

@@ -6998,6 +6998,16 @@ TEST_F(DomBinderTest, ThrowIfAbortedThrowsOnlyAfterAbort)
 // QuickJS job queue, drained by DomBinder::Evaluate).
 // ---------------------------------------------------------------------------
 
+TEST_F(DomBinderTest, ResizeObserverExposedAndDeliversEntry)
+{
+  EXPECT_EQ(EvalString("typeof ResizeObserver"), "function");
+  EXPECT_TRUE(
+      EvalBool("(function(){ var o = new ResizeObserver(function(){}); "
+               "return typeof o.observe === 'function' && typeof o.unobserve === 'function' "
+               "    && typeof o.disconnect === 'function' && typeof o.takeRecords === 'function' "
+               "    && o instanceof ResizeObserver; })()"));
+}
+
 TEST_F(DomBinderTest, IntersectionObserverExposedAndValidates)
 {
   EXPECT_EQ(EvalString("typeof IntersectionObserver"), "function");

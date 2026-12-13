@@ -550,7 +550,8 @@ void BrowserController::PumpScriptTimers()
   const std::size_t image_events = FirePendingImageEvents(*tab);
   bool io_active = false;
   if (tab->script_runtime != nullptr && tab->page != nullptr) {
-    io_active = tab->script_runtime->RefreshIntersectionObservers();
+    io_active = tab->script_runtime->RefreshIntersectionObservers() ||
+                tab->script_runtime->RefreshResizeObservers();
   }
   if ((image_events > 0 || io_active) && tab->script_runtime != nullptr && tab->page != nullptr) {
     const bool style_changed = ReflectScriptStyleMutations(*tab);
