@@ -379,3 +379,94 @@ CSS 视口不变、命中测试一致"（确定性）；`QT_SCALE_FACTOR=2` 下�
   在 binder 里按任务类型分别计时（后续）。
 - 尚无按资源类别拆分的字节统计（本页字体 108 文件 / 9.6 MB 这类数字仍来自临时
   插桩），拆分统计列为后续。
+
+## 交互延迟与首次绘制（2026-12，RelWithDebInfo）
+
+上面的小节回答"稳态多久出一帧"，这一节回答用户真正感知的问题：**碰一下页面，多久看到它动**。
+`neko_gui_perf` 因此多了交互探针：
+
+```bash
+build/relwithdebinfo/bin/neko_gui_perf <url> --seconds N --scroll-rounds N \
+    [--scroll-step N] [--click X,Y --click-rounds N]
+```
+
+它按 MainWindow 的真实 50 ms 节拍驱动（`ui::RunSteadyState`），逐次执行动作并测量
+**动作 → GUI 所绘制的那一帧改变**的时间：帧指针是 GUI 唯一消费的可观察量（控制器每帧都产出
+新的 `RemoteFrame`），指针变了就是新像素到了窗口。超时（默认 3 s）内没有新帧记为 `missed`
+——对用户那不是"慢"，是"没反应"。harness 不以任何时间阈值作门禁，它只产出证据。
+
+实测（RelWithDebInfo，本机，https://www.bilibili.com/，1280×800）：
+
+| 指标 | 改前 | 改后 |
+| --- | --- | --- |
+| 滚动 → 出帧 p50 | 94–146 ms | 2 ms |
+| 滚动 → 出帧 max | 2180 ms | 134–149 ms |
+| 点击 → 出帧 p50 | 48 ms | 4 ms |
+| 点击 → 出帧 max | 59 ms | 329–358 ms |
+| 单帧生产耗时 | 23 ms | 3 ms |
+| 本地无动画夹具（滚动/点击 p50） | — | 1 ms / 1 ms |
+
+**点击的尾部变长（59 → 约 340 ms），如实记在这里**：探针在等待期间照常按 50 ms 节拍泵，
+于是点击可能正好落在**正在进行的那一轮**后面。此前那一轮可以长达 1.9 s，现在它被下面的
+每轮预算截断，所以尾部从"等一次 1.9 s 的回合"变成"等一轮不超过预算的回合"；p50 的
+48 → 4 ms 才是新增的"点了就出帧"路径。
+
+### 交互立即出帧
+
+`BrowserController::RepaintNow`（`browser_controller_frames.cpp`）在 `DispatchPointerClick`
+（`browser_controller_navigation.cpp`）末尾、以及 `SetTabScrollOffset`
+（`browser_controller_view.cpp`）里调用。此前帧只在 50 ms 泵 tick 里生产，一次点击的延迟
+= 等下一个 tick + 那个 tick 还要跑的工作；现在动作结束就地生产帧。
+
+### 滚动分块复用
+
+`BrowserController::ProduceFrameBody` 用 `Rasterizer::SetPixels` + `ShiftRows` +
+`Page::RasterizeInto`：纯滚动的帧把上一帧像素搬过去，只光栅化新露出的那条带。复用受
+`layout_version`、帧尺寸、以及是否有正在运行的动画（`frame_animations_active`，GIF 会在
+带外改像素）守卫，任一不成立就走 `RasterizeFull`。正确性由
+`PageTest.ScrollBlitMatchesFullRasterize` 与
+`BrowserControllerTest.ScrolledFrameMatchesAFullRasterization` 钉住：blit 出来的帧必须与整帧
+重绘逐字节一致。
+
+### 滚动事件延后一轮
+
+`Tab::scroll_event_pending`：`SetTabScrollOffset` 只记录偏移、立即出帧、把页面该收的 `scroll`
+事件标为待派发；泵在**轮次开头**（定时器之前）派发它，使这一轮的样式重算与重绘一起覆盖
+handler 的改动。浏览器在合成器上滚动、`scroll` 事件随后作为独立 task 派发（WHATWG HTML
+事件循环），延后也正好是这个顺序。此前 feed 的约 100 ms handler 链**内联**在滚动路径里，
+于是每个滚轮档都在等上一档的 handler 跑完。回归：
+`BrowserControllerTest.ScrollEventFiresWhenTheOffsetChanges`。
+
+### 交互轮次预算
+
+`kInteractiveTurnBudgetMs = 8`（`src/browser/include/neko/browser/page_scripts.h`）经
+`BrowserController::SetTurnBudgetMs` 传到 `DomBinder::SetTurnBudgetMs`，微任务排空走
+`ScriptEngine::RunPendingJobsUntil`。一轮花满预算后就不再取新的到期定时器与 rAF 回调、也不再
+继续排空微任务，剩下的**按原顺序**留在下一轮（至少一个回调总会跑，单个慢回调不会饿死队列）；
+8 ms 是 60 Hz 一帧里留给脚本的量级。**已记录的近似**：一个微任务检查点可能被拆到两轮——
+bilibili 实测单轮里就有 1.0–1.9 s 的续体。加载/settle 路径
+（`PumpScriptTimersUntilQuiet`）预算保持 0，即穷尽检查点、不设限，因为那条路径必须看到
+最终文档。
+
+### 泵降级 + 滚动合并
+
+`BrowserWorker`（`src/ui/src/browser_worker.cpp`）把泵放在**自己的槽位**（`pump_task_`）而不是
+普通动作队列，`Run()` 每轮**优先取交互动作**，泵只在队列空时才跑——泵是投机工作，无论何时
+运行都会看到同样或更新的状态。`SetScrollOffset` 用 `pending_scroll_` 给每个标签页**只保留最新
+的偏移**（排队的动作取走即删），连续的滚轮档不再各自排队一次。实测：单纯因为一次滚动排在
+已排队的泵轮之后就是 **32 ms p50**。
+
+### 首次绘制提前
+
+`BrowserController::PublishFirstPaint`（`browser_controller_frames.cpp`）在
+`LoadBytes`（`browser_controller_fetch.cpp`）里**紧跟外部样式表之后、`RunPageScripts`
+之前**调用：已应用样式表的文档先发布并画出第一帧，页面脚本随后才开始跑。`--perf-report`
+新增相位 `first_frame`（document 抓取 → 已样式化文档可绘制）：bilibili 596 ms，其后还有
+4032 ms 的脚本；baidu 407 ms。回归测试
+`BrowserControllerTest.FirstPaintHappensBeforePageScriptsRun`（已验证：不带该改动时失败）。
+
+### 仍存在的成本
+
+页面自己的点击 handler 链加上随之而来的级联，在 bilibili 上仍可达 **~300 ms**；绘制仍是
+每轮单线程的（一帧在 worker 线程的一个轮次里做完），泵的一轮正在跑时其它动作排队。因此
+**落在长回合里的点击仍要等那一轮**——这一轮现在有预算上限，但它不是零。
