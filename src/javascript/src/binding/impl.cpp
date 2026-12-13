@@ -2255,6 +2255,7 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
     breakdown->xhr += static_cast<std::size_t>(xhr);
   }
   int ran = ports + sockets + xhr;
+  cleared_timer_ids.clear();
   const auto turn_begin = std::chrono::steady_clock::now();
   // Budgeted microtask drain for the interactive pump: the exhaustive checkpoint
   // is kept when no turn budget is set (the load path must see a final
@@ -2273,14 +2274,19 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
     // A turn of 171 callbacks on bilibili.com took 1.0-1.9 s; every scroll and
     // click queued behind it waited that long.  One callback always runs, so a
     // single slow callback cannot livelock the queue.
+    // A callback earlier in this turn may have cancelled this timer.
+    if (cleared_timer_ids.contains(timer.id)) {
+      JS_FreeValue(ctx, timer.callback);
+      continue;
+    }
     if (turn_budget_ms > 0 && ran > 0 &&
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - turn_begin)
                 .count() >= turn_budget_ms) {
       for (std::size_t rest = timer_index; rest < due.size(); ++rest) {
-        if (due[rest].repeating) {
-          // Already rescheduled in |timers| when the snapshot was taken; only
-          // the snapshot's extra reference has to go.
+        if (due[rest].repeating || cleared_timer_ids.contains(due[rest].id)) {
+          // Already rescheduled in |timers| when the snapshot was taken (or
+          // cancelled since); only the snapshot's extra reference has to go.
           JS_FreeValue(ctx, due[rest].callback);
           continue;
         }

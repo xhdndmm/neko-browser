@@ -293,6 +293,10 @@ TimerClear(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, 
       return JS_UNDEFINED;
     }
   }
+  // Remember the id even when it is not in |timers|: it may be inside the
+  // running turn's due snapshot (RunPendingTimers), which this clear cannot
+  // reach -- the turn checks this set before firing and before deferring.
+  impl->cleared_timer_ids.insert(static_cast<int>(id));
   for (auto it = impl->timers.begin(); it != impl->timers.end(); ++it) {
     if (it->id == id) {
       JS_FreeValue(ctx, it->callback);

@@ -6183,6 +6183,35 @@ TEST(DomBinderPumpBreakdownTest, TurnBudgetDefersTheRestOfTheTimers)
   EXPECT_EQ(bulk.timers, 4u);
 }
 
+// A timer cancelled by an earlier callback of the same turn must not fire, and
+// the turn budget's deferral must not resurrect it: the due list is a snapshot
+// taken before any callback runs, so clearTimeout() cannot reach it directly.
+TEST(DomBinderPumpBreakdownTest, ClearedTimerDoesNotFireAfterDeferral)
+{
+  auto doc = html::Parser(R"(<!doctype html><html><body><div id="d"></div></body></html>)").Parse();
+  DomBinder binder(*doc, PageApis{});
+  ASSERT_TRUE(binder
+                  .Evaluate("globalThis.fired=[];"
+                            // The canceller is registered first so it runs first in
+                            // the turn (timers fire in registration order).
+                            "setTimeout(function(){"
+                            "  globalThis.fired.push('first');"
+                            "  clearTimeout(globalThis.victim);"
+                            "  var t=Date.now(); while (Date.now()-t < 6) {}"
+                            "}, 0);"
+                            "globalThis.victim = setTimeout(function(){"
+                            "  globalThis.fired.push('victim'); }, 0);")
+                  .has_value());
+
+  binder.SetTurnBudgetMs(1);
+  for (int i = 0; i < 6; ++i) {
+    binder.RunPendingTimers();
+  }
+  // Only the cancelling callback ran; the cancelled timer never fires, not even
+  // on a later turn.
+  EXPECT_EQ(binder.Evaluate("globalThis.fired.join(',')").value().ToString().value(), "first");
+}
+
 TEST(DomBinderXhrTest, XhrLifecycleAndEvents)
 {
   dom::Document doc;

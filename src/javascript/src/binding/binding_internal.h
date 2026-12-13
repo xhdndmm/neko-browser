@@ -1057,6 +1057,13 @@ struct Impl
   // Wall-clock budget for one turn's requestAnimationFrame callbacks; 0 means
   // unlimited (see DomBinder::SetTurnBudgetMs).
   int turn_budget_ms = 0;
+  // Timer ids cancelled since the current turn's due snapshot was taken.  The
+  // snapshot copies the due timers before any callback runs, so a callback that
+  // calls clearTimeout() for another due timer cannot reach the snapshot entry;
+  // without this set that timer would still fire -- and, since a deferred timer
+  // is put back into |timers|, a cancelled one would even be resurrected.
+  // Cleared at the start of every turn.
+  std::unordered_set<int> cleared_timer_ids;
   int64_t next_raf_id = 1;
 
   // Async XMLHttpRequest completions queued by send() (the transport itself
