@@ -1020,8 +1020,20 @@ std::string BuildRequest(std::string_view method,
   request += base::GetUserAgent();
   request += "\r\n";
   request += "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n";
-  request += "Accept-Language: en-US,en;q=0.9\r\n";
+  // Match navigator.language/languages (zh-CN) and advertise only the
+  // content-codings DecodeContentEncodings can actually decode.
+  request += "Accept-Language: zh-CN,zh;q=0.9,en;q=0.8\r\n";
   request += "Accept-Encoding: gzip, deflate\r\n";
+#if defined(_WIN32)
+  request += "Sec-CH-UA-Platform: \"Windows\"\r\n";
+#elif defined(__APPLE__)
+  request += "Sec-CH-UA-Platform: \"macOS\"\r\n";
+#else
+  request += "Sec-CH-UA-Platform: \"Linux\"\r\n";
+#endif
+  request += "Sec-CH-UA: \"Not_A Brand\";v=\"24\", \"Chromium\";v=\"131\", \"Google Chrome\";v=\"131\"\r\n";
+  request += "Sec-CH-UA-Mobile: ?0\r\n";
+  request += "Upgrade-Insecure-Requests: 1\r\n";
   if (method == "POST") {
     request += "Content-Type: ";
     request +=
@@ -1049,6 +1061,13 @@ std::string BuildRequest(std::string_view method,
           base::AsciiEqualsIgnoreCase(header.name, "transfer-encoding") ||
           base::AsciiEqualsIgnoreCase(header.name, "host") ||
           base::AsciiEqualsIgnoreCase(header.name, "connection") ||
+          base::AsciiEqualsIgnoreCase(header.name, "user-agent") ||
+          base::AsciiEqualsIgnoreCase(header.name, "accept-language") ||
+          base::AsciiEqualsIgnoreCase(header.name, "accept-encoding") ||
+          base::AsciiEqualsIgnoreCase(header.name, "sec-ch-ua") ||
+          base::AsciiEqualsIgnoreCase(header.name, "sec-ch-ua-mobile") ||
+          base::AsciiEqualsIgnoreCase(header.name, "sec-ch-ua-platform") ||
+          base::AsciiEqualsIgnoreCase(header.name, "upgrade-insecure-requests") ||
           (method == "POST" && base::AsciiEqualsIgnoreCase(header.name, "content-type"))) {
         continue;
       }

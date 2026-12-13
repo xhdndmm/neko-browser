@@ -430,6 +430,31 @@ TEST(HttpClientTest, SeparateClientsDoNotShareConnections)
   EXPECT_EQ(server.connection_count(), 2u);
 }
 
+// The request identity must agree with navigator.userAgent/userAgentData:
+// Chromium 131 UA + Sec-CH-UA brands + zh-CN Accept-Language.  Servers
+// (Baidu/Bilibili) branch on these; a mismatched set gets bot content.
+TEST(HttpClientTest, SendsCoherentBrowserRequestHeaders)
+{
+  TestKeepAliveServer server(ServerMode::kKeepAlive);
+  ASSERT_TRUE(server.IsValid());
+  HttpClient client;
+  const base::Result<HttpResponse> response =
+      client.Get(url::Url::Parse(UrlFor(server) + "headers").value());
+  ASSERT_TRUE(response.has_value()) << response.error().message();
+  ASSERT_EQ(server.request_count(), 1u);
+  const std::vector<std::string> all_requests = server.requests();
+  const std::string& request = all_requests.front();
+  EXPECT_NE(request.find("User-Agent: Mozilla/5.0"), std::string::npos);
+  EXPECT_NE(request.find("Chrome/131.0.0.0 Safari/537.36"), std::string::npos);
+  EXPECT_EQ(request.find("NekoBrowser/"), std::string::npos);
+  EXPECT_NE(request.find("Accept-Language: zh-CN,zh;q=0.9"), std::string::npos);
+  EXPECT_NE(request.find("Sec-CH-UA: \"Not_A Brand\";v=\"24\", \"Chromium\";v=\"131\""),
+            std::string::npos);
+  EXPECT_NE(request.find("Sec-CH-UA-Mobile: ?0"), std::string::npos);
+  EXPECT_NE(request.find("Sec-CH-UA-Platform: \""), std::string::npos);
+  EXPECT_NE(request.find("Upgrade-Insecure-Requests: 1"), std::string::npos);
+}
+
 TEST(HttpClientTest, RejectsUnsupportedSchemeWithoutTouchingThePool)
 {
   HttpClient client;
