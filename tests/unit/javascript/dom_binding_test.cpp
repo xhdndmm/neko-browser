@@ -5293,10 +5293,19 @@ TEST_F(DomBinderTest, NavigatorAppVersionIsAString)
 TEST_F(DomBinderTest, NavigatorMimeTypesIsAStableEmptyCollection)
 {
   EXPECT_TRUE(EvalBool("typeof navigator.mimeTypes === 'object'"));
-  EXPECT_EQ(EvalNumber("navigator.mimeTypes.length"), 0.0);
   EXPECT_TRUE(EvalBool("navigator.mimeTypes === window.navigator.mimeTypes"));
-  EXPECT_TRUE(EvalBool("navigator.mimeTypes.item(0) === null"));
+  // Chromium's built-in PDF viewer: two MimeType entries, not an empty list.
+  EXPECT_EQ(EvalNumber("navigator.mimeTypes.length"), 2.0);
+  EXPECT_EQ(EvalString("navigator.mimeTypes.item(0).type"), "application/pdf");
+  EXPECT_EQ(EvalString("navigator.mimeTypes.namedItem('text/pdf').type"), "text/pdf");
+  EXPECT_TRUE(EvalBool("navigator.mimeTypes.item(99) === null"));
   EXPECT_TRUE(EvalBool("navigator.mimeTypes.namedItem('text/html') === null"));
+  EXPECT_TRUE(EvalBool("navigator.pdfViewerEnabled === true"));
+  EXPECT_EQ(EvalNumber("navigator.plugins.length"), 1.0);
+  EXPECT_EQ(EvalString("navigator.plugins.item(0).name"), "PDF Viewer");
+  EXPECT_EQ(EvalString("navigator.plugins.item(0)[0].type"), "application/pdf");
+  EXPECT_TRUE(EvalBool("navigator.storage.estimate() instanceof Promise"));
+  EXPECT_TRUE(EvalBool("typeof window.chrome === 'object' && window.chrome !== null"));
 }
 
 TEST_F(DomBinderTest, CryptoGetRandomValuesFillsIntegerTypedArrays)

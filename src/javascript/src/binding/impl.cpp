@@ -1142,16 +1142,119 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
     JS_SetPropertyStr(ctx, navigator, "userAgentData", ua_data);
     JS_FreeValue(ctx, brands);
   }
-  JSValue mime_types = JS_NewObject(ctx);
-  JS_SetPropertyStr(ctx, mime_types, "length", JS_NewInt32(ctx, 0));
-  auto return_null = [](JSContext* /*inner_ctx*/,
-                        JSValueConst /*this_val*/,
-                        int /*argc*/,
-                        JSValueConst* /*argv*/) -> JSValue { return JS_NULL; };
-  JS_SetPropertyStr(ctx, mime_types, "item", JS_NewCFunction(ctx, return_null, "item", 1));
-  JS_SetPropertyStr(
-      ctx, mime_types, "namedItem", JS_NewCFunction(ctx, return_null, "namedItem", 1));
-  JS_SetPropertyStr(ctx, navigator, "mimeTypes", mime_types);
+  {
+    // navigator.plugins / mimeTypes / pdfViewerEnabled: Chromium ships the
+    // PDF viewer as the single built-in plugin (5 MimeType entries:
+    // application/pdf, text/pdf and both with a ".pdf" suffix variant
+    // shape).  An empty PluginArray with length 0 was the old stub -- a
+    // classic headless tell, since every desktop Chrome reports the PDF
+    // entries.  The engine does render PDFs (src/pdf), so this is true.
+    const auto make_mime = [this](const char* type, const char* suffix) {
+      JSValue mime = JS_NewObject(ctx);
+      JS_SetPropertyStr(ctx, mime, "type", JS_NewString(ctx, type));
+      JS_SetPropertyStr(ctx, mime, "suffixes", JS_NewString(ctx, suffix));
+      JS_SetPropertyStr(ctx, mime, "description", JS_NewString(ctx, "Portable Document Format"));
+      return mime;
+    };
+    JSValue mime_types = JS_NewArray(ctx);
+    const char* mime_pairs[][2] = {{"application/pdf", "pdf"},
+                                   {"text/pdf", "pdf"}};
+    for (unsigned i = 0; i < 2; ++i) {
+      JSValue mime = make_mime(mime_pairs[i][0], mime_pairs[i][1]);
+      JS_SetPropertyStr(ctx, mime_types, mime_pairs[i][0], JS_DupValue(ctx, mime));
+      JS_SetPropertyUint32(ctx, mime_types, i, mime);
+    }
+    auto mime_item = [](JSContext* inner_ctx,
+                        JSValueConst this_val,
+                        int argc,
+                        JSValueConst* argv) -> JSValue {
+      if (argc < 1) {
+        return JS_NULL;
+      }
+      std::int64_t idx = 0;
+      if (JS_ToInt64(inner_ctx, &idx, argv[0]) < 0) {
+        JS_FreeValue(inner_ctx, JS_GetException(inner_ctx));
+        return JS_NULL;
+      }
+      JSValue entry = JS_GetPropertyUint32(inner_ctx, this_val, static_cast<uint32_t>(idx));
+      return JS_IsUndefined(entry) ? JS_NULL : entry;
+    };
+    auto mime_named = [](JSContext* inner_ctx,
+                         JSValueConst this_val,
+                         int argc,
+                         JSValueConst* argv) -> JSValue {
+      if (argc < 1) {
+        return JS_NULL;
+      }
+      bool ok = false;
+      const std::string name = ArgString(inner_ctx, argv[0], &ok);
+      if (!ok) {
+        return JS_EXCEPTION;
+      }
+      JSValue entry = JS_GetPropertyStr(inner_ctx, this_val, name.c_str());
+      return JS_IsUndefined(entry) ? JS_NULL : entry;
+    };
+    JS_SetPropertyStr(ctx, mime_types, "item", JS_NewCFunction(ctx, mime_item, "item", 1));
+    JS_SetPropertyStr(
+        ctx, mime_types, "namedItem", JS_NewCFunction(ctx, mime_named, "namedItem", 1));
+    JS_SetPropertyStr(ctx, navigator, "mimeTypes", mime_types);
+    JS_SetPropertyStr(ctx, navigator, "pdfViewerEnabled", JS_TRUE);
+
+    JSValue plugins = JS_NewArray(ctx);
+    JSValue pdf_plugin = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, pdf_plugin, "name", JS_NewString(ctx, "PDF Viewer"));
+    JS_SetPropertyStr(ctx, pdf_plugin, "filename", JS_NewString(ctx, "internal-pdf-viewer"));
+    JS_SetPropertyStr(
+        ctx, pdf_plugin, "description", JS_NewString(ctx, "Portable Document Format"));
+    JS_SetPropertyStr(ctx, pdf_plugin, "length", JS_NewInt32(ctx, 2));
+    JS_SetPropertyStr(ctx, pdf_plugin, "0", make_mime("application/pdf", "pdf"));
+    JS_SetPropertyStr(ctx, pdf_plugin, "1", make_mime("text/pdf", "pdf"));
+    JS_SetPropertyUint32(ctx, plugins, 0, pdf_plugin);
+    JS_SetPropertyStr(ctx, plugins, "item", JS_NewCFunction(ctx, mime_item, "item", 1));
+    JS_SetPropertyStr(
+        ctx, plugins, "namedItem", JS_NewCFunction(ctx, mime_named, "namedItem", 1));
+    auto plugin_refresh = [](JSContext* /*inner_ctx*/,
+                             JSValueConst /*this_val*/,
+                             int /*argc*/,
+                             JSValueConst* /*argv*/) -> JSValue { return JS_UNDEFINED; };
+    JS_SetPropertyStr(
+        ctx, plugins, "refresh", JS_NewCFunction(ctx, plugin_refresh, "refresh", 0));
+    JS_SetPropertyStr(ctx, navigator, "plugins", plugins);
+
+    // navigator.storage (StorageManager): estimate()/persisted() stubs.
+    JSValue storage_manager = JS_NewObject(ctx);
+    auto storage_estimate = [](JSContext* inner_ctx,
+                               JSValueConst /*this_val*/,
+                               int /*argc*/,
+                               JSValueConst* /*argv*/) -> JSValue {
+      JSValue estimate = JS_NewObject(inner_ctx);
+      JS_SetPropertyStr(inner_ctx, estimate, "usage", JS_NewFloat64(inner_ctx, 0));
+      JS_SetPropertyStr(
+          inner_ctx, estimate, "quota", JS_NewFloat64(inner_ctx, 10737418240.0));
+      return ResolvePromise(inner_ctx, estimate);
+    };
+    auto storage_persisted = [](JSContext* inner_ctx,
+                                JSValueConst /*this_val*/,
+                                int /*argc*/,
+                                JSValueConst* /*argv*/) -> JSValue {
+      return ResolvePromise(inner_ctx, JS_FALSE);
+    };
+    JS_SetPropertyStr(
+        ctx, storage_manager, "estimate", JS_NewCFunction(ctx, storage_estimate, "estimate", 0));
+    JS_SetPropertyStr(
+        ctx, storage_manager, "persisted", JS_NewCFunction(ctx, storage_persisted, "persisted", 0));
+    JS_SetPropertyStr(ctx, navigator, "storage", storage_manager);
+
+    // window.chrome: Chromium exposes an (empty-ish) chrome object; its
+    // absence is a textbook automation tell.  loadTimes/app fields stay off
+    // the prototype surface scripts probe for.
+    JSValue chrome = JS_NewObject(ctx);
+    JSValue chrome_app = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, chrome_app, "isInstalled", JS_FALSE);
+    JS_SetPropertyStr(ctx, chrome, "app", chrome_app);
+    JS_SetPropertyStr(ctx, window, "chrome", JS_DupValue(ctx, chrome));
+    JS_SetPropertyStr(ctx, global, "chrome", chrome);
+  }
 
   // navigator.sendBeacon: minimal stub (returns true without sending).
   auto send_beacon = [](JSContext* /*inner_ctx*/,
