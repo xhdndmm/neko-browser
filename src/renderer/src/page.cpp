@@ -1126,6 +1126,14 @@ void Page::SetElementImages(const std::vector<const dom::Element*>& elements,
                             const image::Image& image,
                             std::shared_ptr<image::GifAnimation> animation)
 {
+  SetElementImagesMoving(
+      std::vector<const dom::Element*>(elements), image::Image(image), std::move(animation));
+}
+
+void Page::SetElementImagesMoving(std::vector<const dom::Element*> elements,
+                                  image::Image&& image,
+                                  std::shared_ptr<image::GifAnimation> animation)
+{
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (document_ == nullptr || elements.empty()) {
     return;
@@ -1144,14 +1152,25 @@ void Page::SetElementImages(const std::vector<const dom::Element*>& elements,
     }
   }
 
+  // Resolve the element list first so the last live target can take ownership
+  // of the pixels instead of copying them once more.
+  std::vector<const dom::Element*> targets;
+  targets.reserve(elements.size());
+  for (const dom::Element* element : elements) {
+    if (element != nullptr && alive.find(element) != alive.end()) {
+      targets.push_back(element);
+    }
+  }
   bool attached = false;
   bool layout_affected = false;
   std::vector<std::pair<const dom::Element*, bool>> in_place;
-  for (const dom::Element* element : elements) {
-    if (element == nullptr || alive.find(element) == alive.end()) {
-      continue;
+  for (std::size_t index = 0; index < targets.size(); ++index) {
+    const dom::Element* element = targets[index];
+    if (index + 1 == targets.size()) {
+      images_[element] = std::move(image); // last target: no copy
+    } else {
+      images_[element] = image;
     }
-    images_[element] = image;
     if (animation != nullptr && animation->frames.size() > 1) {
       animation_states_[element] = ImageAnimationState{animation, NowMs(), 0, 0, false};
     } else {

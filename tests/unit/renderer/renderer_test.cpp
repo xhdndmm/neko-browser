@@ -1933,6 +1933,42 @@ TEST(PageTest, RasterizeFullReusesBuffer)
   EXPECT_EQ(raster.pixels()[offset + 1], 0);
 }
 
+// Attaching one decoded image to several elements copies the pixels for each
+// target, except the last, which takes ownership (the rvalue overload).  The
+// copy is what made a shared cover cost N times its RGBA size, and a single
+// element (the common case) paid one extra copy that lived until the caller's
+// batch loop ended.
+TEST(PageTest, SetElementImagesMovesThePixelsIntoTheLastTarget)
+{
+  renderer::Page page;
+  ASSERT_TRUE(page.LoadHtml("<html><body>"
+                            "<img id=\"a\" width=\"2\" height=\"2\">"
+                            "<img id=\"b\" width=\"2\" height=\"2\">"
+                            "</body></html>")
+                  .has_value());
+  auto* doc = page.document();
+  dom::Element* a = dom::QuerySelector(*doc, "#a");
+  dom::Element* b = dom::QuerySelector(*doc, "#b");
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+
+  image::Image source;
+  source.width = 2;
+  source.height = 2;
+  source.rgba.assign(2 * 2 * 4, 0x80);
+  page.SetElementImagesMoving({a, b}, std::move(source), nullptr);
+
+  // The library moved the buffer instead of copying it for the last target.
+  EXPECT_TRUE(source.rgba.empty());
+  const image::Image* first = page.Find(*a);
+  const image::Image* last = page.Find(*b);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(last, nullptr);
+  EXPECT_EQ(first->width, 2);
+  EXPECT_EQ(last->width, 2);
+  EXPECT_EQ(last->rgba.size(), 4u * 4u);
+}
+
 TEST(PageTest, HoverStateRestylesAndKeepsLayout)
 {
   Page page;

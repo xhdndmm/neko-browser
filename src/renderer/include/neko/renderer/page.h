@@ -263,6 +263,16 @@ public:
   void SetElementImage(const dom::Element* element,
                        image::Image image,
                        std::shared_ptr<image::GifAnimation> animation = nullptr);
+  // Multi-element attach from an owned image: the pixels are copied for every
+  // target except the last, which takes ownership.  An image shared by N
+  // elements used to cost N full RGBA copies at attach time, and a single
+  // element (the common case) paid one extra copy that survived until the
+  // caller's batch loop ended.  (A separate name, not a && overload: an
+  // overload taking std::vector by value and Image&& loses overload resolution
+  // to the const& form, so callers would silently get the copying path.)
+  void SetElementImagesMoving(std::vector<const dom::Element*> elements,
+                              image::Image&& image,
+                              std::shared_ptr<image::GifAnimation> animation);
   void SetElementImages(const std::vector<const dom::Element*>& elements,
                         const image::Image& image,
                         std::shared_ptr<image::GifAnimation> animation = nullptr);

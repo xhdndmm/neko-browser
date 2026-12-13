@@ -220,8 +220,7 @@ void BrowserController::AutofillLoginForms(renderer::Page& page, const std::stri
   }
 }
 
-std::optional<PendingCredential>
-CaptureFormCredential(const dom::Element& form)
+std::optional<PendingCredential> CaptureFormCredential(const dom::Element& form)
 {
   const std::vector<dom::Element*> inputs = CollectInputs(const_cast<dom::Element&>(form));
   dom::Element* password = nullptr;
@@ -752,30 +751,43 @@ void FetchPageImages(renderer::Page& page,
       }
       return;
     }
-    page.SetElementImages(groups[0].elements, decoded.value().image, decoded.value().animation);
+    page.SetElementImagesMoving(
+        groups[0].elements, std::move(decoded.value().image), decoded.value().animation);
     NEKO_LOG_INFO("img: fetched " + groups[0].url + "; attached to " +
                   std::to_string(groups[0].elements.size()) + " element(s)");
     return;
   }
 
-  std::vector<std::future<base::Result<DecodedImage>>> futures;
-  futures.reserve(groups.size());
-  for (const ImageGroup& group : groups) {
-    futures.push_back(
-        pool.Submit([&fetch_and_decode, url = group.url]() { return fetch_and_decode(url); }));
-  }
-  for (std::size_t i = 0; i < groups.size(); ++i) {
-    auto decoded = futures[i].get();
-    if (!decoded) {
-      NEKO_LOG_WARNING("img: fetch/decode failed for " + groups[i].url);
-      for (const dom::Element* element : groups[i].elements) {
-        page.NoteImageLoadFailed(element);
-      }
-      continue;
+  // Decode in bounded batches.  Submitting every URL at once kept every
+  // decoded RGBA buffer alive until its turn came (each future's shared state
+  // owns the result until get()), so a page with hundreds of images peaked at
+  // the sum of all of them: bilibili.com's home page measured 544 MiB peak
+  // RSS with ~16 MB of encoded payload.  A batch bounds the peak to
+  // kImageDecodeBatch images while keeping the decodes parallel; the order of
+  // the log/attach sequence is unchanged.
+  constexpr std::size_t kImageDecodeBatch = 6;
+  for (std::size_t start = 0; start < groups.size(); start += kImageDecodeBatch) {
+    const std::size_t end = std::min(groups.size(), start + kImageDecodeBatch);
+    std::vector<std::future<base::Result<DecodedImage>>> futures;
+    futures.reserve(end - start);
+    for (std::size_t i = start; i < end; ++i) {
+      futures.push_back(pool.Submit(
+          [&fetch_and_decode, url = groups[i].url]() { return fetch_and_decode(url); }));
     }
-    page.SetElementImages(groups[i].elements, decoded.value().image, decoded.value().animation);
-    NEKO_LOG_INFO("img: fetched " + groups[i].url + "; attached to " +
-                  std::to_string(groups[i].elements.size()) + " element(s)");
+    for (std::size_t i = start; i < end; ++i) {
+      auto decoded = futures[i - start].get();
+      if (!decoded) {
+        NEKO_LOG_WARNING("img: fetch/decode failed for " + groups[i].url);
+        for (const dom::Element* element : groups[i].elements) {
+          page.NoteImageLoadFailed(element);
+        }
+        continue;
+      }
+      page.SetElementImagesMoving(
+          groups[i].elements, std::move(decoded.value().image), decoded.value().animation);
+      NEKO_LOG_INFO("img: fetched " + groups[i].url + "; attached to " +
+                    std::to_string(groups[i].elements.size()) + " element(s)");
+    }
   }
 }
 
@@ -858,19 +870,25 @@ void FetchPageVideos(renderer::Page& page,
     attach(pending[0], std::move(decoded.value()));
     return;
   }
-  std::vector<std::future<base::Result<media::VideoClip>>> futures;
-  futures.reserve(pending.size());
-  for (const PendingVideo& item : pending) {
-    futures.push_back(
-        pool.Submit([&fetch_and_decode, url = item.url]() { return fetch_and_decode(url); }));
-  }
-  for (std::size_t i = 0; i < pending.size(); ++i) {
-    auto decoded = futures[i].get();
-    if (!decoded) {
-      NEKO_LOG_WARNING("video: fetch/decode failed for " + pending[i].url);
-      continue;
+  // Decoded clips are large (each frame is a full RGBA image), so the same
+  // bounded-batch rule applies with a smaller window.
+  constexpr std::size_t kVideoDecodeBatch = 2;
+  for (std::size_t start = 0; start < pending.size(); start += kVideoDecodeBatch) {
+    const std::size_t end = std::min(pending.size(), start + kVideoDecodeBatch);
+    std::vector<std::future<base::Result<media::VideoClip>>> futures;
+    futures.reserve(end - start);
+    for (std::size_t i = start; i < end; ++i) {
+      futures.push_back(pool.Submit(
+          [&fetch_and_decode, url = pending[i].url]() { return fetch_and_decode(url); }));
     }
-    attach(pending[i], std::move(decoded.value()));
+    for (std::size_t i = start; i < end; ++i) {
+      auto decoded = futures[i - start].get();
+      if (!decoded) {
+        NEKO_LOG_WARNING("video: fetch/decode failed for " + pending[i].url);
+        continue;
+      }
+      attach(pending[i], std::move(decoded.value()));
+    }
   }
 }
 
