@@ -239,7 +239,14 @@ void SetStyleAttr(dom::Element& element, const std::string& value);
 
 // The CSS property names reachable through the direct style accessors.  The
 // magic value of a getter/setter indexes this table.
-inline constexpr std::array<std::string_view, 18> kStyleProps = {
+// The properties Element.style mirrors as direct camelCase accessors.  Shorthand
+// names are included on purpose: the binding only has to write the declaration
+// into the inline style attribute, and the CSS engine's declaration parser is
+// what expands `margin: 4px 8px` or `background: #f00` (the same parser that
+// handles a stylesheet).  Before this they were silently ignored -- `style.
+// background = '#ff0000'` in a click handler changed nothing, which is invisible
+// to the page and to the developer.
+inline constexpr std::array<std::string_view, 28> kStyleProps = {
     "width",
     "height",
     "color",
@@ -258,6 +265,17 @@ inline constexpr std::array<std::string_view, 18> kStyleProps = {
     "padding-bottom",
     "padding-left",
     "zoom",
+    // Shorthands (expanded by the cascade, not here).
+    "margin",
+    "padding",
+    "background",
+    "border",
+    "border-color",
+    "border-width",
+    "border-style",
+    "font",
+    "inset",
+    "gap",
 };
 
 // ---------------------------------------------------------------------------
@@ -1036,6 +1054,9 @@ struct Impl
   // trade is worth it depends on whether frames actually advance, which the GUI
   // steady-state harness measures.  Until it says otherwise the default is off.
   std::size_t raf_per_turn_limit = 0;
+  // Wall-clock budget for one turn's requestAnimationFrame callbacks; 0 means
+  // unlimited (see DomBinder::SetTurnBudgetMs).
+  int turn_budget_ms = 0;
   int64_t next_raf_id = 1;
 
   // Async XMLHttpRequest completions queued by send() (the transport itself
@@ -1439,6 +1460,7 @@ struct Impl
   int RunPendingTimers(DomBinder::TurnBreakdown* breakdown = nullptr);
   void SetRafPerTurnLimit(std::size_t limit);
   std::size_t raf_per_turn_limit_value() const;
+  void SetTurnBudgetMs(int budget_ms);
   int RunPendingRaf();
   std::optional<std::chrono::steady_clock::time_point> NextTimerDeadline() const;
   void DispatchToNode(dom::Node* node, std::string_view type);

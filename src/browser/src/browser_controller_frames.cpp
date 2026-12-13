@@ -195,6 +195,12 @@ void BrowserController::SetRafPerTurnLimit(std::size_t limit)
   raf_per_turn_limit_ = limit;
 }
 
+void BrowserController::SetTurnBudgetMs(int budget_ms)
+{
+  std::lock_guard<std::mutex> lock(stats_mutex_);
+  turn_budget_ms_ = std::max(0, budget_ms);
+}
+
 RuntimeStats BrowserController::SnapshotRuntimeStats() const
 {
   std::lock_guard<std::mutex> lock(stats_mutex_);
@@ -202,6 +208,51 @@ RuntimeStats BrowserController::SnapshotRuntimeStats() const
   stats.pump = pump_turn_stats_;
   stats.frames = frame_stats_;
   return stats;
+}
+
+void BrowserController::PublishFirstPaint(Tab& tab,
+                                         const std::shared_ptr<renderer::Page>& page,
+                                         const std::string& url)
+{
+  if (page == nullptr) {
+    return;
+  }
+  std::string title = page->document() != nullptr ? page->document()->Title() : std::string();
+  if (title.empty()) {
+    title = url;
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    tab.content_type = ContentType::kHtml;
+    tab.page = page;
+    tab.frame_dirty = true;
+    tab.title = std::move(title);
+  }
+  RepaintNow(tab.id);
+}
+
+void BrowserController::RepaintNow(int tab_id)
+{
+  Tab* tab = FindTab(tab_id);
+  if (tab == nullptr || IsRemoteTab(*tab)) {
+    // Renderer mode pulls frames through its own protocol (a child round-trip
+    // the scroll reply already triggers); nothing to do here.
+    return;
+  }
+  // Same lock discipline as PumpScriptTimers: the keepalive is declared before
+  // the lock so the Page outlives it, and the DOM lock keeps a concurrent
+  // pool-side image attach from mutating the tree under Layout/Rasterize.
+  const std::shared_ptr<renderer::Page> page_lock_keepalive = tab->page;
+  std::unique_lock<std::recursive_mutex> dom_lock;
+  if (page_lock_keepalive != nullptr) {
+    dom_lock = page_lock_keepalive->AcquireDomLock();
+  }
+  if (tab->content_type != ContentType::kHtml || tab->page == nullptr) {
+    return;
+  }
+  if (tab->frame_dirty || tab->frame_layout_version != tab->page->layout_version()) {
+    ProduceFrame(*tab);
+  }
 }
 
 void BrowserController::ProduceFrame(Tab& tab)
@@ -246,13 +297,43 @@ void BrowserController::ProduceFrameBody(Tab& tab)
     tab.page->Layout(static_cast<float>(width), static_cast<float>(height));
   }
   const float content_height = tab.page->ContentHeight();
+  const int scroll_rows = static_cast<int>(std::lround(tab.scroll_offset_y));
   paint::Rasterizer raster(width, height);
+  // Scroll-only change: the previous frame is still valid except for the rows
+  // the viewport moved over.  Blitting it and rasterizing just the exposed band
+  // is what the GUI's scroll path needs to feel immediate (a full viewport
+  // raster costs ~23 ms on bilibili.com, the band a few).  Correctness rests on
+  // the incremental path being pixel-identical to a full render, which
+  // PageTest.ScrollBlitMatchesFullRasterize/ScrollUpBlitBandMatchesFullRasterization
+  // already pin down; this only decides when it may be used.
+  std::shared_ptr<const RemoteFrame> previous_frame;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    previous_frame = tab.frame;
+  }
+  const int delta_rows = tab.frame_scroll_rows - scroll_rows;
+  const bool can_blit = previous_frame != nullptr && !tab.frame_animations_active &&
+                        previous_frame->width == width && previous_frame->height == height &&
+                        delta_rows != 0 &&
+                        tab.frame_layout_version == tab.page->layout_version() &&
+                        static_cast<int>(previous_frame->rgba.size()) == width * height * 4 &&
+                        delta_rows > -height && delta_rows < height;
+  if (can_blit) {
+    raster.SetPixels(previous_frame->rgba);
+    raster.ShiftRows(delta_rows);
+    // Rows scrolled in from above (delta_rows > 0) or below (delta_rows < 0).
+    const int band_y0 = delta_rows > 0 ? 0 : height + delta_rows;
+    const int band_y1 = delta_rows > 0 ? delta_rows : height;
+    tab.page->RasterizeInto(raster, band_y0, band_y1, tab.scroll_offset_y);
+  }
   // Rasterize in parallel bands on the shared pool: frame production is the
   // most latency-sensitive CPU work on this thread.  RasterizeParallel runs
   // the first band on this thread and keeps the submitted task count below the
   // worker count, so a pool task can still be waiting on the DOM lock this
   // call holds without deadlocking (threading-model §3.3).
-  tab.page->RasterizeFull(raster, tab.scroll_offset_y, raster_pool_.get());
+  if (!can_blit) {
+    tab.page->RasterizeFull(raster, tab.scroll_offset_y, raster_pool_.get());
+  }
   auto frame = std::make_shared<RemoteFrame>();
   frame->width = width;
   frame->height = height;
@@ -294,6 +375,7 @@ void BrowserController::ProduceFrameBody(Tab& tab)
   tab.caret_y = caret_y;
   tab.caret_height = caret_height;
   tab.frame_layout_version = layout_version;
+  tab.frame_scroll_rows = scroll_rows;
   tab.frame_dirty = false;
 }
 
@@ -485,12 +567,24 @@ void BrowserController::PumpScriptTimers()
     // pump measurement belong here too -- otherwise --raf-per-turn and
     // --perf-report would describe the CLI only.
     std::size_t raf_limit = 0;
+    int turn_budget_ms = kInteractiveTurnBudgetMs;
     {
       std::lock_guard<std::mutex> lock(stats_mutex_);
       raf_limit = raf_per_turn_limit_;
+      turn_budget_ms = turn_budget_ms_;
     }
     if (raf_limit != 0) {
       tab->script_runtime->SetRafPerTurnLimit(raf_limit);
+    }
+    tab->script_runtime->SetTurnBudgetMs(turn_budget_ms);
+    // A scroll owed the page its "scroll" event (see SetTabScrollOffset); run it
+    // in this turn, before the timers, so its DOM changes are restyled and
+    // repainted together with the rest of the turn.
+    bool dispatched_scroll = false;
+    if (tab->scroll_event_pending) {
+      tab->scroll_event_pending = false;
+      tab->script_runtime->DispatchDocumentEvent("scroll");
+      dispatched_scroll = true;
     }
     javascript::DomBinder::TurnBreakdown turn;
     const auto turn_start = std::chrono::steady_clock::now();
@@ -505,7 +599,7 @@ void BrowserController::PumpScriptTimers()
       std::lock_guard<std::mutex> lock(stats_mutex_);
       MergePump(pump_turn_stats_, turn_stats);
     }
-    if (pumped > 0) {
+    if (pumped > 0 || dispatched_scroll) {
       // The pump ran scripts: document.title follows them (async XHR
       // handlers, timers), like the tab strip in a real browser.
       RefreshTabTitle(*tab);
@@ -526,7 +620,12 @@ void BrowserController::PumpScriptTimers()
   // Animated images (GIF) advance on the same frame clock; a changed frame
   // bumps the page version so the UI repaints.
   if (tab->page != nullptr) {
-    (void)tab->page->AdvanceAnimations();
+    // A running animation changes pixels outside the scroll band, so the next
+    // frame must not be a blit of the previous one (see ProduceFrameBody).
+    tab->frame_animations_active = tab->page->AdvanceAnimations();
+    if (tab->frame_animations_active) {
+      tab->frame_dirty = true;
+    }
   }
   // A directly navigated animated GIF plays on the same clock.  Frames are
   // swapped by replacing the shared Image (the GUI re-reads the snapshot on

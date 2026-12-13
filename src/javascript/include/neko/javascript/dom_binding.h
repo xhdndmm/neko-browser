@@ -505,6 +505,17 @@ public:
   void SetRafPerTurnLimit(std::size_t limit);
   std::size_t raf_per_turn_limit() const;
 
+  // Wall-clock budget for the callbacks of one turn (0 = unlimited).  A page's
+  // animation callback can cost tens of milliseconds (bilibili.com's carousel
+  // measured 25 ms in a release build, 82 ms in Debug); with the interactive
+  // pump running the whole queue, one turn took up to 1.9 s and every scroll or
+  // click queued behind it.  The budget stops taking callbacks once the turn has
+  // spent it and leaves the rest queued, in order, for the next turn -- the same
+  // deferral SetRafPerTurnLimit documents, but measured in time instead of
+  // count so a slow machine degrades the same way a fast one does.
+  void SetTurnBudgetMs(int budget_ms);
+  int turn_budget_ms() const;
+
   // The deadline of the next pending timer, or nullopt when none.
   [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> NextTimerDeadline() const;
 

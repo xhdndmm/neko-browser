@@ -286,6 +286,16 @@ inline constexpr int kPumpTotalBudgetMs = 2000;
 // an animation may well be producing pixels without touching the DOM.
 inline constexpr int kPumpSettleMinMs = 400;
 inline constexpr int kPumpSettleIdleTurns = 3;
+// Wall-clock budget for one interactive pump turn's requestAnimationFrame
+// callbacks (0 = unlimited).  The GUI pump runs one turn per 50 ms tick, and on
+// an animation-heavy page that turn ran the whole rAF queue: bilibili.com
+// measured 75 callbacks / 1873 ms in a single turn, during which every queued
+// scroll or click waited (scroll p50 94 ms, max 2180 ms).  Eight milliseconds is
+// about what a frame of a 60 Hz budget leaves for script; the remaining
+// callbacks run on the following turns, in order.  The one-shot settle pass
+// (PumpScriptTimersUntilQuiet) keeps its unlimited budget: it is not
+// interactive.
+inline constexpr int kInteractiveTurnBudgetMs = 8;
 
 // |settle_min| / |settle_idle_turns| control the early-settle rule described
 // above; the defaults are the production values, and tests pass smaller ones so

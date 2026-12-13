@@ -2203,6 +2203,11 @@ std::size_t Impl::raf_per_turn_limit_value() const
   return raf_per_turn_limit;
 }
 
+void Impl::SetTurnBudgetMs(int budget_ms)
+{
+  turn_budget_ms = std::max(0, budget_ms);
+}
+
 int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
 {
   if (breakdown != nullptr) {
@@ -2250,7 +2255,42 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
     breakdown->xhr += static_cast<std::size_t>(xhr);
   }
   int ran = ports + sockets + xhr;
-  for (Timer& timer : due) {
+  const auto turn_begin = std::chrono::steady_clock::now();
+  // Budgeted microtask drain for the interactive pump: the exhaustive checkpoint
+  // is kept when no turn budget is set (the load path must see a final
+  // document).  See DomBinder::SetTurnBudgetMs.
+  const auto run_jobs = [this, turn_begin] {
+    if (turn_budget_ms > 0) {
+      engine.RunPendingJobsUntil(turn_begin + std::chrono::milliseconds(turn_budget_ms));
+    } else {
+      engine.RunPendingJobs();
+    }
+  };
+  for (std::size_t timer_index = 0; timer_index < due.size(); ++timer_index) {
+    Timer& timer = due[timer_index];
+    // Turn budget (see SetTurnBudgetMs): stop between callbacks once the turn
+    // has spent it, and leave the remaining timers due *now* for the next turn.
+    // A turn of 171 callbacks on bilibili.com took 1.0-1.9 s; every scroll and
+    // click queued behind it waited that long.  One callback always runs, so a
+    // single slow callback cannot livelock the queue.
+    if (turn_budget_ms > 0 && ran > 0 &&
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - turn_begin)
+                .count() >= turn_budget_ms) {
+      for (std::size_t rest = timer_index; rest < due.size(); ++rest) {
+        if (due[rest].repeating) {
+          // Already rescheduled in |timers| when the snapshot was taken; only
+          // the snapshot's extra reference has to go.
+          JS_FreeValue(ctx, due[rest].callback);
+          continue;
+        }
+        Timer pending = std::move(due[rest]);
+        pending.due = std::chrono::steady_clock::now(); // due on the next turn
+        timers.push_back(std::move(pending));
+      }
+      due.resize(timer_index);
+      break;
+    }
     const auto timer_start = std::chrono::steady_clock::now();
     if (!timer.code.empty()) {
       // Legacy string handler: compile and run as a classic script in the
@@ -2291,7 +2331,7 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
     // Promise continuations created by the callback make progress before the
     // next timer runs.
     const auto jobs_start = std::chrono::steady_clock::now();
-    engine.RunPendingJobs();
+    run_jobs();
     if (breakdown != nullptr) {
       breakdown->jobs_ms += ElapsedMs(jobs_start);
       ++breakdown->job_rounds;
@@ -2325,12 +2365,27 @@ int Impl::RunPendingRaf()
     raf_pending.push_back(std::move(raf_queue[i]));
   }
   raf_queue.erase(raf_queue.begin(), raf_queue.begin() + static_cast<std::ptrdiff_t>(take));
+  const auto turn_start = std::chrono::steady_clock::now();
   const auto elapsed = std::chrono::steady_clock::now() - performance_origin;
   const double timestamp = std::chrono::duration<double, std::milli>(elapsed).count();
   int ran = 0;
   // Index-based iteration: a running callback may call cancelAnimationFrame(),
   // which only flags entries (see Impl::RafEntry).
   for (std::size_t i = 0; i < raf_pending.size(); ++i) {
+    // Time budget: stop between callbacks and leave the rest queued, in order,
+    // for the next turn (a running callback cannot be interrupted).  The check
+    // needs at least one callback to have run, so a single slow frame still
+    // makes progress instead of livelocking the queue.
+    if (turn_budget_ms > 0 && ran > 0 &&
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - turn_start)
+                .count() >= turn_budget_ms) {
+      raf_queue.insert(raf_queue.begin(),
+                       std::make_move_iterator(raf_pending.begin() + static_cast<std::ptrdiff_t>(i)),
+                       std::make_move_iterator(raf_pending.end()));
+      raf_pending.resize(i);
+      break;
+    }
     RafEntry& entry = raf_pending[i];
     if (entry.cancelled) {
       JS_FreeValue(ctx, entry.callback);
@@ -2347,7 +2402,11 @@ int Impl::RunPendingRaf()
     }
     JS_FreeValue(ctx, entry.callback);
     entry.callback = JS_UNDEFINED;
-    engine.RunPendingJobs();
+    if (turn_budget_ms > 0) {
+      engine.RunPendingJobsUntil(turn_start + std::chrono::milliseconds(turn_budget_ms));
+    } else {
+      engine.RunPendingJobs();
+    }
     ++ran;
   }
   raf_pending.clear();

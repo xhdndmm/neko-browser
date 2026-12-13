@@ -148,6 +148,10 @@ struct Tab
   // Refresh() latches the id and applies the requested offset to its scroll bar.  The horizontal
   // scrollbar is disabled, so x is always 0.
   float scroll_offset_y = 0;
+  // A scroll changed the offset since the last pump: the document-level "scroll"
+  // event and the IntersectionObserver refresh are owed to the page and run in
+  // the next pump turn (see SetTabScrollOffset).
+  bool scroll_event_pending = false;
   uint64_t scroll_request_id = 0;
   float pending_scroll_y = 0;
 
@@ -254,6 +258,11 @@ struct Tab
   // Produced by ProduceFrame() on the worker thread.  |remote| above stays
   // true only when the frame came from a child process.
   std::shared_ptr<const RemoteFrame> frame;
+  // Scroll offset (whole device px) |frame| was produced at, and whether the
+  // page had running CSS/JS animations at that point.  A scroll-only change
+  // reuses the pixels (blit + exposed band) only when both still hold.
+  int frame_scroll_rows = 0;
+  bool frame_animations_active = false;
   float frame_content_height = 0;
   std::string frame_hover_link;
   // Caret overlay geometry (device px, document coordinates) while a control
@@ -447,6 +456,7 @@ public:
   // thread (the page's script runtime is thread-confined).  Returns true when
   // the click was consumed (navigation started or preventDefault).
   bool DispatchPointerClick(int tab_id, float doc_x, float doc_y);
+  bool DispatchPointerClickInner(int tab_id, float doc_x, float doc_y);
 
   // Fires mouseout on the previously hovered element and mouseover on the
   // element at |doc_x|,|doc_y| when the hovered element changed (worker thread,
@@ -515,6 +525,10 @@ public:
   // measurement knob: the GUI steady-state harness sets it to A/B the budget on
   // the interactive path.
   void SetRafPerTurnLimit(std::size_t limit);
+  // Wall-clock budget for one interactive pump turn's rAF callbacks (ms,
+  // 0 = unlimited; default kInteractiveTurnBudgetMs).  See
+  // javascript::DomBinder::SetTurnBudgetMs.
+  void SetTurnBudgetMs(int budget_ms);
   std::vector<ConsoleEntry> SnapshotConsoleLog() const;
 
   // What sits under a document point, for the page context menu.  Empty
@@ -885,11 +899,21 @@ private:
   // --perf-report measurement state.  Recorded on the worker thread, read from
   // the GUI thread, so it has its own mutex (see SnapshotRuntimeStats).
   void RecordFrameProduced(long long production_ms, long long now_ms);
+  // Produces the tab's viewport frame now when an interaction has left it
+  // dirty, instead of waiting for the next 50 ms pump tick.  A no-op when
+  // nothing changed or the tab is not an in-process HTML document.
+  void RepaintNow(int tab_id);
+  // Publishes the styled, laid-out document and paints it *before* the page's
+  // scripts run, so the user sees content instead of a blank tab while a heavy
+  // bundle executes (see LoadBytes).  The load continues and republishes the
+  // final document (title, dirty frame) when the scripts are done.
+  void PublishFirstPaint(Tab& tab, const std::shared_ptr<renderer::Page>& page, const std::string& url);
   mutable std::mutex stats_mutex_;
   PumpStats pump_turn_stats_;
   // Guarded by stats_mutex_ with the measurements above: written by the GUI
   // thread, read by the worker when it pumps.
   std::size_t raf_per_turn_limit_ = 0;
+  int turn_budget_ms_ = kInteractiveTurnBudgetMs;
   FrameStats frame_stats_;
   long long last_frame_ms_ = 0;
 

@@ -403,6 +403,15 @@ void BrowserController::LoadBytes(Tab& tab,
     // Fetch and apply the page's external <link rel=stylesheet> sheets before
     // scripts run, so scripts see the fully styled cascade.
     FetchExternalStylesheets(*new_page, final_url, fetch_subresource, *pool_);
+    // First contentful paint: publish and paint the styled document now, before
+    // the page's scripts run.  A heavy bundle (bilibili.com: 2.4 s of script
+    // execution, 17 MB of payload) used to keep the tab blank for that whole
+    // time; browsers paint progressively and repaint as scripts and
+    // subresources arrive, which is what the pump does for the rest of the
+    // load.  The document published here is complete except for what scripts
+    // add -- and if a script navigates instead (baidu.com's anti-bot redirect),
+    // the frame is replaced like any other intermediate paint.
+    PublishFirstPaint(tab, new_page, final_url);
     // The navigation request lives in the tab (stable address): the runtime's
     // callback keeps writing into it when a timer navigates later.
     tab.pending_script_navigation = {};

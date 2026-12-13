@@ -23,25 +23,33 @@ void BrowserController::SetTabScrollOffset(int tab_id, float y)
     return;
   }
   if (!IsRemoteTab(*tab)) {
-    // In-process: the DOM is here, so the new scroll position is what the
-    // page observes.  A changed offset fires the document-level "scroll"
-    // event first (WHATWG HTML "scroll" for the viewport: the event target is
-    // the Document, which is also where window-level listeners registered in
-    // this engine); infinite-scroll feeds hang their next-page loads off it.
-    // Then re-evaluate IntersectionObserver wiring (the other lazy-loading
-    // signal on real pages) and pick up the image sources the resulting
-    // callbacks assigned.
-    if (tab->script_runtime != nullptr && tab->page != nullptr) {
-      if (changed) {
-        tab->script_runtime->DispatchDocumentEvent("scroll");
-      }
-      tab->script_runtime->RefreshIntersectionObservers();
-      const bool style_changed = ReflectScriptStyleMutations(*tab);
-      const bool dom_changed = tab->script_runtime->TakeDomDirty();
-      if (style_changed || dom_changed) {
-        SchedulePendingImageFetch(*tab);
-      }
+    // Show the new offset before running the page's scroll handlers.  The blit
+    // needs no script work (~3 ms), while a feed's handler chain takes ~100 ms
+    // on bilibili.com; browsers scroll on the compositor and dispatch the
+    // handler afterwards, and the user must not perceive that difference as lag.
+    // The second RepaintNow below still covers whatever the handlers changed.
+    if (changed) {
+      RepaintNow(tab_id);
     }
+    // The page's own reaction (the document-level "scroll" event -- WHATWG HTML
+    // "scroll" for the viewport, where infinite-scroll feeds hang their next
+    // page loads -- and the IntersectionObserver refresh that drives lazy
+    // loading) is owed to the page but runs on the next pump turn, not here.
+    // A feed's handler chain costs ~100 ms on bilibili.com; running it inline
+    // made every wheel notch wait for the previous notch's handlers, which is
+    // what "scrolling feels slow" measured as.  Scroll events are dispatched as
+    // a separate task after the scroll in the spec's event loop, so deferring is
+    // also the more faithful order.
+    if (changed) {
+      tab->scroll_event_pending = true;
+    }
+    // Repaint now.  A scroll used to wait for the next 50 ms pump tick *and* for
+    // whatever that tick was already doing (on bilibili.com a turn could run
+    // 1.9 s of animation callbacks): measured scroll-to-frame latency was p50
+    // 94 ms / max 2180 ms.  The frame is cheap here -- the scroll path reuses
+    // the previous rasterization (see ProduceFrameBody) -- and the GUI draws it
+    // as soon as its next snapshot arrives.
+    RepaintNow(tab_id);
     return;
   }
   // Renderer mode: keep the child's viewport offset (window.scrollY) in sync

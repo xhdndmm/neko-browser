@@ -78,6 +78,12 @@ public:
     band_y1_ = height_;
   }
 
+  // Seeds the buffer from |pixels| (RGBA8888, exactly width*height*4 bytes),
+  // so a scroll blit can start from the previous frame instead of a full
+  // re-raster.  Sizes that do not match are ignored (the buffer keeps its
+  // cleared contents).
+  void SetPixels(const std::vector<std::uint8_t>& pixels);
+
   // Shifts the existing pixel content by |delta| rows (positive = content
   // moves down the screen).  Rows pushed out of the buffer are dropped; rows
   // revealed at the other edge are left untouched (the caller re-rasterizes

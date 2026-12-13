@@ -757,9 +757,29 @@ base::Result<ScriptValue> ScriptEngine::EvaluateModule(std::string_view source,
 
 void ScriptEngine::RunPendingJobs()
 {
+  RunPendingJobsUntilDeadline(std::chrono::steady_clock::now() + execution_limit_);
+}
+
+void ScriptEngine::RunPendingJobsUntil(std::chrono::steady_clock::time_point limit)
+{
+  const auto natural = std::chrono::steady_clock::now() + execution_limit_;
+  // The cap must not leak into the next callback the caller runs: the interrupt
+  // handler reads core_->deadline, so a deadline left in the past would abort the
+  // very next timer callback ("InternalError: interrupted").  Restore the plain
+  // execution limit when the drain is done.
+  RunPendingJobsUntilDeadline(std::min(natural, limit));
+  const auto restore = std::chrono::steady_clock::now() + execution_limit_;
+  if (restore > core_->deadline) {
+    core_->deadline = restore;
+  }
+  core_->interrupted = false;
+}
+
+void ScriptEngine::RunPendingJobsUntilDeadline(std::chrono::steady_clock::time_point deadline)
+{
   if (core_->rt == nullptr)
     return;
-  core_->deadline = std::chrono::steady_clock::now() + execution_limit_;
+  core_->deadline = deadline;
   core_->interrupted = false;
   while (JS_IsJobPending(core_->rt) && !core_->interrupted) {
     JSContext* job_ctx = core_->ctx;

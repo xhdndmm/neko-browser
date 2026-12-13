@@ -93,6 +93,16 @@ std::size_t DomBinder::raf_per_turn_limit() const
   return impl_->raf_per_turn_limit_value();
 }
 
+void DomBinder::SetTurnBudgetMs(int budget_ms)
+{
+  impl_->SetTurnBudgetMs(budget_ms);
+}
+
+int DomBinder::turn_budget_ms() const
+{
+  return impl_->turn_budget_ms;
+}
+
 std::optional<std::chrono::steady_clock::time_point> DomBinder::NextTimerDeadline() const
 {
   return impl_->NextTimerDeadline();

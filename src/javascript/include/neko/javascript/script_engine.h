@@ -151,6 +151,16 @@ public:
   // created by callbacks make progress.
   void RunPendingJobs();
 
+  // Like RunPendingJobs, but stops draining once |limit| has passed: the jobs
+  // left in QuickJS's queue run on the next call.  This is a deliberate
+  // split of the microtask checkpoint, used by the interactive pump's turn
+  // budget -- a single checkpoint on bilibili.com ran 1.5 s of continuations in
+  // one turn, freezing the worker that scrolls and clicks are queued on.  The
+  // exhaustive form above stays the default for the load/settle path, where the
+  // document must be final before it is published.
+  void RunPendingJobsUntil(std::chrono::steady_clock::time_point limit);
+  void RunPendingJobsUntilDeadline(std::chrono::steady_clock::time_point deadline);
+
   // Value constructors, tied to this engine.
   base::Result<ScriptValue> MakeUndefined();
   base::Result<ScriptValue> MakeNull();

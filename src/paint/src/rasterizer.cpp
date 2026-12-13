@@ -286,6 +286,14 @@ void Rasterizer::SetVisibleBand(int y0, int y1)
   band_y1_ = Clamp(y1, 0, height_);
 }
 
+void Rasterizer::SetPixels(const std::vector<std::uint8_t>& pixels)
+{
+  if (pixels.size() != pixels_.size()) {
+    return;
+  }
+  pixels_ = pixels;
+}
+
 void Rasterizer::ShiftRows(int delta)
 {
   if (delta == 0) {

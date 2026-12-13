@@ -2032,6 +2032,33 @@ TEST_F(DomBinderTest, StyleDeclaration)
                        "e.style.getPropertyValue('zoom') === '0.9'; })()"));
 }
 
+// Shorthand properties are written through to the inline style attribute; the
+// CSS engine's declaration parser expands them (the same parser a stylesheet
+// goes through).  They used to be missing from the accessor table entirely, so
+// `e.style.background = '#ff0000'` -- one of the most common lines in a click
+// handler -- created a plain JS property and changed nothing, silently.
+TEST_F(DomBinderTest, StyleDeclarationShorthandsReachTheAttribute)
+{
+  EXPECT_TRUE(EvalBool("(function(){ var e = document.getElementById('first'); "
+                       "e.style.background = '#ff0000'; "
+                       "e.style.margin = '4px 8px'; "
+                       "e.style.padding = '1px'; "
+                       "var s = e.getAttribute('style'); "
+                       "return s.indexOf('background: #ff0000') >= 0 && "
+                       "       s.indexOf('margin: 4px 8px') >= 0 && "
+                       "       s.indexOf('padding: 1px') >= 0; })()"));
+  // Reading a shorthand back returns the declaration text, and the longhands it
+  // stands for are readable through getPropertyValue after the cascade expands
+  // it (the attribute is the source both go back to).
+  EXPECT_TRUE(EvalBool("(function(){ var e = document.getElementById('first'); "
+                       "e.style.margin = '4px 8px'; "
+                       "return e.style.margin === '4px 8px'; })()"));
+  // The C++ side sees the expanded declaration.
+  const std::string html = document_->ToString();
+  EXPECT_NE(html.find("background: #ff0000"), std::string::npos);
+  EXPECT_NE(html.find("margin: 4px 8px"), std::string::npos);
+}
+
 TEST_F(DomBinderTest, InnerHTMLGetAndSet)
 {
   EXPECT_EQ(EvalString("document.getElementById('first').innerHTML"), "Hello <b>world</b>");
@@ -6105,6 +6132,55 @@ TEST(DomBinderPumpBreakdownTest, RafBudgetSpreadsCallbacksOverTurns)
   binder.RunPendingTimers(&bulk);
   EXPECT_EQ(bulk.raf, 12u);
   EXPECT_EQ(binder.Evaluate("globalThis.order.length").value().ToString().value(), "12");
+}
+
+// The interactive turn budget (DomBinder::SetTurnBudgetMs): a turn stops taking
+// work once it has spent the budget and leaves the rest for the next turn, so a
+// feed of timers cannot hold the worker -- which is where scrolls and clicks are
+// queued -- for a second at a time (measured: 171 callbacks / 1.0-1.9 s per turn
+// on bilibili.com).  Zero keeps the exhaustive behaviour the load path relies on.
+TEST(DomBinderPumpBreakdownTest, TurnBudgetDefersTheRestOfTheTimers)
+{
+  auto doc = html::Parser(R"(<!doctype html><html><body><div id="d"></div></body></html>)").Parse();
+  DomBinder binder(*doc, PageApis{});
+  EXPECT_EQ(binder.turn_budget_ms(), 0); // unlimited by default (load path)
+
+  // Each callback busy-waits well past a 1 ms budget, so exactly one can run per
+  // turn regardless of machine speed (millisecond clock, 6 ms of work).
+  ASSERT_TRUE(binder
+                  .Evaluate("globalThis.order=[];"
+                            "function spin(n){ var t=Date.now(); while (Date.now()-t < 6) {}"
+                            "  globalThis.order.push(n); }"
+                            "setTimeout(function(){ spin(0); }, 0);"
+                            "setTimeout(function(){ spin(1); }, 0);"
+                            "setTimeout(function(){ spin(2); }, 0);")
+                  .has_value());
+
+  binder.SetTurnBudgetMs(1);
+  int turns = 0;
+  int total = 0;
+  for (int i = 0; i < 10 && total < 3; ++i) {
+    DomBinder::TurnBreakdown turn;
+    binder.RunPendingTimers(&turn);
+    ++turns;
+    total += static_cast<int>(turn.timers);
+    EXPECT_LE(turn.timers, 1u) << "turn " << i << " ran " << turn.timers << " timers";
+  }
+  EXPECT_EQ(total, 3);
+  EXPECT_GE(turns, 3); // deferred, not dropped
+  // Deferred timers keep their order.
+  EXPECT_EQ(binder.Evaluate("globalThis.order.join(',')").value().ToString().value(), "0,1,2");
+
+  // Unlimited: all of them in one turn again.
+  binder.SetTurnBudgetMs(0);
+  ASSERT_TRUE(binder
+                  .Evaluate("globalThis.order=[];"
+                            "for (var i = 0; i < 4; i++) {"
+                            "  setTimeout(function(){ globalThis.order.push(1); }, 0); }")
+                  .has_value());
+  DomBinder::TurnBreakdown bulk;
+  binder.RunPendingTimers(&bulk);
+  EXPECT_EQ(bulk.timers, 4u);
 }
 
 TEST(DomBinderXhrTest, XhrLifecycleAndEvents)

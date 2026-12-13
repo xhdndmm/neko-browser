@@ -231,6 +231,17 @@ void FocusOnPointerDown(Tab* tab, dom::Element* target)
 
 bool BrowserController::DispatchPointerClick(int tab_id, float doc_x, float doc_y)
 {
+  // The handler (and the default action) may have changed the page; show it now
+  // rather than at the next pump tick.  Every exit path below returns through
+  // here, including a click that navigates (RepaintNow then paints the new
+  // document, or no-ops while the worker is still loading it).
+  const bool handled = DispatchPointerClickInner(tab_id, doc_x, doc_y);
+  RepaintNow(tab_id);
+  return handled;
+}
+
+bool BrowserController::DispatchPointerClickInner(int tab_id, float doc_x, float doc_y)
+{
   Tab* tab = FindTab(tab_id);
   if (tab == nullptr) {
     return false;

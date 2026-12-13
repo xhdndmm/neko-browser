@@ -3893,6 +3893,160 @@ TEST(BrowserControllerTest, ScrollingTriggersObserverDrivenImageFetch)
 // listeners registered in this engine live).  Infinite-scroll feeds load
 // their next page from that listener; without the event the page never
 // grows and the user cannot scroll further.
+// First contentful paint must not wait for the page's scripts.  A heavy bundle
+// keeps executing for seconds (bilibili.com: 2.4 s of script, 17 MB of payload)
+// and the tab used to stay blank for that whole time; the styled document is
+// published and painted before the first external script is even fetched, and
+// the final publish still lands afterwards.  The observation point is the fake
+// network's script response: it runs on the worker thread inside the script
+// phase, so a frame existing there means the paint happened first.
+// A scroll produces its frame immediately (blit + exposed band) instead of
+// waiting for the next pump tick, and that frame must be exactly what a full
+// rasterization of the new offset would draw.  PageTest.ScrollBlitMatchesFullRasterize
+// pins the renderer half; this pins the controller's decision to use it.
+TEST(BrowserControllerTest, ScrolledFrameMatchesAFullRasterization)
+{
+  TempProfile tp;
+  FakeFetcher fetch;
+  std::string html = "<html><body style=\"margin:0;background:#ffffff\">";
+  for (int i = 0; i < 80; ++i) {
+    html += "<p style=\"font-size:16px;margin:0\">row " + std::to_string(i) + "</p>";
+  }
+  html += "</body></html>";
+  fetch.Add("http://example.com/", FakeFetcher::Route{200, {{"content-type", "text/html"}}, html});
+
+  BrowserController controller(tp.path(), std::ref(fetch));
+  ASSERT_TRUE(controller.NewTab() >= 0);
+  ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
+  Tab* tab = controller.ActiveTab();
+  ASSERT_NE(tab, nullptr);
+  controller.SetTabViewport(tab->id, 400, 300);
+  controller.PumpScriptTimers();
+
+  const TabSnapshot first = controller.SnapshotActiveTab();
+  ASSERT_NE(first.frame, nullptr);
+  const std::shared_ptr<const RemoteFrame> before = first.frame;
+
+  // Scroll: the frame is produced inside SetTabScrollOffset (no pump in between).
+  controller.SetTabScrollOffset(tab->id, 250.0F);
+  const TabSnapshot scrolled = controller.SnapshotActiveTab();
+  ASSERT_NE(scrolled.frame, nullptr);
+  EXPECT_NE(scrolled.frame, before) << "the scroll did not produce a new frame";
+
+  // Compare against a full rasterization of the same document at the same offset.
+  const std::shared_ptr<renderer::Page> page = tab->page;
+  ASSERT_NE(page, nullptr);
+  const std::unique_lock<std::recursive_mutex> dom_lock = page->AcquireDomLock();
+  paint::Rasterizer reference(scrolled.frame->width, scrolled.frame->height);
+  page->RasterizeFull(reference, 250.0F, nullptr);
+  ASSERT_EQ(scrolled.frame->rgba.size(), reference.pixels().size());
+  std::size_t diff = 0;
+  for (std::size_t i = 0; i < reference.pixels().size(); ++i) {
+    if (scrolled.frame->rgba[i] != reference.pixels()[i]) {
+      ++diff;
+    }
+  }
+  EXPECT_EQ(diff, 0u) << "the scroll blit differs from a full rasterization";
+}
+
+// A click must repaint within the interaction itself, not at the next pump: the
+// controller produces the frame at the end of DispatchPointerClick.  The pixel
+// check proves the handler's style change actually reached the frame.
+TEST(BrowserControllerTest, ClickRepaintsImmediately)
+{
+  TempProfile tp;
+  FakeFetcher fetch;
+  fetch.Add("http://example.com/",
+            FakeFetcher::Route{200,
+                               {{"content-type", "text/html"}},
+                               "<html><head><style>"
+                               "#box { width:200px; height:200px; background:#00ff00 }"
+                               "#box.on { background:#ff0000 }"
+                               "</style></head><body style=\"margin:0\">"
+                               "<div id=\"box\">x</div>"
+                               "<script>document.getElementById('box')"
+                               ".addEventListener('click', function(){"
+                               "  this.classList.toggle('on'); window.__clicked = true; });"
+                               "</script></body></html>"});
+  BrowserController controller(tp.path(), std::ref(fetch));
+  ASSERT_TRUE(controller.NewTab() >= 0);
+  ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
+  Tab* tab = controller.ActiveTab();
+  ASSERT_NE(tab, nullptr);
+  controller.SetTabViewport(tab->id, 300, 300);
+  controller.PumpScriptTimers();
+
+  const TabSnapshot before = controller.SnapshotActiveTab();
+  ASSERT_NE(before.frame, nullptr);
+  ASSERT_GT(before.frame->rgba.size(), 4u);
+  // Top-left pixel is the green box.
+  EXPECT_GT(before.frame->rgba[1], before.frame->rgba[0]);
+
+  // The return value only reports a *default action* (navigation, toggle, form
+  // submit); a listener-only click legitimately returns false.
+  (void)controller.DispatchPointerClick(tab->id, 50.0F, 50.0F);
+  EXPECT_TRUE(tab->script_runtime->Evaluate("window.__clicked === true").has_value());
+  EXPECT_EQ(tab->script_runtime->Evaluate("window.__clicked").value().ToString().value(), "true");
+
+  // The frame was produced inside the click, and it shows the handler's red box
+  // rather than the stale green one the pump would have drawn 50 ms later.
+  const TabSnapshot after = controller.SnapshotActiveTab();
+  ASSERT_NE(after.frame, nullptr);
+  EXPECT_NE(after.frame, before.frame) << "the click did not produce a frame";
+  EXPECT_GT(after.frame->rgba[0], after.frame->rgba[1]);
+}
+
+TEST(BrowserControllerTest, FirstPaintHappensBeforePageScriptsRun)
+{
+  TempProfile tp;
+  FakeFetcher fetch;
+  std::atomic<bool> frame_before_script{false};
+  std::atomic<bool> published_before_script{false};
+  fetch.Add("http://example.com/",
+            FakeFetcher::Route{200,
+                               {{"content-type", "text/html"}},
+                               "<html><head><title>early</title></head><body>"
+                               "<div id=\"body-div\">styled</div>"
+                               "<script src=\"http://example.com/slow.js\"></script>"
+                               "</body></html>"});
+  // The script body is where the page is still "loading": record what the GUI
+  // would have been able to draw at that instant.
+  fetch.Add("http://example.com/slow.js",
+            FakeFetcher::Route{200, {{"content-type", "text/javascript"}}, "1;"});
+
+  // The observing fetch needs the controller it belongs to; it is constructed
+  // right after, and every fetch this test makes happens after that.
+  BrowserController* controller_ptr = nullptr;
+  BrowserController controller(tp.path(),
+                              [&fetch, &controller_ptr, &frame_before_script,
+                               &published_before_script](const url::Url& request,
+                                                         std::string_view cookie,
+                                                         const RequestContext& context) {
+                                if (controller_ptr != nullptr &&
+                                    request.Serialize() == "http://example.com/slow.js") {
+                                  // Snapshot* is the GUI's own thread-safe read
+                                  // path: what the window could draw right now.
+                                  const TabSnapshot snapshot = controller_ptr->SnapshotActiveTab();
+                                  frame_before_script = snapshot.frame != nullptr;
+                                  published_before_script = snapshot.page != nullptr;
+                                }
+                                return fetch(request, cookie, context);
+                              });
+  controller_ptr = &controller;
+  ASSERT_TRUE(controller.NewTab() >= 0);
+  ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
+  EXPECT_TRUE(published_before_script.load()) << "the document was not published before its scripts ran";
+  EXPECT_TRUE(frame_before_script.load()) << "no frame was painted before the page's scripts ran";
+
+  // The load still finishes on the same document.
+  const TabSnapshot done = controller.SnapshotActiveTab();
+  ASSERT_NE(done.page, nullptr);
+  EXPECT_EQ(done.title, "early");
+  dom::Element* div = dom::QuerySelector(*done.page->document(), "#body-div");
+  ASSERT_NE(div, nullptr);
+  EXPECT_EQ(div->TextContent(), "styled");
+}
+
 TEST(BrowserControllerTest, ScrollEventFiresWhenTheOffsetChanges)
 {
   TempProfile tp;
@@ -3927,8 +4081,20 @@ TEST(BrowserControllerTest, ScrollEventFiresWhenTheOffsetChanges)
     EXPECT_FALSE(marker->GetAttribute("data-scroll").has_value());
   }
 
-  // The browser half of the GUI's scrollbar handler.
+  // The browser half of the GUI's scrollbar handler.  The offset is recorded
+  // immediately (that is what the viewport frame is blitted to), but the page's
+  // "scroll" event is owed and runs on the next pump turn: a feed's handler
+  // chain is ~100 ms of script, and running it inline made every wheel notch
+  // wait for the previous notch's handlers.  Scroll events are a separate task
+  // after the scroll in the spec's event loop too.
   controller.SetTabScrollOffset(tab->id, 250.0F);
+  {
+    dom::Element* marker = dom::QuerySelector(*tab->page->document(), "#marker");
+    ASSERT_NE(marker, nullptr);
+    EXPECT_FALSE(marker->GetAttribute("data-scroll").has_value())
+        << "the scroll event must not run inside SetTabScrollOffset";
+  }
+  controller.PumpScriptTimers();
   {
     dom::Element* marker = dom::QuerySelector(*tab->page->document(), "#marker");
     ASSERT_NE(marker, nullptr);
@@ -3947,10 +4113,12 @@ TEST(BrowserControllerTest, ScrollEventFiresWhenTheOffsetChanges)
   marker->SetAttribute("data-scroll", "reset");
   marker->SetAttribute("data-doc-scroll", "reset");
   controller.SetTabScrollOffset(tab->id, 250.0F);
+  controller.PumpScriptTimers();
   EXPECT_EQ(marker->GetAttribute("data-scroll").value_or(""), "reset")
       << "an unchanged offset must not fire scroll";
   //...but a different offset does.
   controller.SetTabScrollOffset(tab->id, 400.0F);
+  controller.PumpScriptTimers();
   EXPECT_EQ(marker->GetAttribute("data-scroll").value_or(""), "400");
 }
 
