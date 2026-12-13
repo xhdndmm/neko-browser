@@ -3403,6 +3403,30 @@ TEST_F(DomBinderTest, NavigatorGlobal)
   EXPECT_EQ(EvalString("navigator.connection.effectiveType"), "4g");
 }
 
+// navigator.permissions.query / mediaDevices.enumerateDevices / clipboard
+// must return real Promises (Permissions spec §"query()" returns
+// Promise<PermissionStatus>).  Baidu's paris.min.js anti-bot SDK chains
+// .then() on the query() result and crashed with "cannot read property
+// 'apply' of undefined" when the stub returned the status object directly.
+TEST_F(DomBinderTest, NavigatorAsyncStubsReturnRealPromises)
+{
+  EXPECT_TRUE(EvalBool("navigator.permissions.query({name:'notifications'}) instanceof Promise"));
+  EXPECT_TRUE(EvalBool("navigator.mediaDevices.enumerateDevices() instanceof Promise"));
+  EXPECT_TRUE(EvalBool("navigator.clipboard.writeText('x') instanceof Promise"));
+  EXPECT_TRUE(EvalBool("navigator.clipboard.readText() instanceof Promise"));
+  ASSERT_TRUE(binder_
+                  ->Evaluate("window._permState=null;"
+                             "navigator.permissions.query({name:'notifications'}).then(function(s){"
+                             "  window._permState=s.state; });"
+                             "window._devCount=null;"
+                             "navigator.mediaDevices.enumerateDevices().then(function(d){"
+                             "  window._devCount=d.length; });")
+                  .has_value());
+  binder_->RunPendingTimers();
+  EXPECT_EQ(EvalString("String(window._permState)"), "granted");
+  EXPECT_EQ(EvalString("String(window._devCount)"), "0");
+}
+
 TEST_F(DomBinderTest, IntlDateTimeFormatExposesResolvedOptions)
 {
   EXPECT_TRUE(EvalBool("(function(){ var formatter = new Intl.DateTimeFormat(); "

@@ -1096,16 +1096,7 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
                                  JSValueConst /*this_val*/,
                                  int /*argc*/,
                                  JSValueConst* /*argv*/) -> JSValue {
-    JSValue resolve_fn = JS_NewCFunction(
-        inner_ctx,
-        [](JSContext* /*c*/, JSValueConst /*t*/, int /*a*/, JSValueConst* /*v*/) -> JSValue {
-          return JS_UNDEFINED;
-        },
-        "",
-        0);
-    JSValue promise = JS_Call(inner_ctx, resolve_fn, JS_UNDEFINED, 0, nullptr);
-    JS_FreeValue(inner_ctx, resolve_fn);
-    return promise;
+    return ResolvePromise(inner_ctx, JS_UNDEFINED);
   };
   JS_SetPropertyStr(
       ctx, clipboard, "writeText", JS_NewCFunction(ctx, clipboard_write_text, "writeText", 1));
@@ -1135,19 +1126,7 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
                               JSValueConst /*this_val*/,
                               int /*argc*/,
                               JSValueConst* /*argv*/) -> JSValue {
-    JSValue arr = JS_NewArray(inner_ctx);
-    JSValue resolve_fn = JS_NewCFunction(
-        inner_ctx,
-        [](JSContext* c, JSValueConst /*t*/, int a, JSValueConst* v) -> JSValue {
-          return a > 0 ? JS_DupValue(c, v[0]) : JS_UNDEFINED;
-        },
-        "",
-        1);
-    JSValueConst args[] = {arr};
-    JSValue promise = JS_Call(inner_ctx, resolve_fn, JS_UNDEFINED, 1, args);
-    JS_FreeValue(inner_ctx, resolve_fn);
-    JS_FreeValue(inner_ctx, arr);
-    return promise;
+    return ResolvePromise(inner_ctx, JS_NewArray(inner_ctx));
   };
   JS_SetPropertyStr(ctx,
                     media_devices,
@@ -1155,7 +1134,10 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
                     JS_NewCFunction(ctx, enumerate_devices, "enumerateDevices", 0));
   JS_SetPropertyStr(ctx, navigator, "mediaDevices", media_devices);
 
-  // navigator.permissions: stub query() returning { state: "granted" }.
+  // navigator.permissions: stub query() returning a promise resolved with
+  // { state: "granted" }.  A real Promise is required: paris.min.js (Baidu's
+  // anti-bot SDK) chains .then() on query() and crashed on the previous
+  // non-Promise return ("cannot read property 'apply' of undefined").
   JSValue permissions = JS_NewObject(ctx);
   auto permissions_query = [](JSContext* inner_ctx,
                               JSValueConst /*this_val*/,
@@ -1163,18 +1145,7 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
                               JSValueConst* /*argv*/) -> JSValue {
     JSValue status = JS_NewObject(inner_ctx);
     JS_SetPropertyStr(inner_ctx, status, "state", JS_NewString(inner_ctx, "granted"));
-    JSValue resolve_fn = JS_NewCFunction(
-        inner_ctx,
-        [](JSContext* c, JSValueConst /*t*/, int a, JSValueConst* v) -> JSValue {
-          return a > 0 ? JS_DupValue(c, v[0]) : JS_UNDEFINED;
-        },
-        "",
-        1);
-    JSValueConst args[] = {status};
-    JSValue promise = JS_Call(inner_ctx, resolve_fn, JS_UNDEFINED, 1, args);
-    JS_FreeValue(inner_ctx, resolve_fn);
-    JS_FreeValue(inner_ctx, status);
-    return promise;
+    return ResolvePromise(inner_ctx, status);
   };
   JS_SetPropertyStr(ctx, permissions, "query", JS_NewCFunction(ctx, permissions_query, "query", 1));
   JS_SetPropertyStr(ctx, navigator, "permissions", permissions);

@@ -203,6 +203,13 @@ bool IsNullishListener(JSValueConst value);
 JSValue CallEventListener(
     JSContext* ctx, JSValueConst listener, JSValueConst this_val, int argc, JSValueConst* argv);
 
+// Promise helpers defined in storage_binding.cpp: a promise resolved with
+// |value| (|value|'s reference is consumed) / rejected with an Error carrying
+// |message|.  Async stubs must return real Promises (e.g. paris.min.js chains
+// .then() on navigator.permissions.query()).
+JSValue ResolvePromise(JSContext* ctx, JSValue value);
+JSValue RejectPromise(JSContext* ctx, const std::string& message);
+
 // CORS (Fetch §4.1): a cross-origin response may only be exposed when it
 // grants access via Access-Control-Allow-Origin ("*" or the page's own
 // origin).  Same-origin responses pass unconditionally.  Returns an error
