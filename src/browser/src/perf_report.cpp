@@ -110,6 +110,8 @@ std::string FormatPerfReportLine(const PerfReport& report)
 
   out += ",\"phases\":{\"document\":";
   out += std::to_string(report.phases.document);
+  out += ",\"first_frame\":";
+  out += std::to_string(report.phases.first_frame);
   out += ",\"stylesheets1\":";
   out += std::to_string(report.phases.stylesheets1);
   out += ",\"fonts1\":";

@@ -39,6 +39,7 @@ COUNTER_KEYS = (
 
 PHASE_KEYS = (
     "document",
+    "first_frame",
     "stylesheets1",
     "fonts1",
     "scripts",

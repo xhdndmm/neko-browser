@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cstddef>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace neko::ui {
 
@@ -23,6 +25,18 @@ struct SteadyStateOptions
   // the load are not served until it finishes: a window that began at navigation
   // would measure the load instead of the steady state.
   std::chrono::milliseconds ready_timeout{15000};
+  // Interaction probe (0 = off): after the page settles, move the scroll bar by
+  // |scroll_step| CSS px |scroll_rounds| times and/or click at |click_point|
+  // (document coordinates) |click_rounds| times, measuring for each action the
+  // time until the worker publishes a frame that differs from the one visible
+  // when the action was issued.  This is the number a user feels: the delay
+  // between touching the page and seeing it move.
+  std::size_t scroll_rounds = 0;
+  int scroll_step = 200;
+  std::optional<std::pair<float, float>> click_point;
+  std::size_t click_rounds = 0;
+  // How long one action may take before it counts as a miss.
+  std::chrono::milliseconds interaction_timeout{3000};
 };
 
 // What a steady-state run observed about its own preconditions.
@@ -34,6 +48,16 @@ struct SteadyStateResult
   bool ready = false;
   // Time from the start of the call until the page settled (or the timeout).
   long long ready_ms = 0;
+  // Action -> visible frame latencies, in ms, sorted.  |missing| counts actions
+  // that produced no new frame inside |interaction_timeout| -- those are the
+  // worst outcome for a user (the click did nothing visible at all).
+  struct InteractionLatency
+  {
+    std::vector<long long> samples;
+    std::size_t missing = 0;
+  };
+  InteractionLatency scroll;
+  InteractionLatency click;
 };
 
 // Drives |worker| the way the GUI does for |duration|: process Qt events and call

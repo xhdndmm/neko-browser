@@ -250,6 +250,9 @@ neko::base::Result<void> LoadTarget(
       // Script phase breakdown: blocked on the network vs running script.
       neko::browser::ScriptTimings script_timings;
       auto phase_start = std::chrono::steady_clock::now();
+      // Absolute start of this load, for the cumulative first-paint phase below
+      // (the |phase| helper records deltas, not totals).
+      const auto load_start = phase_start;
       const auto phase = [&phase_start](long long* slot) {
         const auto now = std::chrono::steady_clock::now();
         *slot = std::chrono::duration_cast<std::chrono::milliseconds>(now - phase_start).count();
@@ -286,6 +289,14 @@ neko::base::Result<void> LoadTarget(
       // Fetch and register @font-face web fonts so layout/paint see them.
       neko::browser::FetchWebFonts(page, url.Serialize(), FetchAny, pool);
       phase(&phases.fonts1);
+      // First contentful paint: the GUI publishes and paints the styled
+      // document at this point, before the page's scripts run (a heavy bundle
+      // used to keep the tab blank for its whole execution time).  The headless
+      // CLI has nothing to draw, so the phase measures the same instant -- the
+      // styled document is ready and the first frame can be produced.
+      phases.first_frame = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - load_start)
+                               .count();
       // Phase 8 M2: execute the page's scripts (inline + external src=,
       // async/defer); scripts may mutate the DOM and RunPageScripts
       // re-applies styles inside.

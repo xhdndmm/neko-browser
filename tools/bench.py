@@ -44,6 +44,7 @@ ROOT = Path(__file__).resolve().parent.parent
 COUNTER_KEYS = ("requests", "connections_opened", "connections_reused", "bytes")
 PHASE_KEYS = (
     "document",
+    "first_frame",
     "stylesheets1",
     "fonts1",
     "scripts",

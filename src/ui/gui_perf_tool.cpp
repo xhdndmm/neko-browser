@@ -42,6 +42,10 @@ void PrintUsage()
                "  --seconds N        how long to drive (default 5)\n"
                "  --interval-ms N    pump cadence (default 50, the GUI timer's)\n"
                "  --raf-per-turn N   per-turn requestAnimationFrame budget (0 = engine default)\n"
+               "  --scroll-rounds N  scroll by --scroll-step N times and time each to its frame\n"
+               "  --scroll-step N    scroll distance per round, CSS px (default 200)\n"
+               "  --click X,Y        click point in document coordinates (CSS px)\n"
+               "  --click-rounds N   click X,Y N times and time each to its frame\n"
                "  --quiet            print only the JSON line\n");
 }
 
@@ -108,6 +112,44 @@ int main(int argc, char** argv)
       options.raf_per_turn = static_cast<std::size_t>(limit);
       continue;
     }
+    if (arg == "--scroll-rounds") {
+      const auto value = next_value("--scroll-rounds");
+      if (!value.has_value()) {
+        return 2;
+      }
+      options.scroll_rounds = static_cast<std::size_t>(std::stoll(*value));
+      continue;
+    }
+    if (arg == "--scroll-step") {
+      const auto value = next_value("--scroll-step");
+      if (!value.has_value()) {
+        return 2;
+      }
+      options.scroll_step = static_cast<int>(std::stoll(*value));
+      continue;
+    }
+    if (arg == "--click") {
+      const auto value = next_value("--click");
+      if (!value.has_value()) {
+        return 2;
+      }
+      const std::size_t comma = value->find(',');
+      if (comma == std::string::npos) {
+        std::fprintf(stderr, "error: --click takes X,Y\n");
+        return 2;
+      }
+      options.click_point = std::make_pair(std::stof(value->substr(0, comma)),
+                                           std::stof(value->substr(comma + 1)));
+      continue;
+    }
+    if (arg == "--click-rounds") {
+      const auto value = next_value("--click-rounds");
+      if (!value.has_value()) {
+        return 2;
+      }
+      options.click_rounds = static_cast<std::size_t>(std::stoll(*value));
+      continue;
+    }
     if (arg == "--profile") {
       const auto value = next_value("--profile");
       if (!value.has_value()) {
@@ -168,6 +210,29 @@ int main(int argc, char** argv)
   report.counters.connections_discarded = network.connections_discarded;
   report.counters.bytes = network.bytes;
 
+  const auto summarize = [](const neko::ui::SteadyStateResult::InteractionLatency& latency)
+      -> std::string {
+    if (latency.samples.empty() && latency.missing == 0) {
+      return "none";
+    }
+    if (latency.samples.empty()) {
+      return "all missed (" + std::to_string(latency.missing) + ")";
+    }
+    const std::size_t n = latency.samples.size();
+    const long long p50 = latency.samples[n / 2];
+    const long long p95 = latency.samples[(n * 95) / 100 >= n ? n - 1 : (n * 95) / 100];
+    std::string out = "p50 " + std::to_string(p50) + " / p95 " + std::to_string(p95) + " / max " +
+                      std::to_string(latency.samples.back()) + " ms over " + std::to_string(n);
+    if (latency.missing > 0) {
+      out += " (missed " + std::to_string(latency.missing) + ")";
+    }
+    return out;
+  };
+  if (!quiet) {
+    std::printf("interaction latency: scroll %s; click %s\n",
+                summarize(state.scroll).c_str(),
+                summarize(state.click).c_str());
+  }
   if (!quiet) {
     const neko::browser::LatencySummary production =
         neko::browser::Summarize(report.frames.production);

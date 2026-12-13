@@ -11,6 +11,7 @@ namespace neko::browser {
 struct LoadPhases
 {
   long long document = 0;             // top-level document fetch
+  long long first_frame = 0;          // document fetch -> first painted frame
   long long stylesheets1 = 0;         // external <link rel=stylesheet> pass
   long long fonts1 = 0;               // @font-face pass
   long long scripts = 0;              // whole script phase (RunPageScripts)
