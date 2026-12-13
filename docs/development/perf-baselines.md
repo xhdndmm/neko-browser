@@ -235,6 +235,55 @@ MainWindow 就没有隐藏的 50 ms 定时器与本 harness 抢节拍——所�
 7. 差异说明：6. 差异说明：`Σ(XHR 耗时) = 3.6 s` 却占 **7.8 s 跨度** → 剩余时间**不在传输**
    （JS 计算，或页面自己在等依赖）。这正需要 fixture A/B 与 send() 站点插桩来判定。
 
+## 提前收尾（early settle，2026-12）
+
+问题：headless 的 `PumpScriptTimersUntilQuiet` 只在「一轮什么都没跑」时才认为页面安定。
+baidu.com 首页有一个 `setInterval` 轮询（每轮都「跑了东西」但 DOM 早已不动），于是
+**每次 `--dump-dom`/`--screenshot` 都要烧满 2 s 的 settle 预算**：实测
+`phases.pump = 2045 ms`，而泵里真正的工作只有 93 ms（29 轮），其余全是等下一次定时器。
+
+修法（确定性规则，不靠时间阈值判定正确性）：给 DOM 变更加一个**单调计数**
+`DomBinder::DomMutationVersion()`（非消耗式，`TakeDomDirty` 的行为不变），settle 循环在
+**跑了回调但没有改动 DOM** 的轮次上累计 `idle_turns`；满足
+`elapsed >= kPumpSettleMinMs(400) && idle_turns >= kPumpSettleIdleTurns(3)` 即结束。
+rAF 轮次会清零 `idle_turns`（动画可能在改像素而不改 DOM），最小 400 ms 保护
+「内容在定时器链后段才出现」的页面。
+
+实测（本机，RelWithDebInfo，`--dump-dom`，两次采样）：
+
+| 页面 | `phases.pump` 前 → 后 | `wall_ms` 前 → 后 | 说明 |
+| --- | --- | --- | --- |
+| www.baidu.com | **2045 → 440** | **3058 → 1375 / 1458** | DOM 已定，剩 440 ms 是 400 ms 最小保护 |
+| example.com | 0 → 0 | 1125–1300 | 没有定时器；时间在网络（TLS 连接） |
+| www.bilibili.com | 1438–1497 | 6457–6762 | rAF/定时器持续改 DOM，提前收尾**不触发**（正确：那是真工作） |
+
+内容完整性核对（同视口 `--dump-dom` 字节数）：baidu 780 KB → 775 KB、bilibili 809 KB →
+807 KB、news.cctv.com 159.4 KB → 159.4 KB（站点内容轮换的噪声范围内）。
+测试：`PageScriptsTest.PumpStopsOnPollingWithoutDomChanges`（注入 0 ms/2 轮，**迭代数**断言，
+13 ms 跑完）、`PageScriptsTest.EarlySettleKeepsADelayedDomWrite`（300 ms 后才写 DOM 的页面
+不会被提前截断）。两个阈值以可选参数暴露，测试注入小值，生产值不变。
+
+**诚实边界**：这是启发式。若某页面在 400 ms 之后、靠一串「不改 DOM 的定时器」最终产生
+首屏内容，提前收尾会截断它；这类页面在改动前会等到最多 2 s。是"更快但可能更少内容"与
+"更慢但更多内容"的取舍，故 400 ms 下限 + 3 轮窗口 + rAF 不算空闲。
+
+## 内存基线（2026-12，RelWithDebInfo，peak RSS）
+
+| 场景 | peak RSS | CPU | 说明 |
+| --- | --- | --- | --- |
+| `neko_browser --version` | **37.2 MiB** | 0.016 s | 启动地板（QuickJS runtime + 线程池 + 字体库） |
+| 本地 `tests/pages/forms.html` | 64.0 MiB | 0.03 s | 无子资源、无脚本 |
+| https://example.com/ | 79.3 MiB | 0.05 s | 1 个小脚本 + 1 张图 |
+| https://www.baidu.com/ | 123.0 MiB | 0.42 s | 48 请求 / 1.0 MB 载荷 |
+| https://www.bilibili.com/ | **544.5 MiB** | 2.81 s | 首页推荐流（大量封面图） |
+| 本地 12 张 1200×800 PNG（显示 300 px） | 165.0 MiB | 0.19 s | 12×3.84 MiB=46 MiB 解码像素，峰值约 2.2×（并行解码 + 中间缓冲） |
+
+结论（供后续优化定位）：**解码后的图像像素是内存主项**，且按**固有尺寸**保存——
+1200×800 的封面显示成 300 px 时，像素数是需要的 16 倍；bilibili 的 544 MiB 主要来自
+`Page::images_` 中未缩放的 RGBA。下一步（未实现，已记录）：按布局尺寸降采样
+（`SetElementImage` 之后、布局可见时缩一次，用户放大时重新解码）、或让同一 URL 的多个
+元素共享一份像素缓冲（现在 `SetElementImages` 是**逐元素拷贝**）。
+
 ## 每轮 rAF 预算的 A/B（机制已实现，默认关闭）
 
 同一页面交错三次、每档三采样（release，`--raf-per-turn`，0 = 旧行为）：

@@ -1145,6 +1145,13 @@ struct Impl
   // interaction events to decide whether to re-run the style cascade/layout,
   // so on-screen updates from event handlers are reflected promptly.
   bool dom_dirty_ = false;
+  // Monotonic counter bumped by every DOM mutation batch (see MarkDomDirty /
+  // MarkAttrDirty / MarkDomMediaDirty).  Unlike |dom_dirty_| it is not
+  // consumed by TakeDomDirty(), so a caller can observe "did anything change
+  // since I last looked?" without stealing the flag the browser layer needs
+  // (the headless settle loop uses it to stop waiting on pages that only run
+  // polling timers).
+  std::uint64_t dom_mutation_version_ = 0;
   // True additionally when the mutation can change the cascade's outcome
   // (classes, style, structural edits, non-media attributes).  Media-loading
   // attributes (src/srcset/sizes/loading/decoding) only change which bytes an
@@ -1171,6 +1178,7 @@ struct Impl
     dom_dirty_ = true;
     style_dirty_ = true;
     full_restyle_ = true;
+    ++dom_mutation_version_;
     RefreshLiveCollections(mutated);
   }
   // An attribute write with a known name.  Style-only attributes (the
@@ -1190,6 +1198,7 @@ struct Impl
     }
     dom_dirty_ = true;
     style_dirty_ = true;
+    ++dom_mutation_version_;
     if (element != nullptr) {
       style_dirty_roots_.push_back(element);
     }
@@ -1222,7 +1231,12 @@ struct Impl
   void MarkDomMediaDirty(const dom::Node* mutated = nullptr)
   {
     dom_dirty_ = true;
+    ++dom_mutation_version_;
     RefreshLiveCollections(mutated);
+  }
+  std::uint64_t DomMutationVersion() const
+  {
+    return dom_mutation_version_;
   }
   bool TakeDomDirty()
   {

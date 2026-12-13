@@ -147,6 +147,11 @@ void DomBinder::DispatchInputEvent(dom::Element& element)
   impl_->DispatchInputToNode(&element);
 }
 
+std::uint64_t DomBinder::DomMutationVersion() const
+{
+  return impl_->DomMutationVersion();
+}
+
 bool DomBinder::TakeDomDirty()
 {
   return impl_->TakeDomDirty();

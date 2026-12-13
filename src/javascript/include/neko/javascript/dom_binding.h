@@ -587,6 +587,12 @@ public:
   // called (or since the binder was created), clearing the flag.  The browser
   // layer uses it after dispatching user-interaction events to decide whether
   // to re-run the style cascade/layout so event-handler DOM changes appear.
+  // Monotonic DOM mutation counter.  Non-consuming: it keeps increasing while
+  // TakeDomDirty()/TakeStyleDirty() drain the flags, so a caller can tell
+  // "nothing has changed since I last looked" without taking the batch away
+  // from the browser layer.  Used by the headless settle loop.
+  std::uint64_t DomMutationVersion() const;
+
   bool TakeDomDirty();
 
   // Like TakeDomDirty, but only for mutations that can change the cascade

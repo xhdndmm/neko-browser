@@ -288,6 +288,57 @@ TEST(PageScriptsTest, PumpTrackerRecordsEveryTurn)
   EXPECT_GE(turns.turns.longest_ms, 0);
 }
 
+// A page that keeps running callbacks without changing the DOM is polling, not
+// loading: the settle pass must stop instead of burning the whole 2 s budget
+// (baidu.com's setInterval ticker did exactly that, so every --screenshot /
+// --dump-dom paid the full budget).  The iteration count is deterministic, the
+// wall time is not, so only the count is asserted.
+TEST(PageScriptsTest, PumpStopsOnPollingWithoutDomChanges)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(0);
+  base::ThreadPool pool(4);
+  const std::string html = "<!DOCTYPE html><html><head><title>t</title></head><body>"
+                           "<script>window._ticks = 0;"
+                           "setInterval(function () { window._ticks++; }, 5);</script>"
+                           "</body></html>";
+  const std::shared_ptr<javascript::DomBinder> binder = RunScripts(page, html, recorder, pool);
+  ASSERT_NE(binder, nullptr);
+
+  PumpStats turns;
+  // Inject a zero minimum and two idle turns so the count is deterministic
+  // (the production rule waits at least kPumpSettleMinMs, which is wall time).
+  const int iterations = PumpScriptTimersUntilQuiet(*binder,
+                                                    kDefaultPumpIterations,
+                                                    &turns,
+                                                    std::chrono::milliseconds(kPumpTotalBudgetMs),
+                                                    /*settle_min=*/std::chrono::milliseconds(0),
+                                                    /*settle_idle_turns=*/2);
+  EXPECT_LE(iterations, 4); // two polling turns, then the settle check
+  EXPECT_GT(iterations, 0);
+  // It really ran the ticker (i.e. the pass was not cut short by a bug).
+  EXPECT_TRUE(binder->Evaluate("window._ticks > 0").has_value());
+}
+
+// The early settle must not cut off a page whose content appears late in a
+// timer chain: the minimum settle duration keeps waiting through the first
+// few hundred milliseconds, so a DOM write scheduled inside it still lands.
+TEST(PageScriptsTest, EarlySettleKeepsADelayedDomWrite)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(0);
+  base::ThreadPool pool(4);
+  const std::string html = "<!DOCTYPE html><html><head><title>before</title></head><body>"
+                           "<script>setInterval(function () {}, 5);"
+                           "setTimeout(function () { document.title = 'after'; }, 300);</script>"
+                           "</body></html>";
+  const std::shared_ptr<javascript::DomBinder> binder = RunScripts(page, html, recorder, pool);
+  ASSERT_NE(binder, nullptr);
+
+  PumpScriptTimersUntilQuiet(*binder, kDefaultPumpIterations, nullptr);
+  EXPECT_EQ(page.document()->Title(), "after");
+}
+
 // The scripts phase is split into segments because they need different fixes:
 // evaluation (QuickJS), module loading, lifecycle handlers, and the cascade the
 // engine re-runs afterwards.  Times cannot be gated (TESTING.md), so the counts

@@ -277,11 +277,25 @@ inline constexpr int kPumpQuietBudgetMs = 250;
 // would otherwise run every iteration and block the caller for minutes: the
 // iteration cap bounds the work per turn, not the waiting between turns.
 inline constexpr int kPumpTotalBudgetMs = 2000;
+// Early-settle rule: once the pass has run for at least this long, a run of
+// kSettleIdleTurns turns that executed callbacks *without* changing the DOM is
+// treated as polling and ends the pass.  Without it a page with a
+// setInterval(0) ticker (baidu.com runs one) always burns the whole 2 s budget:
+// every turn "runs something", so the existing loop never sees a quiet turn,
+// and the DOM has been final for a second.  rAF turns reset the counter because
+// an animation may well be producing pixels without touching the DOM.
+inline constexpr int kPumpSettleMinMs = 400;
+inline constexpr int kPumpSettleIdleTurns = 3;
 
+// |settle_min| / |settle_idle_turns| control the early-settle rule described
+// above; the defaults are the production values, and tests pass smaller ones so
+// the iteration count they assert is deterministic.
 int PumpScriptTimersUntilQuiet(
     javascript::DomBinder& binder,
     int max_iterations = kDefaultPumpIterations,
     PumpStats* pump_stats = nullptr,
-    std::chrono::milliseconds total_budget = std::chrono::milliseconds(kPumpTotalBudgetMs));
+    std::chrono::milliseconds total_budget = std::chrono::milliseconds(kPumpTotalBudgetMs),
+    std::chrono::milliseconds settle_min = std::chrono::milliseconds(kPumpSettleMinMs),
+    int settle_idle_turns = kPumpSettleIdleTurns);
 
 } // namespace neko::browser

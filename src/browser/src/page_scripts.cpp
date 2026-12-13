@@ -1303,10 +1303,17 @@ void ApplyScriptTimings(const ScriptTimings& timings, LoadPhases& phases)
 int PumpScriptTimersUntilQuiet(javascript::DomBinder& binder,
                                int max_iterations,
                                PumpStats* pump_stats,
-                               std::chrono::milliseconds total_budget)
+                               std::chrono::milliseconds total_budget,
+                               std::chrono::milliseconds settle_min,
+                               int settle_idle_turns)
 {
   constexpr auto kQuietBudget = std::chrono::milliseconds(kPumpQuietBudgetMs);
+  const auto kSettleMin = settle_min;
   const auto pump_start = std::chrono::steady_clock::now();
+  // Mutation version last observed, and how many work-producing turns have run
+  // since the DOM last changed (see kPumpSettleIdleTurns).
+  std::uint64_t last_mutation = binder.DomMutationVersion();
+  int idle_turns = 0;
   int iterations = 0;
   for (; iterations < max_iterations; ++iterations) {
     // A page can keep rescheduling work forever; the iteration cap alone does
@@ -1330,6 +1337,24 @@ int PumpScriptTimersUntilQuiet(javascript::DomBinder& binder,
                   turn);
     }
     if (ran > 0) {
+      // Early settle: a page that keeps running callbacks without changing the
+      // DOM is polling, not loading.  Measure progress by the mutation counter
+      // (non-consuming, so the caller still sees the dirty flags).  The minimum
+      // duration keeps a timer chain that only starts producing content after a
+      // few hundred milliseconds safe.
+      const std::uint64_t mutation = binder.DomMutationVersion();
+      if (mutation != last_mutation) {
+        last_mutation = mutation;
+        idle_turns = 0;
+      } else if (turn.raf == 0) {
+        ++idle_turns;
+      } else {
+        idle_turns = 0; // a frame ran: assume it may be changing pixels
+      }
+      if (idle_turns >= settle_idle_turns &&
+          std::chrono::steady_clock::now() - pump_start >= kSettleMin) {
+        break;
+      }
       continue; // ran something; go round again
     }
     // Nothing was due.  Stop unless a timer is scheduled close enough to now
