@@ -1341,6 +1341,26 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   JS_SetPropertyStr(ctx, connection, "rtt", JS_NewInt32(ctx, 50));
   JS_SetPropertyStr(ctx, connection, "saveData", JS_FALSE);
   JS_SetPropertyStr(ctx, navigator, "connection", connection);
+  // Fingerprint-coherent extras (Chrome desktop values): webdriver false
+  // (not automation-driven), deviceMemory 8, getBattery resolving a
+  // discharging battery at full charge.  Absence of any of these is a
+  // headless tell Baidu/Bilibili collectors check.
+  JS_SetPropertyStr(ctx, navigator, "webdriver", JS_FALSE);
+  JS_SetPropertyStr(ctx, navigator, "deviceMemory", JS_NewInt32(ctx, 8));
+  {
+    auto get_battery = [](JSContext* inner_ctx,
+                          JSValueConst /*this_val*/,
+                          int /*argc*/,
+                          JSValueConst* /*argv*/) -> JSValue {
+      JSValue battery = JS_NewObject(inner_ctx);
+      JS_SetPropertyStr(inner_ctx, battery, "charging", JS_FALSE);
+      JS_SetPropertyStr(inner_ctx, battery, "chargingTime", JS_NewFloat64(inner_ctx, 0));
+      JS_SetPropertyStr(inner_ctx, battery, "dischargingTime", JS_NewFloat64(inner_ctx, 0));
+      JS_SetPropertyStr(inner_ctx, battery, "level", JS_NewFloat64(inner_ctx, 1.0));
+      return ResolvePromise(inner_ctx, battery);
+    };
+    JS_SetPropertyStr(ctx, navigator, "getBattery", JS_NewCFunction(ctx, get_battery, "getBattery", 0));
+  }
 
   JS_SetPropertyStr(ctx, window, "navigator", JS_DupValue(ctx, navigator)); // steals dup
   JS_SetPropertyStr(ctx, global, "navigator", navigator);                   // steals
@@ -1524,6 +1544,34 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   // `new Audio` at module init).
   InstallAudioGlobal(ctx, *this);
   InstallMediaSourceGlobal(ctx, *this);
+  {
+    // Notification (Notifications API): constructor + permission statics.
+    // Nothing is ever shown (no OS integration); permission stays "denied"
+    // like a fresh Chrome profile that never granted it.
+    auto notification_ctor = [](JSContext* inner_ctx,
+                                JSValueConst /*new_target*/,
+                                int /*argc*/,
+                                JSValueConst* /*argv*/) -> JSValue {
+      JSValue object = JS_NewObject(inner_ctx);
+      return object;
+    };
+    JSValue notification = JS_NewCFunction2(
+        ctx, notification_ctor, "Notification", 1, JS_CFUNC_constructor, 0);
+    JS_SetPropertyStr(ctx, notification, "permission", JS_NewString(ctx, "denied"));
+    JS_SetPropertyStr(ctx, notification, "maxActions", JS_NewInt32(ctx, 0));
+    auto request_permission = [](JSContext* inner_ctx,
+                                 JSValueConst /*this_val*/,
+                                 int /*argc*/,
+                                 JSValueConst* /*argv*/) -> JSValue {
+      return ResolvePromise(inner_ctx, JS_NewString(inner_ctx, "denied"));
+    };
+    JS_SetPropertyStr(ctx,
+                      notification,
+                      "requestPermission",
+                      JS_NewCFunction(ctx, request_permission, "requestPermission", 0));
+    JS_SetPropertyStr(ctx, window, "Notification", JS_DupValue(ctx, notification));
+    JS_SetPropertyStr(ctx, global, "Notification", notification);
+  }
   // HTMLMediaElement capability surface: canPlayType/load are probed by
   // every player (Bilibili gates <video> creation on them).  play()/pause()
   // already live on the element prototype via ElementPlayVideo.

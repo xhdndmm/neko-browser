@@ -231,7 +231,7 @@ const char* NavigatorPlatform()
 #elif defined(__APPLE__)
   return "MacIntel";
 #else
-  return "Linux";
+  return "Linux x86_64";
 #endif
 }
 

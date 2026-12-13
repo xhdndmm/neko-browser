@@ -3473,6 +3473,10 @@ TEST_F(DomBinderTest, NavigatorGlobal)
       "return b.length === 3 && b[1].brand === 'Chromium' && b[1].version === '131'; })()"));
   EXPECT_TRUE(EvalBool("navigator.onLine === true"));
   EXPECT_TRUE(EvalBool("navigator.cookieEnabled === true"));
+  EXPECT_TRUE(EvalBool("navigator.webdriver === false"));
+  EXPECT_TRUE(EvalBool("navigator.deviceMemory === 8"));
+  EXPECT_TRUE(EvalBool("typeof navigator.getBattery === 'function'"));
+  EXPECT_TRUE(EvalBool("typeof Notification === 'function' && Notification.permission === 'denied'"));
   EXPECT_TRUE(EvalNumber("navigator.hardwareConcurrency") >= 1.0);
   // Web APIs pages feature-detect: these exist as documented stubs (see the
   // compatibility matrix), so feature detection takes the supported branch.
