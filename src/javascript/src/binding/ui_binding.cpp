@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <quickjs.h>
@@ -2333,8 +2334,33 @@ JSValue SourceBufferAppendBuffer(JSContext* ctx, JSValueConst this_val, int argc
     url = ArgString(ctx, direct, &ok);
     JS_FreeValue(ctx, direct);
   }
+  int appended = 0;
   if (ok && impl->apis.mse_append) {
-    (void)impl->apis.mse_append(url, bytes);
+    appended = impl->apis.mse_append(url, bytes);
+  }
+  if (appended >= 2) {
+    // Frames decoded and attached: advance the element like a real load
+    // (players gate on loadedmetadata/canplay; readyState was previously
+    // a static 4 with no events, so dash.js never finished attaching).
+    // Find the bound element by src in this document.
+    std::function<void(const dom::Node&)> walk = [&](const dom::Node& node) {
+      if (node.node_type() == dom::NodeType::kElement) {
+        const auto& element = static_cast<const dom::Element&>(node);
+        if ((element.tag_name() == "video" || element.tag_name() == "audio") &&
+            element.GetAttribute("src") == url) {
+          JSValue wrap = impl->WrapNode(const_cast<dom::Element*>(&element));
+          JS_SetPropertyStr(ctx, wrap, "readyState", JS_NewInt32(ctx, 4));
+          MseDispatchEvent(ctx, wrap, "loadedmetadata");
+          MseDispatchEvent(ctx, wrap, "canplay");
+          MseDispatchEvent(ctx, wrap, "canplaythrough");
+          JS_FreeValue(ctx, wrap);
+        }
+      }
+      for (const dom::Node* child : node.ChildNodes()) {
+        walk(*child);
+      }
+    };
+    walk(impl->document);
   }
   JS_SetPropertyStr(ctx, this_val, "updating", JS_FALSE);
   MseDispatchEvent(ctx, this_val, "updateend");

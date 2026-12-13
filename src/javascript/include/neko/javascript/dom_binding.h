@@ -179,8 +179,11 @@ struct PageApis
   // element currently playing |object_url| (the URL.createObjectURL result
   // derived from a MediaSource).  |data| is one appended segment (init or
   // media segment); the browser layer decodes what it can and paints the
-  // first frame.  Returns false when no element is bound to the URL.
-  std::function<bool(const std::string& object_url, std::string_view data)> mse_append;
+  // first frame.  Returns 2 when frames were decoded and attached (the JS
+  // layer then fires loadedmetadata/canplay on the element), 1 when the
+  // data was buffered but no frames decoded yet, 0 when no element is
+  // bound to the URL.
+  std::function<int(const std::string& object_url, std::string_view data)> mse_append;
 
   // HTMLCanvasElement 2D backing store. The JavaScript layer owns the 2D
   // context state; the renderer owns and paints the actual RGBA pixels.

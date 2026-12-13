@@ -817,7 +817,7 @@ RunPageScripts(renderer::Page& page,
   // element's frames so the player paints and its readyState advances.
   // A fragmented MP4 needs init+media segments concatenated to demux --
   // the accumulator provides exactly that byte stream.
-  apis.mse_append = [&page](const std::string& object_url, std::string_view data) -> bool {
+  apis.mse_append = [&page](const std::string& object_url, std::string_view data) -> int {
     static thread_local std::map<std::string, std::string> buffers;
     static thread_local std::map<std::string, const dom::Element*> bound;
     // Find the media element currently bound to this object URL.
@@ -856,7 +856,7 @@ RunPageScripts(renderer::Page& page,
       }
     }
     if (target == nullptr || !page.ContainsElement(target)) {
-      return false;
+      return 0;
     }
     bound[object_url] = target;
     std::string& buffer = buffers[object_url];
@@ -867,7 +867,7 @@ RunPageScripts(renderer::Page& page,
     auto clip = media::DecodeVideo(buffer, 240, 32LL * 1024 * 1024);
     if (!clip || clip.value().frames.empty()) {
       // Init segment alone (or a mid-stream fragment) has no frames yet.
-      return true;
+      return 1;
     }
     auto frames = std::make_shared<std::vector<image::Image>>();
     frames->reserve(clip.value().frames.size());
@@ -880,7 +880,7 @@ RunPageScripts(renderer::Page& page,
     strip.loop = false;
     const image::Image first_frame = (*strip.frames)[0];
     page.SetElementVideo(target, first_frame, std::move(strip), false);
-    return true;
+    return 2;
   };
   apis.canvas_fill_rect = [&page](const dom::Element& element,
                                   double x,
