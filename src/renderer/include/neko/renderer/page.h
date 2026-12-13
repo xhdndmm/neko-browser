@@ -456,7 +456,12 @@ private:
   style::StyleEngine styles_;
   std::unique_ptr<layout::LayoutBox> root_;
   float viewport_width_ = 800;
-  float viewport_height_ = 0;
+  // The engine default (headless tools, tests) must be non-zero from the
+  // start: page scripts read viewport_css_height() for window.innerHeight /
+  // vh units / IntersectionObserver before the first frame lays the page out,
+  // and a zero height here used to poison the whole load (innerHeight 0,
+  // IO band empty, lazy loading never triggered).
+  float viewport_height_ = 600;
   // The scroll offset of the last rendered frame (every Rasterize* path
   // records its |y_offset| here).  Hit-testing and element geometry use it to
   // align position: fixed boxes — laid out at their scroll-0 viewport

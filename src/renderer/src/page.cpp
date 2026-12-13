@@ -790,7 +790,9 @@ std::unique_lock<std::recursive_mutex> Page::AcquireDomLock()
 void Page::Layout(float viewport_width, float viewport_height)
 {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
-  LayoutLocked(viewport_width, viewport_height);
+  // A 0 height means "keep the current/default height" (the header default):
+  // zeroing it here used to make window.innerHeight 0 for the whole load.
+  LayoutLocked(viewport_width, viewport_height > 0 ? viewport_height : viewport_height_);
 }
 
 void Page::LayoutLocked(float viewport_width, float viewport_height, bool apply_styles)

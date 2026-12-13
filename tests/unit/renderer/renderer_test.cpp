@@ -46,6 +46,21 @@ TEST(PageTest, LayoutAndDump)
   EXPECT_NE(dump.find("<div>"), std::string::npos);
 }
 
+// Page scripts read the viewport (window.innerHeight, vh units,
+// IntersectionObserver) before the first frame lays the page out.  The
+// engine-default height must be non-zero from construction: Layout(width)
+// with the default 0 height used to report innerHeight 0 for the whole load.
+TEST(PageTest, DefaultViewportHeightIsNonZeroBeforeLayout)
+{
+  Page page;
+  EXPECT_GT(page.viewport_css_height(), 0.0F);
+  EXPECT_GT(page.viewport_css_width(), 0.0F);
+  ASSERT_TRUE(page.LoadHtml("<body><div>text</div></body>").has_value());
+  EXPECT_GT(page.viewport_css_height(), 0.0F);
+  page.Layout(800);
+  EXPECT_GT(page.viewport_css_height(), 0.0F);
+}
+
 // Web-font fetch claims are per-document and one-shot: the post-script
 // stylesheet pass re-runs the same @font-face scan, and a URL that already
 // failed (jd.com's fonts live on a host whose DNS record is gone) must not be
