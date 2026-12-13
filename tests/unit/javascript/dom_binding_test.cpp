@@ -3380,8 +3380,11 @@ TEST_F(DomBinderTest, NavigatorGlobal)
   // base::GetUserAgent) so servers serve full content.
   const std::string ua = EvalString("navigator.userAgent");
   EXPECT_EQ(ua, EvalString("window.navigator.userAgent"));
-  EXPECT_NE(ua.find("NekoBrowser/"), std::string::npos);
+  // Frozen Chromium 131 desktop UA (GetUserAgent): full form, no custom token.
   EXPECT_NE(ua.find("Mozilla/5.0"), std::string::npos);
+  EXPECT_NE(ua.find("AppleWebKit/537.36"), std::string::npos);
+  EXPECT_NE(ua.find("Chrome/131.0.0.0 Safari/537.36"), std::string::npos);
+  EXPECT_EQ(ua.find("NekoBrowser"), std::string::npos);
   EXPECT_TRUE(EvalBool("navigator === window.navigator"));
   EXPECT_TRUE(EvalBool("navigator instanceof Navigator"));
   EXPECT_TRUE(
@@ -3389,8 +3392,16 @@ TEST_F(DomBinderTest, NavigatorGlobal)
                "Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages'); "
                "return typeof descriptor.get === 'function' && descriptor.set === undefined "
                "    && !Object.prototype.hasOwnProperty.call(navigator, 'languages'); })()"));
-  EXPECT_EQ(EvalString("navigator.language"), "en-US");
-  EXPECT_EQ(EvalString("navigator.languages.join(',')"), "en-US");
+  EXPECT_EQ(EvalString("navigator.language"), "zh-CN");
+  EXPECT_EQ(EvalString("navigator.languages.join(',')"), "zh-CN,en");
+  EXPECT_EQ(EvalString("navigator.vendor"), "Google Inc.");
+  EXPECT_TRUE(EvalBool("navigator.maxTouchPoints === 0"));
+  EXPECT_TRUE(EvalBool("navigator.hardwareConcurrency >= 1 && navigator.hardwareConcurrency <= 16"));
+  EXPECT_TRUE(EvalBool("!!navigator.userAgentData"));
+  EXPECT_TRUE(EvalBool("navigator.userAgentData.mobile === false"));
+  EXPECT_TRUE(EvalBool(
+      "(function(){ var b = navigator.userAgentData.brands; "
+      "return b.length === 3 && b[1].brand === 'Chromium' && b[1].version === '131'; })()"));
   EXPECT_TRUE(EvalBool("navigator.onLine === true"));
   EXPECT_TRUE(EvalBool("navigator.cookieEnabled === true"));
   EXPECT_TRUE(EvalNumber("navigator.hardwareConcurrency") >= 1.0);
@@ -5273,7 +5284,9 @@ TEST_F(DomBinderTest, PerformanceClearMarksAndMeasures)
 TEST_F(DomBinderTest, NavigatorAppVersionIsAString)
 {
   EXPECT_TRUE(EvalBool("typeof navigator.appVersion === 'string'"));
-  EXPECT_EQ(EvalString("navigator.appVersion"), EvalString("navigator.userAgent"));
+  // Chromium strips the leading "Mozilla/" token for appVersion.
+  EXPECT_EQ(EvalString("navigator.appVersion"),
+            EvalString("navigator.userAgent.replace(/^Mozilla\\//, '')"));
   EXPECT_TRUE(EvalBool("navigator.appVersion.split(';').length >= 1"));
 }
 

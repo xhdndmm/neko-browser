@@ -23,11 +23,11 @@ std::string_view GetVersionTriple();
 std::string_view GetProjectName();
 
 // The User-Agent string sent on network requests and exposed to scripts via
-// navigator.userAgent.  It follows the conventional browser UA format that
-// web servers use to decide what content to serve: a bare "neko-browser/0.1.0"
-// UA makes many sites (e.g. Baidu) treat the engine as a bot and respond with
-// a reduced or script-redirect page.  The trailing NekoBrowser token keeps
-// requests identifiable.
+// navigator.userAgent.  It is a frozen Chromium 131 desktop UA per OS:
+// servers (Baidu/Bilibili in particular) branch on the UA and serve reduced
+// or bot content to unknown tokens like a bare "NekoBrowser/x.y.z", while
+// the full Chromium form gets the desktop page.  Keep it consistent with
+// navigator.userAgentData brands and navigator.platform/vendor.
 std::string_view GetUserAgent();
 
 } // namespace neko::base

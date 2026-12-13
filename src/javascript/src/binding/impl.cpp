@@ -1035,12 +1035,15 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
     JS_SetPropertyStr(ctx, global, "Intl", intl);
   }
 
-  // navigator: engine identity.  The UA matches what the network stack sends;
-  // the rest are documented defaults (the browser UI language is not wired
-  // yet).  Exposed on both the global scope and the window.
+  // navigator: engine identity.  The UA matches what the network stack sends
+  // (base::GetUserAgent, a frozen Chromium 131 desktop UA); platform/vendor/
+  // languages/userAgentData must agree with it or fingerprint checks flag
+  // the mismatch (Baidu/Bilibili collect exactly these).  Exposed on both
+  // the global scope and the window.
   JSValue navigator_proto = JS_NewObject(ctx);
   JSValue languages = JS_NewArray(ctx);
-  JS_SetPropertyUint32(ctx, languages, 0, JS_NewString(ctx, "en-US")); // steals
+  JS_SetPropertyUint32(ctx, languages, 0, JS_NewString(ctx, "zh-CN")); // steals
+  JS_SetPropertyUint32(ctx, languages, 1, JS_NewString(ctx, "en"));    // steals
   JS_SetPropertyStr(ctx, navigator_proto, "__nekoNavigatorLanguages", languages);
   DefineGeneratedImplNavigatorProto(ctx, navigator_proto);
 
@@ -1051,17 +1054,92 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   JS_FreeValue(ctx, navigator_proto);
   const std::string user_agent = std::string(base::GetUserAgent());
   JS_SetPropertyStr(ctx, navigator, "userAgent", JS_NewString(ctx, user_agent.c_str()));
-  JS_SetPropertyStr(ctx, navigator, "appVersion", JS_NewString(ctx, user_agent.c_str()));
+  {
+    // appVersion drops the leading "Mozilla/" token in Chromium.
+    std::string app_version = user_agent;
+    if (app_version.rfind("Mozilla/", 0) == 0) {
+      app_version.erase(0, 8);
+    }
+    JS_SetPropertyStr(ctx, navigator, "appVersion", JS_NewString(ctx, app_version.c_str()));
+  }
   JS_SetPropertyStr(ctx, navigator, "platform", JS_NewString(ctx, NavigatorPlatform()));
-  JS_SetPropertyStr(ctx, navigator, "language", JS_NewString(ctx, "en-US"));
+  JS_SetPropertyStr(ctx, navigator, "language", JS_NewString(ctx, "zh-CN"));
   JS_SetPropertyStr(ctx, navigator, "onLine", JS_TRUE);
   JS_SetPropertyStr(ctx, navigator, "cookieEnabled", JS_TRUE);
+  // Cap the reported core count: exposing the host's full count (32 here)
+  // is a fingerprint outlier.  Chromium reports the logical cores; 16 is a
+  // common desktop ceiling and never exceeds the host count.
   const unsigned cores = std::thread::hardware_concurrency();
-  JS_SetPropertyStr(ctx,
-                    navigator,
-                    "hardwareConcurrency",
-                    JS_NewInt32(ctx, static_cast<int>(std::max(1u, cores))));
-  JS_SetPropertyStr(ctx, navigator, "vendor", JS_NewString(ctx, ""));
+  const unsigned reported_cores = std::min(16u, std::max(1u, cores));
+  JS_SetPropertyStr(
+      ctx, navigator, "hardwareConcurrency", JS_NewInt32(ctx, static_cast<int>(reported_cores)));
+  JS_SetPropertyStr(ctx, navigator, "maxTouchPoints", JS_NewInt32(ctx, 0));
+  JS_SetPropertyStr(ctx, navigator, "vendor", JS_NewString(ctx, "Google Inc."));
+  {
+    // navigator.userAgentData (UA Client Hints): the brands must match the
+    // frozen Chrome version in GetUserAgent().  GREASE brand included like
+    // real Chromium; getHighEntropyValues resolves with the low-entropy set.
+    JSValue brands = JS_NewArray(ctx);
+    const char* brand_list[][2] = {{"Not_A Brand", "24"},
+                                   {"Chromium", "131"},
+                                   {"Google Chrome", "131"}};
+    for (int i = 0; i < 3; ++i) {
+      JSValue entry = JS_NewObject(ctx);
+      JS_SetPropertyStr(ctx, entry, "brand", JS_NewString(ctx, brand_list[i][0]));
+      JS_SetPropertyStr(ctx, entry, "version", JS_NewString(ctx, brand_list[i][1]));
+      JS_SetPropertyUint32(ctx, brands, static_cast<uint32_t>(i), entry);
+    }
+#if defined(_WIN32)
+    const char* ua_platform = "Windows";
+#elif defined(__APPLE__)
+    const char* ua_platform = "macOS";
+#else
+    const char* ua_platform = "Linux";
+#endif
+    JSValue ua_data = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, ua_data, "brands", JS_DupValue(ctx, brands));
+    JS_SetPropertyStr(ctx, ua_data, "mobile", JS_FALSE);
+    JS_SetPropertyStr(ctx, ua_data, "platform", JS_NewString(ctx, ua_platform));
+    // The brands array outlives this block via a shared copy owned by the
+    // callbacks; written without a stateful function object (JS_NewCFunction
+    // takes a plain function pointer), so the hints are rebuilt from the
+    // frozen brand table instead of retaining a JSValue.
+    auto ua_high_entropy = [](JSContext* inner_ctx,
+                              JSValueConst /*this_val*/,
+                              int /*argc*/,
+                              JSValueConst* /*argv*/) -> JSValue {
+      const char* list[][2] = {{"Not_A Brand", "24"}, {"Chromium", "131"}, {"Google Chrome", "131"}};
+      JSValue full = JS_NewArray(inner_ctx);
+      for (int i = 0; i < 3; ++i) {
+        JSValue entry = JS_NewObject(inner_ctx);
+        JS_SetPropertyStr(inner_ctx, entry, "brand", JS_NewString(inner_ctx, list[i][0]));
+        JS_SetPropertyStr(inner_ctx, entry, "version", JS_NewString(inner_ctx, list[i][1]));
+        JS_SetPropertyUint32(inner_ctx, full, static_cast<uint32_t>(i), entry);
+      }
+      JSValue hints = JS_NewObject(inner_ctx);
+      JS_SetPropertyStr(inner_ctx, hints, "brands", JS_DupValue(inner_ctx, full));
+      JS_SetPropertyStr(inner_ctx, hints, "fullVersionList", full);
+#if defined(_WIN32)
+      const char* plat = "Windows";
+#elif defined(__APPLE__)
+      const char* plat = "macOS";
+#else
+      const char* plat = "Linux";
+#endif
+      JS_SetPropertyStr(inner_ctx, hints, "platform", JS_NewString(inner_ctx, plat));
+      JS_SetPropertyStr(inner_ctx, hints, "platformVersion", JS_NewString(inner_ctx, ""));
+      JS_SetPropertyStr(inner_ctx, hints, "architecture", JS_NewString(inner_ctx, "x86"));
+      JS_SetPropertyStr(inner_ctx, hints, "bitness", JS_NewString(inner_ctx, "64"));
+      JS_SetPropertyStr(inner_ctx, hints, "model", JS_NewString(inner_ctx, ""));
+      JS_SetPropertyStr(inner_ctx, hints, "mobile", JS_FALSE);
+      return ResolvePromise(inner_ctx, hints);
+    };
+    JS_SetPropertyStr(
+        ctx, ua_data, "getHighEntropyValues", JS_NewCFunction(ctx, ua_high_entropy, "getHighEntropyValues", 1));
+    JS_SetPropertyStr(ctx, ua_data, "toJSON", JS_NewCFunction(ctx, ua_high_entropy, "toJSON", 0));
+    JS_SetPropertyStr(ctx, navigator, "userAgentData", ua_data);
+    JS_FreeValue(ctx, brands);
+  }
   JSValue mime_types = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, mime_types, "length", JS_NewInt32(ctx, 0));
   auto return_null = [](JSContext* /*inner_ctx*/,
