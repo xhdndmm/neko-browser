@@ -175,6 +175,13 @@ struct PageApis
   std::function<std::optional<double>(const dom::Element&)> video_current_time;
   std::function<bool(const dom::Element&)> video_paused;
 
+  // Media Source Extensions: attach decoded segments to the <video>/<audio>
+  // element currently playing |object_url| (the URL.createObjectURL result
+  // derived from a MediaSource).  |data| is one appended segment (init or
+  // media segment); the browser layer decodes what it can and paints the
+  // first frame.  Returns false when no element is bound to the URL.
+  std::function<bool(const std::string& object_url, std::string_view data)> mse_append;
+
   // HTMLCanvasElement 2D backing store. The JavaScript layer owns the 2D
   // context state; the renderer owns and paints the actual RGBA pixels.
   std::function<void(

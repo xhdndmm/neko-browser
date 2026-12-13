@@ -1223,9 +1223,27 @@ TEST_F(DomBinderTest, MediaCanPlayTypeAndMseProbe)
   EXPECT_EQ(EvalString("document.createElement('video').canPlayType('application/octet-stream')"), "");
   EXPECT_TRUE(EvalBool("typeof document.createElement('video').load === 'function'"));
   EXPECT_TRUE(EvalBool("(function(){ var v = document.createElement('video'); v.load(); return true; })()"));
-  EXPECT_TRUE(EvalBool("typeof window.MediaSource === 'object'"));
+  EXPECT_TRUE(EvalBool("typeof window.MediaSource === 'function'"));
   EXPECT_TRUE(EvalBool("window.MediaSource.isTypeSupported('video/mp4; codecs=\"avc1.42E01E\"')"));
   EXPECT_TRUE(EvalBool("!window.MediaSource.isTypeSupported('application/octet-stream')"));
+  // Minimal MSE flow: construct, addSourceBuffer, createObjectURL, append.
+  EXPECT_TRUE(EvalBool(
+      "(function(){"
+      " var ms = new MediaSource();"
+      " if (ms.readyState !== 'open') return false;"
+      " var sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.64001F, mp4a.40.2\"');"
+      " if (!sb || typeof sb.appendBuffer !== 'function') return false;"
+      " var url = URL.createObjectURL(ms);"
+      " if (typeof url !== 'string' || url.indexOf('blob:') !== 0) return false;"
+      " var v = document.createElement('video'); v.src = url;"
+      " var ended = false; sb.addEventListener ? null : null;"
+      " sb.appendBuffer(new Uint8Array([0,0,0,1]));"
+      " ms.endOfStream();"
+      " return ms.readyState === 'ended';"
+      "})()"));
+  EXPECT_TRUE(EvalBool(
+      "(function(){ try { new MediaSource().addSourceBuffer('application/octet-stream');"
+      " return false; } catch (e) { return true; } })()"));
 }
 
 TEST_F(DomBinderTest, HtmlIFrameElementReflectsSrcAndSrcDoc)

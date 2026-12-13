@@ -2244,13 +2244,174 @@ JSValue MediaSourceIsTypeSupported(JSContext* ctx,
   return JS_NewBool(ctx, MediaTypeSupportedByMse(mime) ? 1 : 0);
 }
 
+namespace {
+
+// One MediaSource instance's state, kept on the JS object as hidden fields
+// (the binding style used by the navigator stubs).  Segments are forwarded
+// verbatim to PageApis::mse_append, which accumulates and decodes them.
+// Fire a fire-and-forget event on a plain JS object (MediaSource /
+// SourceBuffer are not DOM nodes, so Impl::DispatchToNode does not apply).
+// Calls the object's dispatchEvent() when present (EventTarget listeners
+// included), else the on<type> handler property.
+void MseDispatchEvent(JSContext* ctx, JSValueConst target, const char* type)
+{
+  Impl* impl = ImplFor(ctx, target);
+  if (impl == nullptr) {
+    return;
+  }
+  JSValue event = impl->MakeEvent(type, false, false);
+  JSValue dispatch = JS_GetPropertyStr(ctx, target, "dispatchEvent");
+  if (JS_IsFunction(ctx, dispatch)) {
+    JSValue result = JS_Call(ctx, dispatch, target, 1, &event);
+    if (JS_IsException(result)) {
+      JS_FreeValue(ctx, JS_GetException(ctx));
+    } else {
+      JS_FreeValue(ctx, result);
+    }
+  } else {
+    std::string handler_name = std::string("on") + type;
+    JSValue handler = JS_GetPropertyStr(ctx, target, handler_name.c_str());
+    if (JS_IsFunction(ctx, handler)) {
+      JSValue result = JS_Call(ctx, handler, target, 1, &event);
+      if (JS_IsException(result)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+      } else {
+        JS_FreeValue(ctx, result);
+      }
+    }
+    JS_FreeValue(ctx, handler);
+  }
+  JS_FreeValue(ctx, dispatch);
+  JS_FreeValue(ctx, event);
+}
+
+JSValue SourceBufferAppendBuffer(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  Impl* impl = ImplFor(ctx, this_val);
+  if (impl == nullptr) {
+    return JS_ThrowTypeError(ctx, "no page runtime");
+  }
+  if (argc < 1) {
+    return JS_UNDEFINED;
+  }
+  // Extract bytes: normalize ArrayBuffer / TypedArray / DataView to a
+  // Uint8Array view, then copy through the indexed accessor.
+  std::string bytes;
+  JSValue global = JS_GetGlobalObject(ctx);
+  JSValue ctor = JS_GetPropertyStr(ctx, global, "Uint8Array");
+  JSValue view_args[1] = {argv[0]};
+  JSValue view = JS_Call(ctx, ctor, global, 1, view_args);
+  JS_FreeValue(ctx, ctor);
+  JS_FreeValue(ctx, global);
+  if (!JS_IsException(view)) {
+    JSValue length_value = JS_GetPropertyStr(ctx, view, "length");
+    std::int64_t length = 0;
+    (void)JS_ToInt64(ctx, &length, length_value);
+    JS_FreeValue(ctx, length_value);
+    if (length > 0 && length < (64LL << 20)) {
+      bytes.resize(static_cast<std::size_t>(length));
+      for (std::int64_t i = 0; i < length; ++i) {
+        JSValue item = JS_GetPropertyUint32(ctx, view, static_cast<uint32_t>(i));
+        std::int64_t value = 0;
+        (void)JS_ToInt64(ctx, &value, item);
+        JS_FreeValue(ctx, item);
+        bytes[static_cast<std::size_t>(i)] = static_cast<char>(value & 0xFF);
+      }
+    }
+    JS_FreeValue(ctx, view);
+  } else {
+    JS_FreeValue(ctx, JS_GetException(ctx));
+  }
+  JSValue owner = JS_GetPropertyStr(ctx, this_val, "__nekoMseOwner");
+  JSValue url_value = JS_GetPropertyStr(ctx, owner, "__nekoMseUrl");
+  JS_FreeValue(ctx, owner);
+  bool ok = false;
+  std::string url = ArgString(ctx, url_value, &ok);
+  JS_FreeValue(ctx, url_value);
+  if (!ok || url.empty()) {
+    JSValue direct = JS_GetPropertyStr(ctx, this_val, "__nekoMseUrl");
+    url = ArgString(ctx, direct, &ok);
+    JS_FreeValue(ctx, direct);
+  }
+  if (ok && impl->apis.mse_append) {
+    (void)impl->apis.mse_append(url, bytes);
+  }
+  JS_SetPropertyStr(ctx, this_val, "updating", JS_FALSE);
+  MseDispatchEvent(ctx, this_val, "updateend");
+  return JS_UNDEFINED;
+}
+
+JSValue SourceBufferChangeType(JSContext* /*ctx*/, JSValueConst /*this_val*/, int /*argc*/, JSValueConst* /*argv*/)
+{
+  return JS_UNDEFINED;
+}
+
+JSValue MediaSourceAddSourceBuffer(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  if (argc < 1) {
+    return JS_ThrowTypeError(ctx, "addSourceBuffer requires a mime type");
+  }
+  bool ok = false;
+  const std::string mime = ArgString(ctx, argv[0], &ok);
+  if (!ok) {
+    return JS_EXCEPTION;
+  }
+  if (!MediaTypeSupportedByMse(mime)) {
+    return JS_ThrowTypeError(ctx, "unsupported mime type for SourceBuffer");
+  }
+  JSValue buffer = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, buffer, "mimeType", JS_NewString(ctx, mime.c_str()));
+  JS_SetPropertyStr(ctx, buffer, "updating", JS_FALSE);
+  JS_SetPropertyStr(ctx, buffer, "buffered", JS_NewObject(ctx));
+  // Live owner reference: the object URL is minted by createObjectURL AFTER
+  // addSourceBuffer usually runs, so appendBuffer must read it lazily.
+  JS_SetPropertyStr(ctx, buffer, "__nekoMseOwner", JS_DupValue(ctx, this_val));
+  JS_SetPropertyStr(ctx, buffer, "__nekoMseUrl", JS_NewString(ctx, ""));
+  JS_SetPropertyStr(
+      ctx, buffer, "appendBuffer", JS_NewCFunction(ctx, SourceBufferAppendBuffer, "appendBuffer", 1));
+  JS_SetPropertyStr(
+      ctx, buffer, "remove", JS_NewCFunction(ctx, SourceBufferChangeType, "remove", 2));
+  JS_SetPropertyStr(
+      ctx, buffer, "changeType", JS_NewCFunction(ctx, SourceBufferChangeType, "changeType", 1));
+  JS_SetPropertyStr(ctx, buffer, "abort", JS_NewCFunction(ctx, SourceBufferChangeType, "abort", 0));
+  return buffer;
+}
+
+JSValue MediaSourceEndOfStream(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
+{
+  JS_SetPropertyStr(ctx, this_val, "readyState", JS_NewString(ctx, "ended"));
+  MseDispatchEvent(ctx, this_val, "sourceclose");
+  return JS_UNDEFINED;
+}
+
+JSValue MediaSourceConstructor(JSContext* ctx, JSValueConst /*new_target*/, int /*argc*/, JSValueConst* /*argv*/)
+{
+  JSValue object = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, object, "readyState", JS_NewString(ctx, "open"));
+  JS_SetPropertyStr(ctx, object, "duration", JS_NewFloat64(ctx, std::nan("")));
+  JS_SetPropertyStr(ctx, object, "sourceBuffers", JS_NewArray(ctx));
+  JS_SetPropertyStr(ctx, object, "activeSourceBuffers", JS_NewArray(ctx));
+  JS_SetPropertyStr(
+      ctx, object, "addSourceBuffer", JS_NewCFunction(ctx, MediaSourceAddSourceBuffer, "addSourceBuffer", 1));
+  JS_SetPropertyStr(
+      ctx, object, "endOfStream", JS_NewCFunction(ctx, MediaSourceEndOfStream, "endOfStream", 0));
+  JS_SetPropertyStr(ctx, object, "__nekoMseUrl", JS_NewString(ctx, ""));
+  return object;
+}
+
+} // namespace
+
 void InstallMediaSourceGlobal(JSContext* ctx, Impl& /*impl*/)
 {
   JSValue global = JS_GetGlobalObject(ctx);
-  JSValue media_source = JS_NewObject(ctx);
+  JSValue media_source_ctor =
+      JS_NewCFunction2(ctx, MediaSourceConstructor, "MediaSource", 0, JS_CFUNC_constructor, 0);
+  JSValue media_source_proto = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, media_source_proto, "constructor", JS_DupValue(ctx, media_source_ctor));
+  JS_SetPropertyStr(ctx, media_source_ctor, "prototype", media_source_proto);
   JS_SetPropertyStr(
-      ctx, media_source, "isTypeSupported", JS_NewCFunction(ctx, MediaSourceIsTypeSupported, "isTypeSupported", 1));
-  JS_SetPropertyStr(ctx, global, "MediaSource", media_source);
+      ctx, media_source_ctor, "isTypeSupported", JS_NewCFunction(ctx, MediaSourceIsTypeSupported, "isTypeSupported", 1));
+  JS_SetPropertyStr(ctx, global, "MediaSource", media_source_ctor);
   JS_FreeValue(ctx, global);
 }
 

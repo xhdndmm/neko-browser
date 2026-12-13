@@ -292,6 +292,16 @@ JSValue UrlCreateObjectUrl(JSContext* ctx, JSValueConst /*this_val*/, int argc, 
   }
   static std::atomic<uint64_t> next_id{1};
   const std::string value = "blob:neko/" + std::to_string(next_id.fetch_add(1));
+  // MediaSource is not a Blob but takes the same path (MSE spec: the
+  // MediaSource object URL identifies the source the <video> plays).
+  // Record the minted URL on the object so its SourceBuffers know where
+  // to forward appended segments (ui_binding.cpp MSE layer).
+  JSValue mse_url = JS_GetPropertyStr(ctx, argv[0], "__nekoMseUrl");
+  const bool is_media_source = JS_IsString(mse_url);
+  JS_FreeValue(ctx, mse_url);
+  if (is_media_source) {
+    JS_SetPropertyStr(ctx, argv[0], "__nekoMseUrl", JS_NewString(ctx, value.c_str()));
+  }
   return JS_NewString(ctx, value.c_str());
 }
 

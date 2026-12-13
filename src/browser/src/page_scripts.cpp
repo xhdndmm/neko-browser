@@ -15,6 +15,7 @@
 #include "neko/base/string_util.h"
 #include "neko/css/stylesheet.h"
 #include "neko/javascript/import_map.h"
+#include "neko/media/video.h"
 #include "neko/security/site.h"
 #include "neko/style/computed_style.h"
 #include "neko/url/url.h"
@@ -809,6 +810,77 @@ RunPageScripts(renderer::Page& page,
   };
   apis.video_paused = [&page](const dom::Element& element) {
     return !page.IsVideoPlaying(element);
+  };
+  // MSE: segments arrive one appendBuffer at a time.  Accumulate per object
+  // URL and (re)decode the buffered prefix with the same budgeted FFmpeg
+  // pipeline as <video src> fetches; the decoded strip replaces the
+  // element's frames so the player paints and its readyState advances.
+  // A fragmented MP4 needs init+media segments concatenated to demux --
+  // the accumulator provides exactly that byte stream.
+  apis.mse_append = [&page](const std::string& object_url, std::string_view data) -> bool {
+    static thread_local std::map<std::string, std::string> buffers;
+    static thread_local std::map<std::string, const dom::Element*> bound;
+    // Find the media element currently bound to this object URL.
+    const dom::Element* target = nullptr;
+    if (const dom::Document* doc = page.document()) {
+      std::function<void(const dom::Node&)> walk = [&](const dom::Node& node) {
+        if (target != nullptr) {
+          return;
+        }
+        if (node.node_type() == dom::NodeType::kElement) {
+          const auto& element = static_cast<const dom::Element&>(node);
+          if ((element.tag_name() == "video" || element.tag_name() == "audio") &&
+              object_url.rfind("blob:", 0) != 0) {
+            // fallthrough (non-blob srcs never reach MSE)
+          }
+          if ((element.tag_name() == "video") &&
+              element.GetAttribute("src") == object_url) {
+            target = &element;
+            return;
+          }
+          if ((element.tag_name() == "audio") && element.GetAttribute("src") == object_url) {
+            target = &element;
+            return;
+          }
+        }
+        for (const dom::Node* child : node.ChildNodes()) {
+          walk(*child);
+        }
+      };
+      walk(*doc);
+    }
+    if (target == nullptr) {
+      const auto cached = bound.find(object_url);
+      if (cached != bound.end()) {
+        target = cached->second;
+      }
+    }
+    if (target == nullptr || !page.ContainsElement(target)) {
+      return false;
+    }
+    bound[object_url] = target;
+    std::string& buffer = buffers[object_url];
+    buffer.append(data);
+    if (buffer.size() > 64u * 1024u * 1024u) {
+      buffer.erase(0, buffer.size() - 64u * 1024u * 1024u);
+    }
+    auto clip = media::DecodeVideo(buffer, 240, 32LL * 1024 * 1024);
+    if (!clip || clip.value().frames.empty()) {
+      // Init segment alone (or a mid-stream fragment) has no frames yet.
+      return true;
+    }
+    auto frames = std::make_shared<std::vector<image::Image>>();
+    frames->reserve(clip.value().frames.size());
+    for (media::VideoFrame& frame : clip.value().frames) {
+      frames->push_back(std::move(frame.image));
+    }
+    renderer::Page::VideoStrip strip;
+    strip.frames = std::move(frames);
+    strip.frame_rate = clip.value().frame_rate;
+    strip.loop = false;
+    const image::Image first_frame = (*strip.frames)[0];
+    page.SetElementVideo(target, first_frame, std::move(strip), false);
+    return true;
   };
   apis.canvas_fill_rect = [&page](const dom::Element& element,
                                   double x,
