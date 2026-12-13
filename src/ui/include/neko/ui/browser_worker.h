@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace neko::base {
@@ -102,6 +103,11 @@ public:
   void DispatchWheel(int tab_id, double delta_y);
   // Post the tab's current vertical scroll offset to the worker (the GUI scroll
   // bar's value); the worker records it so window.scrollY reads it live.
+  //
+  // Coalesced: only the newest offset per tab is queued, so a burst of wheel
+  // notches costs one scroll handler chain instead of one per notch (on
+  // bilibili.com a chain is ~100 ms of page script).  Intermediate offsets are
+  // dropped, like a browser's frame-rate scroll event throttling.
   void SetScrollOffset(int tab_id, int y);
   // Renderer mode: the viewport the child should lay the page out for (the
   // WebView reports its size; a fresh frame is pulled when it changes).
@@ -170,9 +176,17 @@ private:
   std::condition_variable cv_;
   std::deque<std::function<void()>> queue_;
   bool quit_ = false;
-  // True while a script-timer pump is queued but not yet run (coalescing: see
-  // BrowserWorker::PumpScriptTimers).
+  // The queued script-timer pump, or empty.  It lives outside |queue_| on
+  // purpose: the pump is low priority, so a scroll, click or keystroke that
+  // arrives while one is waiting runs first.  Interaction latency measured on
+  // bilibili.com was p50 32 ms purely from sitting behind a queued pump turn.
+  // |pump_queued_| is the coalescing flag (one pending pump is enough; it sees
+  // the latest state when it finally runs).
   bool pump_queued_ = false;
+  std::function<void()> pump_task_;
+  // Newest scroll offset per tab waiting for its (single) queued action; see
+  // BrowserWorker::SetScrollOffset.  Guarded by mutex_.
+  std::unordered_map<int, int> pending_scroll_;
   // DevTools console engine; only touched on the worker thread.
   std::unique_ptr<javascript::ScriptEngine> js_engine_;
 };

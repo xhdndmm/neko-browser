@@ -50,15 +50,22 @@ void BrowserWorker::Run()
     std::function<void()> fn;
     {
       std::unique_lock<std::mutex> lock(mutex_);
-      cv_.wait(lock, [this] { return quit_ || !queue_.empty(); });
+      cv_.wait(lock, [this] { return quit_ || !queue_.empty() || pump_task_ != nullptr; });
       if (quit_) {
         // Shutdown: drop anything still queued.  A renderer round-trip or a
         // heavy restyle can take seconds, and the GUI must not wait for a
         // backlog of actions it is about to discard anyway.
         break;
       }
-      fn = std::move(queue_.front());
-      queue_.pop_front();
+      if (!queue_.empty()) {
+        // Interactive actions first: a pending pump is speculative work that
+        // will see the same (or newer) state whenever it runs.
+        fn = std::move(queue_.front());
+        queue_.pop_front();
+      } else {
+        fn = std::move(pump_task_);
+        pump_task_ = nullptr;
+      }
     }
     fn();
     emit StateChanged();
@@ -238,7 +245,27 @@ void BrowserWorker::DispatchWheel(int tab_id, double delta_y)
 
 void BrowserWorker::SetScrollOffset(int tab_id, int y)
 {
-  Post([this, tab_id, y] { controller_.SetTabScrollOffset(tab_id, static_cast<float>(y)); });
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto [it, inserted] = pending_scroll_.insert_or_assign(tab_id, y);
+    (void)it;
+    if (!inserted) {
+      return; // the queued action below will pick up |y|
+    }
+  }
+  Post([this, tab_id] {
+    int offset = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      const auto it = pending_scroll_.find(tab_id);
+      if (it == pending_scroll_.end()) {
+        return; // consumed by an earlier action
+      }
+      offset = it->second;
+      pending_scroll_.erase(it);
+    }
+    controller_.SetTabScrollOffset(tab_id, static_cast<float>(offset));
+  });
 }
 
 void BrowserWorker::SetViewportSize(int tab_id, int width, int height, float device_scale)
@@ -280,14 +307,15 @@ void BrowserWorker::PumpScriptTimers()
       return;
     }
     pump_queued_ = true;
+    pump_task_ = [this] {
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pump_queued_ = false;
+      }
+      controller_.PumpScriptTimers();
+    };
   }
-  Post([this] {
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      pump_queued_ = false;
-    }
-    controller_.PumpScriptTimers();
-  });
+  cv_.notify_one();
 }
 
 void BrowserWorker::NewTab(const QString& url, bool activate)
