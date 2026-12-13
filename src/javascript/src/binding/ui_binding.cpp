@@ -2409,6 +2409,18 @@ JSValue MediaSourceConstructor(JSContext* ctx, JSValueConst new_target, int /*ar
   JS_SetPropertyStr(
       ctx, object, "endOfStream", JS_NewCFunction(ctx, MediaSourceEndOfStream, "endOfStream", 0));
   JS_SetPropertyStr(ctx, object, "__nekoMseUrl", JS_NewString(ctx, ""));
+  // MSE: the source opens (event-queue task) once constructed; dash.js
+  // attaches its sourceopen listener right after `new MediaSource()` and
+  // only then fetches segments, so the event must actually fire.
+  JSValue self = JS_DupValue(ctx, object);
+  JS_EnqueueJob(ctx,
+                [](JSContext* job_ctx, int /*argc*/, JSValueConst* argv) -> JSValue {
+                  MseDispatchEvent(job_ctx, argv[0], "sourceopen");
+                  return JS_UNDEFINED;
+                },
+                1,
+                &self);
+  JS_FreeValue(ctx, self);
   return object;
 }
 
