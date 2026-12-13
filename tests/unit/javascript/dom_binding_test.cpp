@@ -1244,6 +1244,16 @@ TEST_F(DomBinderTest, MediaCanPlayTypeAndMseProbe)
   EXPECT_TRUE(EvalBool(
       "(function(){ try { new MediaSource().addSourceBuffer('application/octet-stream');"
       " return false; } catch (e) { return true; } })()"));
+  // MediaSource/SourceBuffer are EventTargets (dash.js attaches
+  // 'sourceopen'/'updateend' listeners; a plain object threw here).
+  EXPECT_TRUE(EvalBool(
+      "(function(){ var ms = new MediaSource();"
+      " if (typeof ms.addEventListener !== 'function') return false;"
+      " var got = ''; ms.addEventListener('sourceopen', function(){ got = 'open'; });"
+      " ms.dispatchEvent(new Event('sourceopen'));"
+      " var sb = ms.addSourceBuffer('video/mp4');"
+      " return got === 'open' && typeof sb.addEventListener === 'function';"
+      "})()"));
 }
 
 TEST_F(DomBinderTest, HtmlIFrameElementReflectsSrcAndSrcDoc)

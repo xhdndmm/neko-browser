@@ -2359,7 +2359,12 @@ JSValue MediaSourceAddSourceBuffer(JSContext* ctx, JSValueConst this_val, int ar
   if (!MediaTypeSupportedByMse(mime)) {
     return JS_ThrowTypeError(ctx, "unsupported mime type for SourceBuffer");
   }
-  JSValue buffer = JS_NewObject(ctx);
+  Impl* buffer_impl = ImplFor(ctx, this_val);
+  JSValue buffer_proto = buffer_impl != nullptr ? buffer_impl->event_target_proto : JS_UNDEFINED;
+  JSValue buffer = CreateEventTargetInstance(ctx, buffer_proto);
+  if (JS_IsException(buffer)) {
+    return buffer;
+  }
   JS_SetPropertyStr(ctx, buffer, "mimeType", JS_NewString(ctx, mime.c_str()));
   JS_SetPropertyStr(ctx, buffer, "updating", JS_FALSE);
   JS_SetPropertyStr(ctx, buffer, "buffered", JS_NewObject(ctx));
@@ -2384,9 +2389,17 @@ JSValue MediaSourceEndOfStream(JSContext* ctx, JSValueConst this_val, int /*argc
   return JS_UNDEFINED;
 }
 
-JSValue MediaSourceConstructor(JSContext* ctx, JSValueConst /*new_target*/, int /*argc*/, JSValueConst* /*argv*/)
+JSValue MediaSourceConstructor(JSContext* ctx, JSValueConst new_target, int /*argc*/, JSValueConst* /*argv*/)
 {
-  JSValue object = JS_NewObject(ctx);
+  // EventTarget-backed so addEventListener('sourceopen') works (MSE spec:
+  // MediaSource is an EventTarget).  A plain object made dispatchEvent
+  // throw "not an EventTarget" and dash.js waited forever.
+  JSValue proto = JS_GetPropertyStr(ctx, new_target, "prototype");
+  JSValue object = CreateEventTargetInstance(ctx, proto);
+  JS_FreeValue(ctx, proto);
+  if (JS_IsException(object)) {
+    return object;
+  }
   JS_SetPropertyStr(ctx, object, "readyState", JS_NewString(ctx, "open"));
   JS_SetPropertyStr(ctx, object, "duration", JS_NewFloat64(ctx, std::nan("")));
   JS_SetPropertyStr(ctx, object, "sourceBuffers", JS_NewArray(ctx));
@@ -2401,12 +2414,13 @@ JSValue MediaSourceConstructor(JSContext* ctx, JSValueConst /*new_target*/, int 
 
 } // namespace
 
-void InstallMediaSourceGlobal(JSContext* ctx, Impl& /*impl*/)
+void InstallMediaSourceGlobal(JSContext* ctx, Impl& impl)
 {
   JSValue global = JS_GetGlobalObject(ctx);
   JSValue media_source_ctor =
       JS_NewCFunction2(ctx, MediaSourceConstructor, "MediaSource", 0, JS_CFUNC_constructor, 0);
-  JSValue media_source_proto = JS_NewObject(ctx);
+  // MediaSource.prototype inherits EventTarget.prototype (MSE/HTML spec).
+  JSValue media_source_proto = JS_NewObjectProto(ctx, impl.event_target_proto);
   JS_SetPropertyStr(ctx, media_source_proto, "constructor", JS_DupValue(ctx, media_source_ctor));
   JS_SetPropertyStr(ctx, media_source_ctor, "prototype", media_source_proto);
   JS_SetPropertyStr(
