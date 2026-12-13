@@ -445,13 +445,31 @@ void BrowserController::LoadBytes(Tab& tab,
     tab.script_runtime = RunPageScripts(
         *new_page,
         final_url,
-        [this, subresource_context](const url::Url& script_url, const RequestContext&) {
+        [this, subresource_context](const url::Url& script_url,
+                                    const RequestContext& caller_context) {
+          // Caller context wins for headers/method: the page's fetch/XHR must
+          // carry its CORS Origin (and any other binder-supplied headers) to
+          // the wire.  Dropping caller_context here (the old stub) meant no
+          // Origin ever left the engine, so Origin-gated APIs (Bilibili's
+          // playurl) answered without Access-Control-Allow-Origin and every
+          // cross-origin script fetch failed its CORS check.  The initiator
+          // site still comes from the page (subresource_context), because
+          // caller_contexts built inside RunPageScripts leave it unset for
+          // classic-script fetches; an explicitly set caller site is kept.
+          RequestContext context = caller_context;
+          context.extra_headers = caller_context.extra_headers;
+          if (context.initiator_site.empty()) {
+            context.initiator_site = subresource_context.initiator_site;
+          }
+          if (context.method.empty()) {
+            context.method = "GET";
+          }
           const storage::CookieSameSiteContext same_site{
-              /*cross_site=*/!subresource_context.initiator_site.empty() &&
-                  security::SiteForCookies(script_url) != subresource_context.initiator_site,
+              /*cross_site=*/!context.initiator_site.empty() &&
+                  security::SiteForCookies(script_url) != context.initiator_site,
               /*top_level_navigation=*/false};
           return fetch_(
-              script_url, CookieHeader(script_url, NowUnix(), same_site), subresource_context);
+              script_url, CookieHeader(script_url, NowUnix(), same_site), context);
         },
         [this](std::string_view level, std::string_view text) { LogConsole(level, text); },
         pool(),

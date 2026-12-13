@@ -55,8 +55,13 @@ namespace {
 
 // Fetches http(s) URLs over the network and file:// URLs from disk, so local
 // pages resolve their relative subresources the same way a served page does.
+// The caller's RequestContext (CORS Origin, method) MUST reach the wire:
+// dropping it here made every cross-origin script fetch fail its CORS check
+// against Origin-gated APIs (Bilibili playurl and many others).
 neko::base::Result<neko::network::HttpResponse> FetchAny(
-    const neko::url::Url& url, std::string_view, const neko::browser::RequestContext& /*context*/)
+    const neko::url::Url& url,
+    std::string_view /*cookie_header*/,
+    const neko::browser::RequestContext& context)
 {
   if (url.scheme() == "file") {
     auto bytes = neko::storage::ReadFile(url.path());
@@ -68,7 +73,28 @@ neko::base::Result<neko::network::HttpResponse> FetchAny(
     response.body = std::move(bytes.value());
     return response;
   }
-  return neko::network::HttpGet(url);
+  const auto& extra = context.extra_headers;
+  const neko::network::HeaderProvider provider =
+      [extra](const neko::url::Url&) {
+        std::vector<neko::network::HttpHeader> headers;
+        headers.reserve(extra.size());
+        for (const auto& [name, value] : extra) {
+          headers.push_back({name, value});
+        }
+        return headers;
+      };
+  if (context.method == "POST") {
+    return neko::network::HttpPost(url, context.body, context.content_type, 5, provider);
+  }
+  return neko::network::HttpGet(url, 5, provider);
+}
+
+// Two-argument form matching browser::ScriptFetcher / the subresource
+// fetch signature (no cookie-header slot): forwards the caller's context.
+neko::base::Result<neko::network::HttpResponse> FetchScript(
+    const neko::url::Url& url, const neko::browser::RequestContext& context)
+{
+  return FetchAny(url, "", context);
 }
 
 std::string DefaultProfileDir()
@@ -158,9 +184,7 @@ neko::base::Result<void> LoadLocalTarget(
     *script_runtime = neko::browser::RunPageScripts(
         page,
         "",
-        [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-          return neko::network::HttpGet(u);
-        },
+        FetchScript,
         [](std::string_view level, std::string_view text) {
           std::cout << "[" << level << "] " << text << "\n";
         },
@@ -171,9 +195,7 @@ neko::base::Result<void> LoadLocalTarget(
     neko::browser::RunPageScripts(
         page,
         "",
-        [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-          return neko::network::HttpGet(u);
-        },
+        FetchScript,
         [](std::string_view level, std::string_view text) {
           std::cout << "[" << level << "] " << text << "\n";
         },
@@ -281,9 +303,7 @@ neko::base::Result<void> LoadTarget(
       neko::browser::FetchExternalStylesheets(
           page,
           url.Serialize(),
-          [](const neko::url::Url& u, std::string_view, const neko::browser::RequestContext&) {
-            return neko::network::HttpGet(u);
-          },
+          FetchAny,
           pool);
       phase(&phases.stylesheets1);
       // Fetch and register @font-face web fonts so layout/paint see them.
@@ -309,9 +329,7 @@ neko::base::Result<void> LoadTarget(
         *script_runtime = neko::browser::RunPageScripts(
             page,
             url.Serialize(),
-            [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-              return neko::network::HttpGet(u);
-            },
+            FetchScript,
             [](std::string_view level, std::string_view text) {
               std::cout << "[" << level << "] " << text << "\n";
             },
@@ -323,9 +341,7 @@ neko::base::Result<void> LoadTarget(
         neko::browser::RunPageScripts(
             page,
             url.Serialize(),
-            [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-              return neko::network::HttpGet(u);
-            },
+            FetchScript,
             [](std::string_view level, std::string_view text) {
               std::cout << "[" << level << "] " << text << "\n";
             },
@@ -367,9 +383,7 @@ neko::base::Result<void> LoadTarget(
       neko::browser::FetchExternalStylesheets(
           page,
           url.Serialize(),
-          [](const neko::url::Url& u, std::string_view, const neko::browser::RequestContext&) {
-            return neko::network::HttpGet(u);
-          },
+          FetchAny,
           pool);
       phase(&phases.stylesheets2);
       // Fonts declared by script-injected sheets load here too.
@@ -379,17 +393,13 @@ neko::base::Result<void> LoadTarget(
       neko::browser::FetchPageImages(
           page,
           url.Serialize(),
-          [](const neko::url::Url& u, std::string_view, const neko::browser::RequestContext&) {
-            return neko::network::HttpGet(u);
-          },
+          FetchAny,
           pool);
       phase(&phases.images);
       neko::browser::FetchPageVideos(
           page,
           url.Serialize(),
-          [](const neko::url::Url& u, std::string_view, const neko::browser::RequestContext&) {
-            return neko::network::HttpGet(u);
-          },
+          FetchAny,
           pool);
       // Deliver the queued image load/error events: page onload="..."
       // attributes and listeners flip placeholder/fallback state off them.
@@ -420,9 +430,7 @@ neko::base::Result<void> LoadTarget(
         *script_runtime = neko::browser::RunPageScripts(
             page,
             "",
-            [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-              return neko::network::HttpGet(u);
-            },
+            FetchScript,
             [](std::string_view level, std::string_view text) {
               std::cout << "[" << level << "] " << text << "\n";
             },
@@ -433,9 +441,7 @@ neko::base::Result<void> LoadTarget(
         neko::browser::RunPageScripts(
             page,
             "",
-            [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-              return neko::network::HttpGet(u);
-            },
+            FetchScript,
             [](std::string_view level, std::string_view text) {
               std::cout << "[" << level << "] " << text << "\n";
             },

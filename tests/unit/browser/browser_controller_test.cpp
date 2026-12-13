@@ -199,6 +199,15 @@ public:
     return cookies_seen_;
   }
 
+  // Flattened "name: value" request headers per request, parallel to
+  // Requests().  Used to pin the CORS Origin forwarding (see
+  // PageFetchForwardsCallerHeadersToTheWire).
+  std::vector<std::vector<std::string>> HeadersSeen() const
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return extra_headers_seen_;
+  }
+
   std::size_t RequestCount() const
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -231,6 +240,14 @@ public:
       std::lock_guard<std::mutex> lock(mutex_);
       requests_.push_back(key);
       cookies_seen_.push_back(std::string(cookie_header));
+      {
+        std::vector<std::string> flat;
+        flat.reserve(context.extra_headers.size());
+        for (const auto& [name, value] : context.extra_headers) {
+          flat.push_back(name + ": " + value);
+        }
+        extra_headers_seen_.push_back(std::move(flat));
+      }
       methods_.push_back(context.method);
       bodies_.push_back(context.body);
       content_types_.push_back(context.content_type);
@@ -254,6 +271,7 @@ public:
 private:
   // Guarded by |mutex_|; read them through Requests()/CookiesSeen()/etc.
   std::vector<std::string> requests_;
+  std::vector<std::vector<std::string>> extra_headers_seen_;
   std::vector<std::string> cookies_seen_;
   std::vector<std::string> methods_;
   std::vector<std::string> bodies_;
@@ -2905,6 +2923,51 @@ TEST(BrowserControllerTest, ImportMapFirstDeclarationWins)
   // page + first.js only: the second map never applied.
   EXPECT_EQ(fetch.RequestCount(), 2u);
   EXPECT_EQ(controller.ActiveTab()->title, "first");
+}
+
+// Regression (bilibili.com/video): the fetch callback handed to
+// RunPageScripts dropped the caller's RequestContext, so the binder's CORS
+// Origin never reached the wire.  Origin-gated APIs (Bilibili playurl)
+// then answered without Access-Control-Allow-Origin and every cross-origin
+// script fetch failed its CORS check.
+TEST(BrowserControllerTest, PageFetchForwardsCallerHeadersToTheWire)
+{
+  TempProfile tp;
+  FakeFetcher fetch;
+  fetch.Add("http://example.com/",
+            FakeFetcher::Route{200,
+                               {{"content-type", "text/html"}},
+                               "<html><head><title>before</title></head><body>"
+                               "<script>"
+                               "fetch('http://api.other.example/data').then(function(r){"
+                               "  return r.text();"
+                               "}).then(function(t){ document.title = t; })"
+                               ".catch(function(e){ document.title = 'fetch-error'; });"
+                               "</script>"
+                               "</body></html>"});
+  // Grant only when the request carried our Origin, like a real API gateway.
+  fetch.Add("http://api.other.example/data",
+            FakeFetcher::Route{200,
+                               {{"content-type", "text/plain"},
+                                {"access-control-allow-origin", "http://example.com"}},
+                               "payload-42"});
+
+  BrowserController controller(tp.path(), std::ref(fetch));
+  controller.NewTab();
+  ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
+  controller.PumpScriptTimers();
+
+  EXPECT_EQ(controller.ActiveTab()->title, "payload-42");
+  bool saw_origin = false;
+  const auto headers = fetch.HeadersSeen();
+  for (const auto& flat : headers) {
+    for (const std::string& header : flat) {
+      if (header == "origin: http://example.com") {
+        saw_origin = true;
+      }
+    }
+  }
+  EXPECT_TRUE(saw_origin);
 }
 
 // XMLHttpRequest loads through the same network path as other subresources;
