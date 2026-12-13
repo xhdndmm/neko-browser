@@ -227,6 +227,15 @@ void BrowserController::PublishFirstPaint(Tab& tab,
     tab.page = page;
     tab.frame_dirty = true;
     tab.title = std::move(title);
+    // Drop the frame bookkeeping of the previous document: |frame_layout_version|
+    // and |frame_scroll_rows| describe another Page's counters, and the scroll
+    // blit below must never stitch two documents together.
+    tab.frame = nullptr;
+    tab.frame_content_height = 0;
+    tab.frame_scroll_rows = 0;
+    tab.frame_layout_version = 0;
+    tab.frame_animations_active = false;
+    tab.scroll_event_pending = false;
   }
   RepaintNow(tab.id);
 }
@@ -467,6 +476,10 @@ int BrowserController::PumpScriptTimersUntilQuiet(int max_iterations)
       tab->script_runtime->SetRafPerTurnLimit(limit);
     }
   }
+  // This path exists to reach a *final* document, so it must not inherit the
+  // interactive turn budget a GUI pump left on the binder: 0 = exhaustive
+  // timers/rAF and an exhaustive microtask checkpoint.
+  tab->script_runtime->SetTurnBudgetMs(0);
   PumpStats pump_turns;
   const int iterations = ::neko::browser::PumpScriptTimersUntilQuiet(
       *tab->script_runtime, max_iterations, &pump_turns);
@@ -675,8 +688,13 @@ void BrowserController::PumpScriptTimers()
   // this frame; it never rasterizes or walks the DOM.
   if (tab->content_type == ContentType::kHtml) {
     if (tab->page == nullptr) {
+      // The GUI reads these through TabSnapshot under the controller mutex; a
+      // fresh tab (kHtml with no page yet) hits this branch every pump.
+      std::lock_guard<std::mutex> lock(mutex_);
       tab->frame = nullptr;
       tab->frame_content_height = 0;
+      tab->frame_hover_link.clear();
+      tab->has_caret = false;
     } else if (tab->frame_dirty || tab->frame_layout_version != tab->page->layout_version()) {
       ProduceFrame(*tab);
     }

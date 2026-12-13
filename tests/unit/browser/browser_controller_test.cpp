@@ -3894,12 +3894,6 @@ TEST(BrowserControllerTest, ScrollingTriggersObserverDrivenImageFetch)
 // their next page from that listener; without the event the page never
 // grows and the user cannot scroll further.
 // First contentful paint must not wait for the page's scripts.  A heavy bundle
-// keeps executing for seconds (bilibili.com: 2.4 s of script, 17 MB of payload)
-// and the tab used to stay blank for that whole time; the styled document is
-// published and painted before the first external script is even fetched, and
-// the final publish still lands afterwards.  The observation point is the fake
-// network's script response: it runs on the worker thread inside the script
-// phase, so a frame existing there means the paint happened first.
 // A scroll produces its frame immediately (blit + exposed band) instead of
 // waiting for the next pump tick, and that frame must be exactly what a full
 // rasterization of the new offset would draw.  PageTest.ScrollBlitMatchesFullRasterize
@@ -3996,6 +3990,13 @@ TEST(BrowserControllerTest, ClickRepaintsImmediately)
   EXPECT_GT(after.frame->rgba[0], after.frame->rgba[1]);
 }
 
+// First contentful paint must not wait for the page's scripts.  A heavy bundle
+// keeps executing for seconds (bilibili.com: 2.4 s of script, 17 MB of payload)
+// and the tab used to stay blank for that whole time; the styled document is
+// published and painted before the first external script is even fetched, and
+// the final publish still lands afterwards.  The observation point is the fake
+// network's script response: it runs on the worker thread inside the script
+// phase, so a frame existing there means the paint happened first.
 TEST(BrowserControllerTest, FirstPaintHappensBeforePageScriptsRun)
 {
   TempProfile tp;

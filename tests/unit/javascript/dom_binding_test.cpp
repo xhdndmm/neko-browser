@@ -6183,6 +6183,40 @@ TEST(DomBinderPumpBreakdownTest, TurnBudgetDefersTheRestOfTheTimers)
   EXPECT_EQ(bulk.timers, 4u);
 }
 
+// The turn budget must *defer* a microtask, never abort one.  A timer callback
+// that alone exceeds the budget leaves the turn's deadline in the past; handing
+// that deadline to the microtask drain used to trip the interrupt handler on the
+// job's first poll, so the continuation was killed ("InternalError: interrupted")
+// instead of running on a later turn.  One job always gets to finish.
+TEST(DomBinderPumpBreakdownTest, TurnBudgetDefersMicrotasksInsteadOfAbortingThem)
+{
+  auto doc = html::Parser(R"(<!doctype html><html><body><div id="d"></div></body></html>)").Parse();
+  DomBinder binder(*doc, PageApis{});
+  // The timer spends the whole 1 ms budget, so the drain starts with the turn's
+  // deadline already in the past.  The continuation then runs long enough to poll
+  // the interrupt handler, which is where an uncapped first job matters: it must
+  // finish (and record its completion), not be cut in half.
+  ASSERT_TRUE(
+      binder
+          .Evaluate("globalThis.log=[];"
+                    "setTimeout(function(){"
+                    "  var t=Date.now(); while (Date.now()-t < 6) {}"
+                    "  globalThis.log.push('timer');"
+                    "  Promise.resolve().then(function(){"
+                    "    var s=Date.now(); while (Date.now()-s < 12) {}"
+                    "    globalThis.log.push('micro-done'); });"
+                    "}, 0);")
+          .has_value());
+
+  binder.SetTurnBudgetMs(1);
+  for (int i = 0; i < 4; ++i) {
+    binder.RunPendingTimers();
+  }
+  // The continuation completed instead of being interrupted.
+  EXPECT_EQ(binder.Evaluate("globalThis.log.join(',')").value().ToString().value(),
+            "timer,micro-done");
+}
+
 // A timer cancelled by an earlier callback of the same turn must not fire, and
 // the turn budget's deferral must not resurrect it: the due list is a snapshot
 // taken before any callback runs, so clearTimeout() cannot reach it directly.

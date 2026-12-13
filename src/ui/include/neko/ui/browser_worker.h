@@ -5,6 +5,7 @@
 
 #include <QObject>
 #include <QString>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -184,6 +185,11 @@ private:
   // the latest state when it finally runs).
   bool pump_queued_ = false;
   std::function<void()> pump_task_;
+  // When the pending pump became pending.  Interactive actions are served first,
+  // but a continuous stream of them (mouse moves dispatch hover events) must not
+  // freeze timers, animations and the deferred scroll event forever: once the
+  // pump has waited this long it runs even if actions are still queued.
+  std::chrono::steady_clock::time_point pump_queued_at_{};
   // Newest scroll offset per tab waiting for its (single) queued action; see
   // BrowserWorker::SetScrollOffset.  Guarded by mutex_.
   std::unordered_map<int, int> pending_scroll_;

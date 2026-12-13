@@ -159,7 +159,8 @@ public:
   // exhaustive form above stays the default for the load/settle path, where the
   // document must be final before it is published.
   void RunPendingJobsUntil(std::chrono::steady_clock::time_point limit);
-  void RunPendingJobsUntilDeadline(std::chrono::steady_clock::time_point deadline);
+  void RunPendingJobsUntilDeadline(std::chrono::steady_clock::time_point deadline,
+                                   bool first_job_uncapped = false);
 
   // Value constructors, tied to this engine.
   base::Result<ScriptValue> MakeUndefined();

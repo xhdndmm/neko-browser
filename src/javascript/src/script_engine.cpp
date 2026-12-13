@@ -767,7 +767,15 @@ void ScriptEngine::RunPendingJobsUntil(std::chrono::steady_clock::time_point lim
   // handler reads core_->deadline, so a deadline left in the past would abort the
   // very next timer callback ("InternalError: interrupted").  Restore the plain
   // execution limit when the drain is done.
-  RunPendingJobsUntilDeadline(std::min(natural, limit));
+  //
+  // The first job also runs under the plain limit.  The caller's budget may
+  // already be spent when it gets here -- a single timer callback that took
+  // longer than the whole turn is the normal case -- and handing the drain a
+  // past deadline does not defer the job, it aborts it after its first poll
+  // ("InternalError: interrupted"), losing the rest of the continuation.  One
+  // job always gets to finish, exactly like one callback always runs in the
+  // timer and rAF loops.
+  RunPendingJobsUntilDeadline(std::min(natural, limit), /*first_job_uncapped=*/true);
   const auto restore = std::chrono::steady_clock::now() + execution_limit_;
   if (restore > core_->deadline) {
     core_->deadline = restore;
@@ -775,13 +783,20 @@ void ScriptEngine::RunPendingJobsUntil(std::chrono::steady_clock::time_point lim
   core_->interrupted = false;
 }
 
-void ScriptEngine::RunPendingJobsUntilDeadline(std::chrono::steady_clock::time_point deadline)
+void ScriptEngine::RunPendingJobsUntilDeadline(std::chrono::steady_clock::time_point deadline,
+                                               bool first_job_uncapped)
 {
   if (core_->rt == nullptr)
     return;
-  core_->deadline = deadline;
+  // See RunPendingJobsUntil: the first job runs under the interrupt handler's
+  // plain execution limit, every later one under |deadline|.
+  core_->deadline = first_job_uncapped ? std::chrono::steady_clock::time_point::max() : deadline;
   core_->interrupted = false;
+  bool ran_any = false;
   while (JS_IsJobPending(core_->rt) && !core_->interrupted) {
+    if (ran_any && first_job_uncapped) {
+      core_->deadline = deadline;
+    }
     JSContext* job_ctx = core_->ctx;
     if (JS_ExecutePendingJob(core_->rt, &job_ctx) < 0) {
       // An exception escaped a job.  Report it and keep draining.
@@ -790,6 +805,7 @@ void ScriptEngine::RunPendingJobsUntilDeadline(std::chrono::steady_clock::time_p
         core_->console_sink("error", message);
       }
     }
+    ran_any = true;
   }
   // Microtask checkpoint: report rejections that are still unhandled.
   for (auto& p : core_->pending_rejections) {

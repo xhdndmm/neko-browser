@@ -403,6 +403,27 @@ void BrowserController::LoadBytes(Tab& tab,
     // Fetch and apply the page's external <link rel=stylesheet> sheets before
     // scripts run, so scripts see the fully styled cascade.
     FetchExternalStylesheets(*new_page, final_url, fetch_subresource, *pool_);
+    // Everything the first frame must already show, applied before it is
+    // painted: the tab's zoom (a zoomed tab keeps it across navigations), a saved
+    // login filled into the form (so the user does not see empty fields fill in
+    // afterwards) and the previous document's find state dropped (its highlight
+    // would otherwise be drawn over the new page until the load finishes).
+    // Autofocus stays after the scripts: it dispatches focus events, and a script
+    // that focuses during the load must win.
+    if (tab.zoom != 1.0F) {
+      new_page->SetUserZoom(tab.zoom);
+    }
+    AutofillLoginForms(*new_page, origin);
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      tab.find_query.clear();
+      tab.find_matches.clear();
+      tab.find_index = -1;
+      tab.find_match = renderer::FindMatch{};
+      tab.find_match_count = 0;
+      // A scroll owed to the *previous* document must not fire in this one.
+      tab.scroll_event_pending = false;
+    }
     // First contentful paint: publish and paint the styled document now, before
     // the page's scripts run.  A heavy bundle (bilibili.com: 2.4 s of script
     // execution, 17 MB of payload) used to keep the tab blank for that whole
@@ -468,11 +489,6 @@ void BrowserController::LoadBytes(Tab& tab,
       return;
     }
 
-    // Password manager: fill a saved login into the page's form before it is
-    // published, so the first frame already shows it.  The renderer-process
-    // path returned above (the child owns the DOM in that mode).
-    AutofillLoginForms(*new_page, origin);
-
     // Autofocus processing (HTML §6.6.1) runs once the document has loaded and
     // after every navigation decision was taken; a script that focused another
     // element during the load wins (ApplyAutofocus checks the tab state).
@@ -485,10 +501,6 @@ void BrowserController::LoadBytes(Tab& tab,
     std::string title = new_page->document()->Title();
     if (title.empty())
       title = final_url;
-    if (tab.zoom != 1.0F) {
-      // A zoomed tab keeps its zoom across navigations (browser behavior).
-      new_page->SetUserZoom(tab.zoom);
-    }
     {
       std::lock_guard<std::mutex> lock(mutex_);
       tab.content_type = ContentType::kHtml;
@@ -496,12 +508,6 @@ void BrowserController::LoadBytes(Tab& tab,
       // A fresh document must produce a fresh viewport frame (ADR 0020).
       tab.frame_dirty = true;
       tab.title = std::move(title);
-      // A previous find-in-page session described the old document.
-      tab.find_query.clear();
-      tab.find_matches.clear();
-      tab.find_index = -1;
-      tab.find_match = renderer::FindMatch{};
-      tab.find_match_count = 0;
       // Reflect a script history.pushState/replaceState in the address bar.
       // Only when the page actually pushed/replaced (the ended-on entry differs
       // from the loaded URL): otherwise leave the controller's own tab.url

@@ -22,6 +22,7 @@ PerfReport SampleReport()
   report.counters.connections_discarded = 27;
   report.counters.bytes = 19233480;
   report.phases.document = 202;
+  report.phases.first_frame = 250;
   report.phases.stylesheets1 = 975;
   report.phases.fonts1 = 899;
   report.phases.scripts = 6442;
@@ -66,7 +67,8 @@ TEST(PerfReportTest, FormatsFixedKeyOrderOnOneLine)
   EXPECT_EQ(line,
             "{\"wall_ms\":1234,\"requests\":181,\"connections_opened\":49,"
             "\"connections_reused\":132,\"connections_discarded\":27,\"bytes\":19233480,"
-            "\"phases\":{\"document\":202,\"stylesheets1\":975,\"fonts1\":899,"
+            "\"phases\":{\"document\":202,\"first_frame\":250,\"stylesheets1\":975,"
+            "\"fonts1\":899,"
             "\"scripts\":6442,\"scripts_fetch\":215,\"scripts_exec\":130,"
             "\"scripts_modules\":5057,\"scripts_modules_wait\":1556,\"scripts_modules_eval\":3501,"
             "\"sync_fetch_calls\":26,"

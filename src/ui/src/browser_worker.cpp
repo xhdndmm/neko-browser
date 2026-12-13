@@ -8,6 +8,18 @@
 
 namespace neko::ui {
 
+namespace {
+// How long a pending pump may wait behind interactive actions before it runs
+// anyway (about one frame, so timers and animations keep their cadence).
+// Measured cost of the lower bound: at 16 ms (one frame) a continuously moving
+// pointer pushed interactions behind pump turns often enough to raise scroll p50
+// from 2 ms to 50-170 ms on bilibili.com, because one pump turn can still run a
+// single long microtask job to completion.  200 ms still keeps timers, animations
+// and the deferred scroll event alive during a mouse-move flood while leaving
+// interactions first in line almost always (a hover event costs microseconds).
+constexpr std::chrono::milliseconds kPumpStarvationMs{200};
+} // namespace
+
 BrowserWorker::BrowserWorker(QString profile_dir,
                              QObject* parent,
                              browser::RendererOptions renderer,
@@ -57,9 +69,14 @@ void BrowserWorker::Run()
         // backlog of actions it is about to discard anyway.
         break;
       }
-      if (!queue_.empty()) {
-        // Interactive actions first: a pending pump is speculative work that
-        // will see the same (or newer) state whenever it runs.
+      // Interactive actions first: a pending pump is speculative work that will
+      // see the same (or newer) state whenever it runs.  Fairness bound: a
+      // stream of hover events must not starve it -- timers, animations and the
+      // deferred scroll event only advance in a pump.
+      const bool pump_overdue =
+          pump_task_ != nullptr &&
+          std::chrono::steady_clock::now() - pump_queued_at_ >= kPumpStarvationMs;
+      if (!queue_.empty() && !pump_overdue) {
         fn = std::move(queue_.front());
         queue_.pop_front();
       } else {
@@ -307,6 +324,7 @@ void BrowserWorker::PumpScriptTimers()
       return;
     }
     pump_queued_ = true;
+    pump_queued_at_ = std::chrono::steady_clock::now();
     pump_task_ = [this] {
       {
         std::lock_guard<std::mutex> lock(mutex_);
