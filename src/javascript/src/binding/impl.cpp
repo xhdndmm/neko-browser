@@ -898,6 +898,8 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   DefineInterface(ctx, global, "HTMLTemplateElement", html_template_element_proto);
   DefineInterface(ctx, global, "HTMLDetailsElement", html_details_element_proto);
   DefineInterface(ctx, global, "CanvasRenderingContext2D", canvas_2d_proto);
+  DefineInterface(ctx, global, "WebGLRenderingContext", webgl_proto);
+  DefineInterface(ctx, global, "WebGL2RenderingContext", webgl2_proto);
   DefineInterface(ctx, global, "SVGElement", svg_element_proto);
   DefineInterface(ctx, global, "NodeList", node_list_proto);
   DefineInterface(ctx, global, "HTMLCollection", html_collection_proto);
@@ -1545,6 +1547,7 @@ Impl::~Impl()
     JS_FreeValue(ctx, entry.second);
   }
   canvas_contexts.clear();
+  canvas_webgl_kinds.clear();
   DetachLiveCollections();
 
   // Free listener callbacks.
@@ -1736,6 +1739,8 @@ Impl::~Impl()
   JS_FreeValue(ctx, html_template_element_proto);
   JS_FreeValue(ctx, html_details_element_proto);
   JS_FreeValue(ctx, canvas_2d_proto);
+  JS_FreeValue(ctx, webgl_proto);
+  JS_FreeValue(ctx, webgl2_proto);
   JS_FreeValue(ctx, svg_element_proto);
   JS_FreeValue(ctx, xhr_proto);
   JS_FreeValue(ctx, message_port_proto);

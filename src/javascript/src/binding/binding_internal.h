@@ -945,6 +945,8 @@ struct Impl
   JSValue html_details_element_proto = JS_UNDEFINED;
   JSValue html_canvas_element_proto = JS_UNDEFINED;
   JSValue canvas_2d_proto = JS_UNDEFINED;
+  JSValue webgl_proto = JS_UNDEFINED;
+  JSValue webgl2_proto = JS_UNDEFINED;
   JSValue svg_element_proto = JS_UNDEFINED;
   JSValue xhr_proto = JS_UNDEFINED;
   JSValue message_port_proto = JS_UNDEFINED;
@@ -971,6 +973,9 @@ struct Impl
   // live for the binder's lifetime so a detached node can never dangle.
   std::unordered_map<const dom::Node*, JSValue> wrappers;
   std::unordered_map<const dom::Element*, JSValue> canvas_contexts;
+  // One WebGL context kind per canvas ("webgl" or "webgl2"), mirroring the
+  // 2d rule that a canvas yields a single context mode.
+  std::unordered_map<const dom::Element*, std::string> canvas_webgl_kinds;
 
   // setCustomValidity messages, keyed by the element.  Nodes are kept alive by
   // the binder (the document, |created| and |retained|), so the addresses are

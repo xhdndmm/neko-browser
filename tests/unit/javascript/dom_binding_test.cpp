@@ -6013,7 +6013,33 @@ TEST_F(DomBinderTest, Canvas2dFillRect)
   EXPECT_EQ(EvalString("canvas instanceof HTMLCanvasElement"), "true");
   EXPECT_EQ(EvalString("context instanceof CanvasRenderingContext2D"), "true");
   EXPECT_EQ(EvalString("canvas.getContext('2d') === context"), "true");
+  // A canvas already in 2d mode cannot also become WebGL (HTML spec).
   EXPECT_EQ(EvalString("canvas.getContext('webgl')"), "null");
+  // A fresh canvas yields a minimal WebGL context: fingerprint collectors
+  // (Baidu/Bilibili risk SDKs) call getParameter/getExtension
+  // unconditionally.  Rendering itself is still NOT IMPLEMENTED.
+  ASSERT_TRUE(binder_
+                  ->Evaluate("var glCanvas = document.createElement('canvas');"
+                             "var gl = glCanvas.getContext('webgl');")
+                  .has_value());
+  EXPECT_EQ(EvalString("gl !== null && typeof gl === 'object'"), "true");
+  EXPECT_EQ(EvalString("gl instanceof WebGLRenderingContext"), "true");
+  EXPECT_EQ(EvalString("glCanvas.getContext('webgl') === gl"), "true");
+  EXPECT_EQ(EvalString("glCanvas.getContext('2d')"), "null");
+  EXPECT_EQ(EvalString("glCanvas.getContext('webgl2')"), "null");
+  EXPECT_EQ(EvalString("String(gl.getParameter(gl.VERSION))"), "WebGL 1.0");
+  EXPECT_EQ(EvalString("gl.getParameter(gl.MAX_TEXTURE_SIZE) > 0"), "true");
+  EXPECT_EQ(EvalString("(function(){ var e = gl.getExtension('WEBGL_debug_renderer_info');"
+                       " return !!e && gl.getParameter(e.UNMASKED_VENDOR_WEBGL).length > 0; })()"),
+            "true");
+  EXPECT_EQ(EvalString("gl.getSupportedExtensions().indexOf('WEBGL_debug_renderer_info') >= 0"),
+            "true");
+  ASSERT_TRUE(binder_
+                  ->Evaluate("var gl2Canvas = document.createElement('canvas');"
+                             "var gl2 = gl2Canvas.getContext('webgl2');")
+                  .has_value());
+  EXPECT_EQ(EvalString("gl2 instanceof WebGL2RenderingContext"), "true");
+  EXPECT_EQ(EvalString("gl2 instanceof WebGLRenderingContext"), "true");
   EXPECT_EQ(EvalString("context.fillStyle"), "rgba(10, 20, 30, 0.5)");
   ASSERT_NE(painted_element, nullptr);
   EXPECT_EQ(painted_element->tag_name(), "canvas");
