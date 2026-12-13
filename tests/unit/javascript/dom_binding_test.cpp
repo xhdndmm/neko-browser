@@ -1211,6 +1211,23 @@ TEST_F(DomBinderTest, HtmlVideoElementInheritsHtmlMediaElement)
       "    && !currentSrc.set && element.currentSrc === '/clip.mp4'; })()"));
 }
 
+// Players (Bilibili) gate <video> creation on canPlayType()/MediaSource.
+// The FFmpeg backend decodes MP4/WebM/FLV, so those must answer truthfully
+// instead of "" / missing.
+TEST_F(DomBinderTest, MediaCanPlayTypeAndMseProbe)
+{
+  EXPECT_TRUE(EvalBool("typeof document.createElement('video').canPlayType === 'function'"));
+  EXPECT_EQ(EvalString("document.createElement('video').canPlayType('video/mp4; codecs=\"avc1.64001F\"')"), "probably");
+  EXPECT_EQ(EvalString("document.createElement('audio').canPlayType('audio/mpeg')"), "probably");
+  EXPECT_EQ(EvalString("document.createElement('video').canPlayType('video/x-flv')"), "probably");
+  EXPECT_EQ(EvalString("document.createElement('video').canPlayType('application/octet-stream')"), "");
+  EXPECT_TRUE(EvalBool("typeof document.createElement('video').load === 'function'"));
+  EXPECT_TRUE(EvalBool("(function(){ var v = document.createElement('video'); v.load(); return true; })()"));
+  EXPECT_TRUE(EvalBool("typeof window.MediaSource === 'object'"));
+  EXPECT_TRUE(EvalBool("window.MediaSource.isTypeSupported('video/mp4; codecs=\"avc1.42E01E\"')"));
+  EXPECT_TRUE(EvalBool("!window.MediaSource.isTypeSupported('application/octet-stream')"));
+}
+
 TEST_F(DomBinderTest, HtmlIFrameElementReflectsSrcAndSrcDoc)
 {
   EXPECT_TRUE(EvalBool(

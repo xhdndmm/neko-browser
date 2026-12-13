@@ -1522,6 +1522,20 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   // Audio(src): the legacy media-element factory (jd.com's aria.js does
   // `new Audio` at module init).
   InstallAudioGlobal(ctx, *this);
+  InstallMediaSourceGlobal(ctx, *this);
+  // HTMLMediaElement capability surface: canPlayType/load are probed by
+  // every player (Bilibili gates <video> creation on them).  play()/pause()
+  // already live on the element prototype via ElementPlayVideo.
+  JS_SetPropertyStr(ctx,
+                    html_media_element_proto,
+                    "canPlayType",
+                    JS_NewCFunction(ctx, ElementCanPlayType, "canPlayType", 1));
+  JS_SetPropertyStr(
+      ctx, html_media_element_proto, "load", JS_NewCFunction(ctx, ElementLoadMedia, "load", 0));
+  JS_SetPropertyStr(ctx, html_media_element_proto, "readyState", JS_NewInt32(ctx, 4));
+  JS_SetPropertyStr(ctx, html_media_element_proto, "error", JS_NULL);
+  JS_SetPropertyStr(ctx, html_media_element_proto, "networkState", JS_NewInt32(ctx, 1));
+  JS_SetPropertyStr(ctx, html_media_element_proto, "buffered", JS_NewObject(ctx));
   JSValue blob_ctor = JS_NewCFunction2(ctx, BlobConstructor, "Blob", 2, JS_CFUNC_constructor, 0);
   JS_SetPropertyStr(ctx, window, "Blob", JS_DupValue(ctx, blob_ctor));
   JS_SetPropertyStr(ctx, global, "Blob", blob_ctor);
@@ -1987,6 +2001,11 @@ JSValue Impl::PrototypeFor(const dom::Node* node) const
     }
     if (element->tag_name() == "video") {
       return html_video_element_proto;
+    }
+    if (element->tag_name() == "audio") {
+      // HTMLAudioElement also inherits HTMLMediaElement; without this,
+      // <audio> lacked play()/canPlayType() entirely.
+      return html_media_element_proto;
     }
     if (element->tag_name() == "canvas") {
       return html_canvas_element_proto;

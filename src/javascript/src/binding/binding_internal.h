@@ -656,6 +656,13 @@ JSValue ElementGetVideoDuration(JSContext* ctx, JSValueConst this_val);
 JSValue ElementGetVideoCurrentTime(JSContext* ctx, JSValueConst this_val);
 JSValue ElementSetVideoCurrentTime(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 JSValue ElementGetVideoPaused(JSContext* ctx, JSValueConst this_val);
+JSValue ElementCanPlayType(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue ElementLoadMedia(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+JSValue MediaSourceIsTypeSupported(JSContext* ctx,
+                                   JSValueConst this_val,
+                                   int argc,
+                                   JSValueConst* argv);
+void InstallMediaSourceGlobal(JSContext* ctx, Impl& impl);
 
 // ui_binding.cpp: the Audio() media-element factory (HTML §4.8.12).
 void InstallAudioGlobal(JSContext* ctx, Impl& impl);

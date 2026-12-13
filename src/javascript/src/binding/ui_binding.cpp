@@ -2140,6 +2140,120 @@ JSValue ElementGetVideoPaused(JSContext* ctx, JSValueConst this_val)
   return JS_NewBool(ctx, impl->apis.video_paused(*element) ? 1 : 0);
 }
 
+// HTMLMediaElement.canPlayType (HTML §4.8.11): "probably" when the FFmpeg
+// backend (src/media, ADR 0014) can demux/decode the container+codec,
+// "maybe" for a plausible container with unknown codecs, "" otherwise.
+// Bilibili's player gates <video> creation on this (and on MSE below), so
+// returning "" unconditionally left the player at an empty placeholder.
+JSValue ElementCanPlayType(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr || !IsMediaElement(element)) {
+    return JS_ThrowTypeError(ctx, "canPlayType() is only defined on <video>/<audio>");
+  }
+  if (argc < 1) {
+    return JS_NewString(ctx, "");
+  }
+  bool ok = false;
+  const std::string mime = ArgString(ctx, argv[0], &ok);
+  if (!ok) {
+    return JS_EXCEPTION;
+  }
+  // Normalize: lower-case the essence, keep the codecs parameter verbatim.
+  std::string essence = mime;
+  std::string codecs;
+  if (const std::size_t semi = mime.find(';'); semi != std::string::npos) {
+    essence = mime.substr(0, semi);
+    codecs = mime.substr(semi + 1);
+  }
+  for (char& c : essence) {
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+  }
+  const bool audio_only = element->tag_name() == "audio";
+  const auto has_codec = [&codecs](const char* prefix) {
+    return codecs.find(prefix) != std::string::npos;
+  };
+  const bool known_video_codec = has_codec("avc1") || has_codec("avc3") || has_codec("h264") ||
+                                 has_codec("vp8") || has_codec("vp9") || has_codec("vp09") ||
+                                 has_codec("av01") || has_codec("hev1") || has_codec("hvc1");
+  const bool known_audio_codec = has_codec("mp4a") || has_codec("opus") || has_codec("vorbis") ||
+                                 has_codec("ac-3") || has_codec("ec-3");
+  if (essence == "video/mp4") {
+    if (codecs.empty() || known_video_codec || (audio_only && known_audio_codec)) {
+      return JS_NewString(ctx, "probably");
+    }
+    return JS_NewString(ctx, "maybe");
+  }
+  if (essence == "video/webm" || essence == "audio/webm") {
+    return JS_NewString(ctx, known_video_codec || known_audio_codec ? "probably" : "maybe");
+  }
+  if (essence == "video/x-flv" || essence == "video/flv") {
+    return JS_NewString(ctx, "probably");
+  }
+  if (essence == "audio/mpeg" || essence == "audio/mp4" || essence == "audio/ogg" ||
+      essence == "audio/wav" || essence == "audio/x-wav" || essence == "audio/aac") {
+    return JS_NewString(ctx, "probably");
+  }
+  if (essence.rfind("video/", 0) == 0 || essence.rfind("audio/", 0) == 0) {
+    return JS_NewString(ctx, "maybe");
+  }
+  return JS_NewString(ctx, "");
+}
+
+// HTMLMediaElement.load(): (re)selects the resource.  Loading is synchronous
+// in this engine (the browser layer fetches/decodes on its subresource
+// passes), so this only needs to exist and not throw formats players probe.
+JSValue ElementLoadMedia(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr || !IsMediaElement(element)) {
+    return JS_ThrowTypeError(ctx, "load() is only defined on <video>/<audio>");
+  }
+  return JS_UNDEFINED;
+}
+
+// MSE capability probe (Media Source Extensions §3.1): same container/codec
+// table as canPlayType, without the element receiver requirement.
+bool MediaTypeSupportedByMse(std::string_view mime)
+{
+  std::string essence(mime.substr(0, mime.find(';')));
+  for (char& c : essence) {
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+  }
+  return essence == "video/mp4" || essence == "audio/mp4" || essence == "video/webm" ||
+         essence == "audio/webm";
+}
+
+JSValue MediaSourceIsTypeSupported(JSContext* ctx,
+                                   JSValueConst /*this_val*/,
+                                   int argc,
+                                   JSValueConst* argv)
+{
+  if (argc < 1) {
+    return JS_FALSE;
+  }
+  bool ok = false;
+  const std::string mime = ArgString(ctx, argv[0], &ok);
+  if (!ok) {
+    return JS_EXCEPTION;
+  }
+  return JS_NewBool(ctx, MediaTypeSupportedByMse(mime) ? 1 : 0);
+}
+
+void InstallMediaSourceGlobal(JSContext* ctx, Impl& /*impl*/)
+{
+  JSValue global = JS_GetGlobalObject(ctx);
+  JSValue media_source = JS_NewObject(ctx);
+  JS_SetPropertyStr(
+      ctx, media_source, "isTypeSupported", JS_NewCFunction(ctx, MediaSourceIsTypeSupported, "isTypeSupported", 1));
+  JS_SetPropertyStr(ctx, global, "MediaSource", media_source);
+  JS_FreeValue(ctx, global);
+}
+
 // HTML §4.8.12: Audio(src) returns a new <audio> element (an ordinary
 // HTMLAudioElement through the element prototype) and, when given, sets its
 // src attribute.  jd.com's accessibility script starts with `f = new Audio`.
