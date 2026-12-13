@@ -153,10 +153,16 @@ TEST_F(DomBinderTest, WindowViewportIsLiveAndDefaultsToTheEngineSize)
   EXPECT_EQ(number("window.innerWidth"), 1024.0);
   EXPECT_EQ(number("window.innerHeight"), 768.0);
   EXPECT_EQ(number("window.devicePixelRatio"), 2.0);
-  EXPECT_EQ(number("screen.width"), 1024.0); // captured when the binder was built
+  EXPECT_EQ(number("screen.width"), 1024.0);
+  EXPECT_EQ(number("screen.height"), 768.0);
+  EXPECT_EQ(number("screen.availWidth"), 1024.0);
+  EXPECT_EQ(number("screen.colorDepth"), 24.0);
   *size = {640, 480};
   EXPECT_EQ(number("window.innerWidth"), 640.0);
   EXPECT_EQ(number("window.innerHeight"), 480.0);
+  // screen follows the same live read (it used to freeze at construction).
+  EXPECT_EQ(number("screen.width"), 640.0);
+  EXPECT_EQ(number("screen.height"), 480.0);
   *ratio = 1.5;
   EXPECT_EQ(number("window.devicePixelRatio"), 1.5);
 }

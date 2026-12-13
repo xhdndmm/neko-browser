@@ -1234,16 +1234,22 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   JS_SetPropertyStr(ctx, window, "visualViewport", JS_DupValue(ctx, visual_viewport));
   JS_SetPropertyStr(ctx, global, "visualViewport", visual_viewport);
 
-  // screen: reports the window's viewport (see the declaration above), so it
-  // follows window resizes and the page zoom.  A real display-size query (Qt
-  // screen geometry) is future work.
+  // screen: reports the window's viewport through live getters (see
+  // ScreenPropGetter), so it follows window resizes and the page zoom.  A
+  // real display-size query (Qt screen geometry) is future work.  Static
+  // values froze the construction-time size: with --viewport-width/height
+  // set after the binder was built, screen.* disagreed with innerWidth for
+  // the page's whole life.
   JSValue screen = JS_NewObject(ctx);
-  JS_SetPropertyStr(ctx, screen, "width", JS_NewInt32(ctx, viewport_w));
-  JS_SetPropertyStr(ctx, screen, "height", JS_NewInt32(ctx, viewport_h));
-  JS_SetPropertyStr(ctx, screen, "availWidth", JS_NewInt32(ctx, viewport_w));
-  JS_SetPropertyStr(ctx, screen, "availHeight", JS_NewInt32(ctx, viewport_h));
-  JS_SetPropertyStr(ctx, screen, "colorDepth", JS_NewInt32(ctx, 24));
-  JS_SetPropertyStr(ctx, screen, "pixelDepth", JS_NewInt32(ctx, 24));
+  static constexpr std::array<const char*, 6> kScreenMagic = {
+      "width", "height", "availWidth", "availHeight", "colorDepth", "pixelDepth"};
+  for (int i = 0; i < static_cast<int>(kScreenMagic.size()); ++i) {
+    DefineGetter(
+        ctx,
+        screen,
+        kScreenMagic[static_cast<std::size_t>(i)],
+        MakeGetterMagic(ctx, kScreenMagic[static_cast<std::size_t>(i)], ScreenPropGetter, i));
+  }
   JS_SetPropertyStr(ctx, window, "screen", JS_DupValue(ctx, screen)); // steals dup
   JS_SetPropertyStr(ctx, global, "screen", screen);                   // steals
 

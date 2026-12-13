@@ -710,6 +710,9 @@ JSValue WindowScrollOffsetGetter(JSContext* ctx, JSValueConst this_val, int magi
 // 2 = outerHeight, 3 = device pixel ratio); the viewport comes from
 // PageApis::viewport_size (the renderer's layout viewport).
 JSValue WindowViewportGetter(JSContext* ctx, JSValueConst this_val, int magic);
+// screen.* live reads (magic 0..5: width, height, availWidth, availHeight,
+// colorDepth, pixelDepth) over the same layout viewport.
+JSValue ScreenPropGetter(JSContext* ctx, JSValueConst this_val, int magic);
 JSValue WindowGetComputedStyle(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue WindowMatchMedia(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue WindowGetClosed(JSContext* ctx, JSValueConst this_val);

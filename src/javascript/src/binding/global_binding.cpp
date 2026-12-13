@@ -633,6 +633,28 @@ JSValue WindowViewportGetter(JSContext* ctx, JSValueConst this_val, int magic)
   }
 }
 
+// screen.width/height/availWidth/availHeight/colorDepth/pixelDepth (magic
+// 0..5).  There is no display-size query yet, so the values follow the live
+// layout viewport like every other engine consumer; color depth is 24.
+JSValue ScreenPropGetter(JSContext* ctx, JSValueConst this_val, int magic)
+{
+  Impl* impl = ImplFor(ctx, this_val);
+  std::pair<int, int> size{800, 600};
+  if (impl != nullptr && impl->apis.viewport_size) {
+    size = impl->apis.viewport_size();
+  }
+  switch (magic) {
+  case 0:
+  case 2:
+    return JS_NewInt32(ctx, size.first);
+  case 1:
+  case 3:
+    return JS_NewInt32(ctx, size.second);
+  default:
+    return JS_NewInt32(ctx, 24);
+  }
+}
+
 JSValue WindowScrollTo(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
   Impl* impl = ImplFor(ctx, this_val);
