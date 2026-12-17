@@ -524,9 +524,7 @@ JSValue ElementRemove(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSVal
   if (impl == nullptr || node == nullptr || parent == nullptr) {
     return JS_UNDEFINED;
   }
-  std::unique_ptr<dom::Node> removed = parent->RemoveChild(node);
-  impl->TakeOwnership(node, std::move(removed));
-  impl->RecordChildListMutation(parent, {}, {node});
+  impl->TakeOwnership(node, impl->DetachChild(*node));
   impl->MarkDomDirty(parent);
   return JS_UNDEFINED;
 }
@@ -1207,47 +1205,9 @@ JSValue ElementSetInnerHTML(JSContext* ctx, JSValueConst this_val, JSValueConst 
   // content.  Scripts in the fragment are not executed (the parser only
   // builds elements; it never runs them).
   std::unique_ptr<dom::DocumentFragment> fragment = html::Parser(html, *element).ParseFragment();
-  // Scripts created by fragment parsing never execute, wherever the parsed
-  // nodes are later moved: flag them "already started" (HTML §4.12.1) so the
-  // dynamic-insertion hook leaves them inert.
-  impl->MarkScriptsAlreadyStarted(*fragment);
-  for (const dom::Node* child : fragment->ChildNodes()) {
-    if (target->WouldExceedMaximumTreeDepth(*child)) {
-      return ThrowDomException(ctx, "HierarchyRequestError", "innerHTML exceeds maximum DOM depth");
-    }
-  }
-  std::vector<dom::Node*> removed_nodes;
-  std::vector<dom::Node*> added_nodes;
-  while (target->first_child() != nullptr) {
-    removed_nodes.push_back(target->first_child());
-    impl->TakeOwnership(removed_nodes.back(), target->RemoveChild(removed_nodes.back()));
-  }
-  while (fragment->first_child() != nullptr) {
-    added_nodes.push_back(fragment->first_child());
-    target->AppendChild(fragment->RemoveChild(fragment->first_child()));
-  }
-  impl->RecordChildListMutation(target, std::move(added_nodes), std::move(removed_nodes));
-  impl->MarkDomDirty(target);
-  return JS_UNDEFINED;
+  return InsertFreshContent(*impl, target, std::move(fragment), nullptr, true);
 }
 
-// Parses |html| as a fragment with |context| as the fragment context element
-// (WHATWG HTML 13.4) and returns the parsed nodes in document order (scripts
-// are not run).
-std::vector<std::unique_ptr<dom::Node>> TakeFragmentChildren(std::string_view html,
-                                                             const dom::Element& context)
-{
-  std::unique_ptr<dom::DocumentFragment> fragment = html::Parser(html, context).ParseFragment();
-  std::vector<std::unique_ptr<dom::Node>> out;
-  while (fragment->first_child() != nullptr) {
-    out.push_back(fragment->RemoveChild(fragment->first_child()));
-  }
-  return out;
-}
-
-// Element.insertAdjacentHTML(position, html): parses the fragment and inserts
-// it relative to the element — beforebegin/afterend outside (sibling) and
-// afterbegin/beforeend inside.
 namespace {
 
 // Resolves an insertAdjacent* position to its insertion point.  Returns false
@@ -1314,24 +1274,9 @@ ElementInsertAdjacentHTML(JSContext* ctx, JSValueConst this_val, int argc, JSVal
   if (parent == nullptr) {
     return JS_UNDEFINED; // detached element: nothing to do
   }
-  std::vector<std::unique_ptr<dom::Node>> nodes = TakeFragmentChildren(html, *element);
-  // insertAdjacentHTML is fragment parsing: its <script> children must never
-  // execute, even if moved into the document later (HTML §4.12.1).
-  for (auto& node : nodes) {
-    if (!parent->CanAcceptChild(*node)) {
-      return ThrowDomException(
-          ctx, "HierarchyRequestError", "insertAdjacentHTML exceeds maximum DOM depth");
-    }
-    impl->MarkScriptsAlreadyStarted(*node);
-  }
-  std::vector<dom::Node*> added_nodes;
-  for (auto& node : nodes) {
-    added_nodes.push_back(node.get());
-    parent->InsertBefore(std::move(node), reference);
-  }
-  impl->RecordChildListMutation(parent, std::move(added_nodes), {});
-  impl->MarkDomDirty(parent);
-  return JS_UNDEFINED;
+  const auto* context = AsElement(parent);
+  auto fragment = html::Parser(html, context ? *context : *element).ParseFragment();
+  return InsertFreshContent(*impl, parent, std::move(fragment), reference, false);
 }
 
 // Element.insertAdjacentElement(position, element): inserts an existing element
@@ -1352,7 +1297,7 @@ ElementInsertAdjacentElement(JSContext* ctx, JSValueConst this_val, int argc, JS
   if (!ok) {
     return JS_EXCEPTION;
   }
-  dom::Element* inserted = AsElement(UnwrapNode(ctx, argv[1]));
+  dom::Element* inserted = AsElement(UnwrapNodeArgument(ctx, argv[1]));
   if (inserted == nullptr) {
     return JS_ThrowTypeError(ctx, "insertAdjacentElement: argument is not an element");
   }
@@ -1397,17 +1342,7 @@ ElementInsertAdjacentText(JSContext* ctx, JSValueConst this_val, int argc, JSVal
   if (parent == nullptr) {
     return JS_UNDEFINED;
   }
-  // The new Text node goes straight into the DOM: JS gets no reference to it, so
-  // it needs no wrapper registry entry.
-  auto node = std::make_unique<dom::Text>(text);
-  dom::Node* added = node.get();
-  if (!parent->InsertBefore(std::move(node), reference)) {
-    return ThrowDomException(
-        ctx, "HierarchyRequestError", "insertAdjacentText exceeds maximum DOM depth");
-  }
-  impl->RecordChildListMutation(parent, {added}, {});
-  impl->MarkDomDirty(parent);
-  return JS_UNDEFINED;
+  return InsertFreshContent(*impl, parent, std::make_unique<dom::Text>(text), reference, false);
 }
 
 JSValue ElementGetStyle(JSContext* ctx, JSValueConst this_val)

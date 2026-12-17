@@ -47,6 +47,7 @@ struct NodeWrapper
 {
   Impl* impl = nullptr;
   dom::Node* node = nullptr; // null when detached
+  bool is_node = false;      // ancillary objects (style, classList) also carry their element
 };
 
 // Registers the "Node" wrapper class on |rt| when not yet registered.
@@ -165,6 +166,7 @@ JSValue ResolveProxyReceiver(JSContext* ctx, JSValueConst val);
 Impl* ImplFor(JSContext* ctx, JSValueConst this_val);
 
 dom::Node* UnwrapNode(JSContext* ctx, JSValueConst this_val);
+dom::Node* UnwrapNodeArgument(JSContext* ctx, JSValueConst value);
 dom::Element* AsElement(dom::Node* node);
 int32_t NodeTypeNumber(dom::NodeType type);
 
@@ -399,7 +401,28 @@ NodeRemoveEventListener(JSContext* ctx, JSValueConst this_val, int argc, JSValue
 JSValue NodeDispatchEvent(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 dom::Node* SiblingOf(dom::Node* node, int offset);
 
-// Shared insertion core (node_binding.cpp) for appendChild/insertBefore and the
+enum class InsertionMethod
+{
+  kAppend,
+  kPrepend,
+  kReplaceChildren,
+  kBefore,
+  kAfter,
+  kReplaceWith
+};
+JSValue InsertVariadic(
+    JSContext* ctx, JSValueConst receiver, int argc, JSValueConst* argv, InsertionMethod method);
+// Range must validate before splitting a text node.
+bool CheckPreInsertion(JSContext* ctx, dom::Node* parent, dom::Node* node, dom::Node* reference);
+// Parser-created fragments and text have no JS wrapper. Scripts parsed by
+// innerHTML / insertAdjacentHTML stay inert even if a later move connects them.
+JSValue InsertFreshContent(Impl& impl,
+                           dom::Node* parent,
+                           std::unique_ptr<dom::Node> node,
+                           dom::Node* reference,
+                           bool replace_all);
+
+// Shared insertion core (node_insertion.cpp) for appendChild/insertBefore and the
 // modern insertion methods (prepend/before/after/replaceWith) plus
 // Element.insertAdjacentElement: validates the insertion, adopts |child|
 // (removing it from its previous parent), inserts it before |reference|
@@ -410,7 +433,8 @@ JSValue InsertNodeChecked(JSContext* ctx,
                           dom::Node* parent,
                           dom::Node* child,
                           dom::Node* reference,
-                          const char* operation);
+                          const char* operation,
+                          dom::Node* replaced = nullptr);
 
 // event_binding.cpp — maps an event type to its global handler property name
 // ("click" -> "onclick"); used by Impl::FireEventHandler (impl.cpp).
@@ -1144,6 +1168,8 @@ struct Impl
     std::vector<dom::Node*> removed_nodes;
     std::string attribute_name;
     std::optional<std::string> old_value = std::nullopt;
+    dom::Node* previous_sibling = nullptr;
+    dom::Node* next_sibling = nullptr;
   };
   struct MutationOptions
   {
@@ -1175,7 +1201,9 @@ struct Impl
 
   void RecordChildListMutation(dom::Node* target,
                                std::vector<dom::Node*> added,
-                               std::vector<dom::Node*> removed);
+                               std::vector<dom::Node*> removed,
+                               dom::Node* previous = nullptr,
+                               dom::Node* next = nullptr);
   // Call before the mutation. Only observers requesting the old value need a copy.
   void RecordAttributeMutation(dom::Element* target, std::string_view attribute_name);
   // Plain reflected attributes. nullopt removes, an empty string is a value.
@@ -1481,6 +1509,7 @@ struct Impl
   bool DispatchPropagated(dom::Node* target, JSValue event);
 
   void TakeOwnership(dom::Node* node, std::unique_ptr<dom::Node> owned);
+  std::unique_ptr<dom::Node> DetachChild(dom::Node& child);
   std::unique_ptr<dom::Node> ReleaseOwned(dom::Node* node);
 
   int RunPendingTimers(DomBinder::TurnBreakdown* breakdown = nullptr);

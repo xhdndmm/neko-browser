@@ -2593,13 +2593,16 @@ TEST_F(DomBinderTest, NodeContains)
 
 TEST_F(DomBinderTest, NodeReplaceChild)
 {
+  // DOM §4.2.3 returns the removed child, retaining its identity.
   EXPECT_TRUE(EvalBool("(function(){ var d = document; "
                        "var main = d.getElementById('main'); "
                        "var first = d.getElementById('first'); "
                        "var replacement = d.createElement('p'); replacement.id = 'repl'; "
                        "replacement.textContent = 'new'; "
                        "var returned = main.replaceChild(replacement, first); "
-                       "return returned === replacement && first.parentNode === null "
+                       "return returned === first && first.parentNode === null "
+                       "    && replacement.parentNode === main "
+                       "    && main.firstElementChild === replacement "
                        "    && main.firstElementChild.id === 'repl'; })()"));
 }
 
@@ -5611,6 +5614,151 @@ TEST_F(DomBinderTest, TemplateContentRejectsHostMovesBeforeDetaching)
       template.contains(target), target.firstChild.nodeName].join(',');
   })())JS"),
             "4,true,true,false,I");
+}
+
+TEST_F(DomBinderTest, VariadicInsertionConvertsStringsAndKeepsArgumentsInOrder)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const host = document.createElement('section');
+    const mark = document.createElement('mark');
+    mark.textContent = 'M';
+    const live = host.childNodes;
+    host.append('a', mark, true, 3);
+    host.prepend(null, 'b');
+    mark.before('c', 'd');
+    mark.after('e', 'f');
+    const original = host.textContent;
+    mark.replaceWith('g', 'h');
+    const replaced = host.textContent;
+    host.replaceChildren('new', mark, undefined, '', {toString() { return 'end'; }});
+    return [original, replaced, host.textContent, live.length,
+      live[1] === mark, live[3]?.nodeType].join('|');
+  })())JS"),
+            "nullbacdMeftrue3|nullbacdgheftrue3|newMundefinedend|5|true|3");
+}
+
+TEST_F(DomBinderTest, VariadicInsertionValidatesBeforeRemovingChildren)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const root = document.createElement('div');
+    const old = document.createTextNode('old'), other = document.createElement('i');
+    root.appendChild(old);
+    const sentinel = new Error('convert');
+    const errors = [];
+    try { root.replaceChildren(other, {toString() { throw sentinel; }}); }
+    catch (e) { errors.push(e === sentinel); }
+    try { root.replaceChildren('invalid', root); } catch (e) { errors.push(e.name); }
+    try { root.append(Symbol()); } catch (e) { errors.push(e.name); }
+    try { root.insertBefore(other, 2); } catch (e) { errors.push(e.name); }
+    try { root.appendChild(other.style); } catch (e) { errors.push(e.name); }
+    return [errors.join(','), root.childNodes.length, root.firstChild === old,
+      other.parentNode === null].join('|');
+  })())JS"),
+            "true,HierarchyRequestError,TypeError,TypeError,TypeError|1|true|true");
+}
+
+TEST_F(DomBinderTest, VariadicInsertionUsesCurrentParentAfterStringConversion)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const a = document.createElement('div'), b = document.createElement('div');
+    const mark = document.createElement('mark');
+    mark.textContent = 'mark';
+    a.appendChild(mark);
+    mark.before({toString() { b.appendChild(mark); return 'moved-'; }});
+    return [a.childNodes.length, b.textContent].join('|');
+  })())JS"),
+            "0|moved-mark");
+}
+
+TEST_F(DomBinderTest, VariadicInsertionGroupsFragmentAndReplacementRecords)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const host = document.createElement('section');
+    host.innerHTML = '<span>old</span><i>i</i>';
+    const old = host.firstChild;
+    const template = document.createElement('template');
+    template.innerHTML = '<b>b</b><em>e</em>';
+    const fragment = template.content;
+    const live = fragment.childNodes;
+    const observer = new MutationObserver(() => {});
+    observer.observe(host, {childList:true});
+    observer.observe(fragment, {childList:true});
+    host.replaceChildren('start', fragment, 'end', fragment);
+    const records = observer.takeRecords();
+    return [host.textContent, live.length, records.length, records[0]?.target === fragment,
+      records[0]?.removedNodes.length, records[1]?.target === host, records[1]?.addedNodes.length,
+      records[1]?.removedNodes.length, records[1]?.removedNodes[0] === old,
+      old.parentNode === null].join('|');
+  })())JS"),
+            "startbeend|0|2|true|2|true|4|2|true|true");
+}
+
+TEST_F(DomBinderTest, VariadicInsertionKeepsViableAnchorsAndRepeatedNodes)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const p = document.createElement('p');
+    p.innerHTML = '<a>A</a><b>B</b><i>C</i><s>D</s>';
+    const [a,b,c,d] = p.childNodes;
+    const result = [p.insertBefore(b,b) === b, p.textContent];
+    p.prepend(a, b, a);
+    result.push(p.textContent);
+    a.before(c, a, '1');
+    result.push(p.textContent);
+    b.after(a, c, '2');
+    result.push(p.textContent);
+    c.replaceWith('3', c, d);
+    result.push(p.textContent, p.replaceChild(d,d) === d, p.textContent);
+    return result.join('|');
+  })())JS"),
+            "true|ABCD|BACD|BCA1D|BAC21D|BA3CD21|true|BA3CD21");
+}
+
+TEST_F(DomBinderTest, InsertionChecksDocumentOrderAndNodeKinds)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const before = document.documentElement;
+    const errors = [];
+    const text = document.createTextNode('text');
+    for (const op of [
+      () => document.appendChild(document.createElement('html')),
+      () => document.append('text'),
+      () => text.appendChild(document.createElement('i')),
+      () => document.replaceChildren(document.createElement('a'), document.createElement('b')),
+      () => document.body.replaceChild(before, text)
+    ]) {
+      try { op(); } catch (e) { errors.push(e.name); }
+    }
+    const comment = document.createComment('fine');
+    document.insertBefore(comment, before);
+    return [errors.join(','), document.documentElement === before, before.previousSibling === comment,
+      text.firstChild === null].join('|');
+  })())JS"),
+            "HierarchyRequestError,HierarchyRequestError,HierarchyRequestError,"
+            "HierarchyRequestError,NotFoundError|true|true|true");
+}
+
+TEST_F(DomBinderTest, InsertionRecordsRetainTheirNeighborSnapshots)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const p = document.createElement('p'), q = document.createElement('div');
+    p.innerHTML = '<a>A</a><b>B</b><i>C</i>';
+    q.innerHTML = '<u>U</u>';
+    const [a,b,c] = p.childNodes;
+    const u = q.firstChild;
+    const observer = new MutationObserver(() => {});
+    observer.observe(p, {childList:true});
+    observer.observe(q, {childList:true});
+    const removed = p.replaceChild(u, b);
+    u.remove();
+    p.insertAdjacentHTML('afterbegin', '<em>0</em>');
+    p.insertAdjacentText('beforeend', '4');
+    const records = observer.takeRecords();
+    return [removed === b, records[0].target === q, records[0].removedNodes[0] === u,
+      records[1].addedNodes[0] === u, records[1].removedNodes[0] === b,
+      ...records.map(r => (r.previousSibling?.textContent ?? '-') +
+        '/' + (r.nextSibling?.textContent ?? '-'))].join('|');
+  })())JS"),
+            "true|true|true|true|true|-/-|A/C|A/C|-/A|C/-");
 }
 
 TEST_F(DomBinderTest, ModernInsertionRejectsCycles)

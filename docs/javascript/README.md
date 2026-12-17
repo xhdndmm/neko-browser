@@ -59,8 +59,9 @@
   `firstChild`、`lastChild`、`childNodes`、`appendChild`、`append`、
   `replaceChildren`、`insertBefore`、`removeChild`、`hasChildNodes`、
   `cloneNode`、`addEventListener`、`removeEventListener`、`dispatchEvent`。
-  （`append`/`replaceChildren` 仅接受节点参数；规范中字符串参数会转换为
-  文本节点，此处为文档化限制。）
+  `append`、`prepend`、`replaceChildren`、`before`、`after`、`replaceWith`
+  支持节点与字符串混排，按 [DOM 插入算法](https://dom.spec.whatwg.org/#concept-node-insert)
+  保持片段内的顺序。`replaceChild(newChild, oldChild)` 返回被替换的旧节点。
 - **Element**：`tagName`、`id`/`className`（读写）、`attributes`、
   `getAttribute/setAttribute/removeAttribute/hasAttribute`、`children`、
   `firstElementChild`、`querySelector(All)`、`getElementsByTagName`、
@@ -329,7 +330,9 @@ bilibili 播放页画面需 MSE（NOT IMPLEMENTED，见兼容性矩阵“视频�
 - 属性 getter 仅覆盖上述子集；`childNodes`/`querySelectorAll` 返回快照数组
   （非活 NodeList）；无事件冒泡/捕获/默认行为；**module 脚本与动态 import**
   不执行；无 storage 事件。
-- `append`/`replaceChildren` 只接受节点参数（字符串参数不转为文本节点）。
+- 插入操作会在移动任何参数前校验所有目标节点，避免失败时丢失已有子树。
+  对无效的多参数插入，这可能与规范中先将节点移入临时片段再抛错的可观察顺序不同。
+  尚未为所有树操作维护实时 Range 的边界点。
 - Web API 子集：无 `sessionStorage`、`fetch` 无 Request/AbortController/
   FormData/取消；无 WebSocket/XHR。
 - `Intl` 未编译进 quickjs-ng v0.16.1（需要升级引擎或引入 ICU 依赖，见

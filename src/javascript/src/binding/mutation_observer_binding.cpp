@@ -80,6 +80,8 @@ JSValue TakeRecords(Impl& impl, std::size_t index)
                  ? JS_NewStringLen(ctx, record.old_value->data(), record.old_value->size())
                  : JS_NULL) ||
         !set("attributeNamespace", JS_NULL) ||
+        !set("previousSibling", impl.WrapNode(record.previous_sibling)) ||
+        !set("nextSibling", impl.WrapNode(record.next_sibling)) ||
         !set("attributeName",
              record.attribute_name.empty() ? JS_NULL
                                            : JS_NewStringLen(ctx,
@@ -139,7 +141,7 @@ JSValue MutationObserverObserve(JSContext* ctx, JSValueConst this_val, int argc,
   if (!index) {
     return JS_ThrowTypeError(ctx, "not a MutationObserver");
   }
-  dom::Node* target = argc >= 1 ? UnwrapNode(ctx, argv[0]) : nullptr;
+  dom::Node* target = argc >= 1 ? UnwrapNodeArgument(ctx, argv[0]) : nullptr;
   if (target == nullptr || argc < 2 || !JS_IsObject(argv[1])) {
     return JS_ThrowTypeError(ctx, "observe requires a Node and options");
   }
@@ -218,10 +220,19 @@ JSValue MutationObserverTakeRecords(JSContext* ctx, JSValueConst this_val, int, 
 
 void Impl::RecordChildListMutation(dom::Node* target,
                                    std::vector<dom::Node*> added,
-                                   std::vector<dom::Node*> removed)
+                                   std::vector<dom::Node*> removed,
+                                   dom::Node* previous,
+                                   dom::Node* next)
 {
   if (!added.empty() || !removed.empty()) {
-    QueueMutation({"childList", target, std::move(added), std::move(removed), {}});
+    QueueMutation({"childList",
+                   target,
+                   std::move(added),
+                   std::move(removed),
+                   {},
+                   std::nullopt,
+                   previous,
+                   next});
   }
 }
 

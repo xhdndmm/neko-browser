@@ -163,6 +163,15 @@ dom::Node* UnwrapNode(JSContext* ctx, JSValueConst this_val)
   return node;
 }
 
+dom::Node* UnwrapNodeArgument(JSContext* ctx, JSValueConst value)
+{
+  JSValue receiver = ResolveProxyReceiver(ctx, value);
+  auto* wrapper = static_cast<NodeWrapper*>(JS_GetOpaque(receiver, g_node_class_id));
+  dom::Node* node = wrapper != nullptr && wrapper->is_node ? wrapper->node : nullptr;
+  JS_FreeValue(ctx, receiver);
+  return node;
+}
+
 dom::Element* AsElement(dom::Node* node)
 {
   return node != nullptr && node->node_type() == dom::NodeType::kElement
@@ -1761,7 +1770,7 @@ JSValue Impl::WrapNode(dom::Node* node)
   if (it != wrappers.end()) {
     return JS_DupValue(ctx, it->second);
   }
-  auto* w = new NodeWrapper{this, node};
+  auto* w = new NodeWrapper{this, node, true};
   JSValue obj = JS_NewObjectClass(ctx, g_node_class_id);
   JS_SetOpaque(obj, w);
   JS_SetPrototype(ctx, obj, PrototypeFor(node));
