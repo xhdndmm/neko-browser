@@ -1,3 +1,19 @@
+    static float ClampFlexHeight(float height,
+                                 const style::ComputedStyle& style,
+                                 float border_padding,
+                                 float percent_base)
+    {
+      if (style.max_height && (!style.max_height->percent || percent_base > 0)) {
+        height = std::min(height,
+                          SpecToContent(*style.max_height, percent_base, border_padding, style.box_sizing));
+      }
+      if (style.min_height && (!style.min_height->percent || percent_base > 0)) {
+        height = std::max(height,
+                          SpecToContent(*style.min_height, percent_base, border_padding, style.box_sizing));
+      }
+      return std::max(0.0f, height);
+    }
+
     // Builds one flex item's box.  For a row container |forced_content_width|
     // is the item's resolved flex main size; for a column container
     // |forced_content_height| is the main size and the width comes from the
@@ -82,7 +98,9 @@
       // Percentages resolve against the flex container's content height when
       // definite (the caller passes it as cb_h; 0 = indefinite -> auto).
       float definite_height = 0;
-      if (box->style.height.has_value()) {
+      if (forced_content_height.has_value()) {
+        definite_height = *forced_content_height;
+      } else if (box->style.height.has_value()) {
         const style::SizeSpec& height = box->style.height.value();
         if (!height.percent) {
           definite_height =
@@ -121,7 +139,8 @@
                                             cb_h,
                                             kNoFloats,
                                             absolute_children,
-                                            /*percent_base_h=*/definite_height);
+                                            /*percent_base_h=*/definite_height,
+                                            /*definite_content_height=*/definite_height);
       }
       if (forced_content_height.has_value()) {
         content_height = forced_content_height.value();
@@ -142,27 +161,7 @@
         }
       }
       // min/max-height clamp (CSS 2.2 §10.4); min wins over max.
-      if (box->style.min_height.has_value()) {
-        content_height = std::max(content_height,
-                                  SpecToContent(box->style.min_height.value(),
-                                                containing_width,
-                                                border_padding_h,
-                                                box->style.box_sizing));
-      }
-      if (box->style.max_height.has_value()) {
-        content_height = std::min(content_height,
-                                  SpecToContent(box->style.max_height.value(),
-                                                containing_width,
-                                                border_padding_h,
-                                                box->style.box_sizing));
-      }
-      if (box->style.min_height.has_value()) {
-        content_height = std::max(content_height,
-                                  SpecToContent(box->style.min_height.value(),
-                                                containing_width,
-                                                border_padding_h,
-                                                box->style.box_sizing));
-      }
+      content_height = ClampFlexHeight(content_height, box->style, border_padding_h, cb_h);
       box->height = content_height + border_padding_h;
       const float child_cb_h = box->height - box->border_top - box->border_bottom;
       for (const AbsoluteChild& child : absolute_children) {
@@ -692,6 +691,11 @@
         }
       }
 
+      const bool single_line = cs.flex_wrap == style::FlexWrap::kNoWrap;
+      if (row && cross_definite) {
+        container_cross = ClampFlexHeight(container_cross, cs, container_bp_h, cb_h);
+      }
+
       // ---- Collect and measure flex items (§9.2) ----
       std::vector<FlexItemData> items;
       CollectFlexItems(element,
@@ -733,8 +737,17 @@
           // content height when definite (cross_definite carries that), else
           // 0 (indefinite -> percentage heights are auto).
           const float item_cb_h = cross_definite ? container_cross : 0.0f;
+          // A definite, single-line stretch target is already known. Use
+          // it on the first layout so nested columns distribute free space
+          // and percentage heights resolve without a second subtree walk.
+          std::optional<float> stretch;
+          if (single_line && cross_definite && item.cross_auto && item.auto_cross_margins == 0 &&
+              item.style->align_self.value_or(cs.align_items) == style::AlignItems::kStretch) {
+            stretch = ClampFlexHeight(container_cross - item.margin_cross - item.border_padding_cross,
+                                      *item.style, item.border_padding_cross, item_cb_h);
+          }
           item.box = BuildFlexItemBox(
-              item, item.content_main, std::nullopt, avail_width, cb_x, cb_y, cb_w, item_cb_h);
+              item, item.content_main, stretch, avail_width, cb_x, cb_y, cb_w, item_cb_h);
           item.content_cross = item.box->content_height();
         } else {
           item.box->height =
@@ -755,8 +768,13 @@
       // (center / flex-end / stretch) positions items within the full cross
       // size rather than the natural content height.
       if (cross_definite && lines.size() == 1 &&
-          cs.align_content == style::AlignContent::kStretch) {
+          (single_line || cs.align_content == style::AlignContent::kStretch)) {
         line_cross[0] = container_cross;
+      }
+      // Flexbox §9.4: even an auto-height single line is constrained before
+      // cross-axis alignment. A minimum is not a definite percentage basis.
+      if (row && single_line && !cross_definite) {
+        line_cross[0] = ClampFlexHeight(line_cross[0], cs, container_bp_h, cb_h);
       }
 
       float total_lines_cross = 0;
@@ -921,7 +939,10 @@
               it->cross_auto) {
             const float target = line_cross[li] - it->margin_cross;
             if (row) {
-              it->box->height = target;
+              it->box->height = ClampFlexHeight(target - it->border_padding_cross,
+                                                *it->style, it->border_padding_cross,
+                                                cross_definite ? container_cross : 0.0f) +
+                                it->border_padding_cross;
               it->content_cross = it->box->content_height();
             } else {
               it->box->width = target;

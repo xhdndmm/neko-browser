@@ -2131,6 +2131,49 @@ TEST(FlexLayoutTest, AlignItemsCenter)
   EXPECT_FLOAT_EQ(flex->children[0]->y, 8.0f + (100.0f - 20.0f) / 2.0f);
 }
 
+TEST(FlexLayoutTest, SingleLineCrossAlignmentUsesConstrainedHeight)
+{
+  Page page = Build(R"HTML(
+    <style>
+      .row { display:flex; min-height:300px; align-items:center }
+      #mixed { height:100%; min-height:200px }
+    </style>
+    <div class="row"><div id="short" style="height:60px"></div></div>
+    <div class="row" id="mixed"><div id="tall" style="height:250px"></div></div>
+    <div class="row" id="last" style="height:120px"><div id="min" style="height:40px"></div></div>
+  )HTML");
+  const auto check = [&](std::string_view parent, std::string_view selector, float offset) {
+    const auto* item = FindBox(*page.root, selector, *page.doc);
+    ASSERT_NE(item, nullptr);
+    const auto* row = FindBox(*page.root, parent, *page.doc);
+    ASSERT_NE(row, nullptr);
+    EXPECT_FLOAT_EQ(item->y - row->content_y(), offset);
+  };
+  check(".row", "#short", 120);
+  check("#mixed", "#tall", 0);
+  check("#last", "#min", 130);
+}
+
+TEST(FlexLayoutTest, StretchedColumnLaysOutItsChildrenAtTheUsedHeight)
+{
+  Page page = Build(R"HTML(
+    <div style="display:flex;height:320px">
+      <div id="rail" style="display:flex;flex-direction:column;padding:10px">
+        <div style="height:60px"></div>
+        <div id="fill" style="flex:1"></div>
+        <div id="end" style="height:20px"></div>
+      </div>
+    </div>)HTML");
+  const auto* rail = FindBox(*page.root, "#rail", *page.doc);
+  const auto* fill = FindBox(*page.root, "#fill", *page.doc);
+  const auto* end = FindBox(*page.root, "#end", *page.doc);
+  ASSERT_NE(rail, nullptr);
+  ASSERT_NE(fill, nullptr);
+  ASSERT_NE(end, nullptr);
+  EXPECT_FLOAT_EQ(fill->height, 220);
+  EXPECT_FLOAT_EQ(end->y + end->height, rail->content_y() + rail->content_height());
+}
+
 TEST(FlexLayoutTest, AlignItemsStretchDefault)
 {
   Page page = Build("<body><div style=\"display:flex\">"
