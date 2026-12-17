@@ -1340,22 +1340,6 @@ ElementInsertAdjacentText(JSContext* ctx, JSValueConst this_val, int argc, JSVal
   return InsertFreshContent(*impl, parent, std::make_unique<dom::Text>(text), reference, false);
 }
 
-JSValue ElementGetStyle(JSContext* ctx, JSValueConst this_val)
-{
-  Impl* impl = ImplFor(ctx, this_val);
-  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
-  if (impl == nullptr || element == nullptr) {
-    return JS_ThrowTypeError(ctx, "not an element");
-  }
-  // A fresh style object per access; its opaque carries the element so the
-  // style methods can read/write the element's style attribute.
-  auto* w = new NodeWrapper{impl, element};
-  JSValue style = JS_NewObjectClass(ctx, g_node_class_id);
-  JS_SetOpaque(style, w);
-  JS_SetPrototype(ctx, style, impl->style_proto);
-  return style;
-}
-
 JSValue ElementHasAttributes(JSContext* ctx, JSValueConst this_val, int, JSValueConst*)
 {
   auto* element = AsElement(UnwrapNodeArgument(ctx, this_val));

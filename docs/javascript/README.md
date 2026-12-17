@@ -75,7 +75,8 @@
   `style`（CSSStyleDeclaration）。
 - **CSSStyleDeclaration**：`setProperty/getPropertyValue/removeProperty` 以及
   一组直接访问器（width/height/color/background-color/font-size/...），
-  均以 style 属性为数据源（读写会改写 style 属性）。
+  `element.style` 保留对象身份，读写内联 style 属性。`getComputedStyle` 每次返回
+  一个独立的只读声明，写入会抛出 `NoModificationAllowedError`。
 - **事件循环**：`setTimeout/setInterval/clearTimeout/clearInterval` +
   `DomBinder::RunPendingTimers()`（到期即执行，重复定时器按间隔累加避免漂移）；
   `addEventListener` 注册的监听器可通过 `dispatchEvent`（JS 侧，元素或
@@ -206,6 +207,9 @@ performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 同步执行本批所需的级联和布局。只有属性变化时沿用局部重算，结构或文本变化走完整重算。
 回调运行在拥有文档的脚本线程，借用的根节点仅在回调内有效，不执行用户脚本。
 连续读取不会重复触发，浏览器仍消费变更标志以更新标题、帧和图片。
+[CSSOM 计算样式](https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle) 对象在属性读取时
+检查布局版本。相同版本复用已序列化的值，移除节点后读到空值，重新连接后按最新级联更新。
+未实现伪元素样式查询，带非空伪元素参数时返回空声明。
 
 ### 结构化克隆（Partial）
 

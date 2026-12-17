@@ -150,6 +150,34 @@ std::shared_ptr<javascript::DomBinder> RunScripts(renderer::Page& page,
       timings);
 }
 
+TEST(PageScriptsTest, ComputedStyleTracksConnectedDetachedAndReinsertedNodes)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(0);
+  base::ThreadPool pool(2);
+  auto binder = RunScripts(page,
+                           R"HTML(
+    <html><head><style>.hide { display:none; }</style></head><body>
+    <div id="item"></div><script>
+      const el=document.getElementById('item'), view=getComputedStyle(el);
+      const changes=[view.display];
+      el.className='hide';
+      changes.push(view.getPropertyValue('display'));
+      el.remove();
+      changes.push(view.display);
+      el.style.display='inline';
+      document.body.appendChild(el);
+      changes.push(view.display);
+    </script></body></html>
+  )HTML",
+                           recorder,
+                           pool);
+  ASSERT_NE(binder, nullptr);
+  const auto result = binder->Evaluate("changes.join('|')");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(), "block|none||inline");
+}
+
 TEST(PageScriptsTest, StyleAndGeometryReadsObserveEarlierWritesInTheSameScript)
 {
   renderer::Page page;

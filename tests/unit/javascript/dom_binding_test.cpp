@@ -3559,6 +3559,40 @@ TEST_F(DomBinderTest, LayoutReadsFlushOncePerStyleBatchAndKeepBrowserNotificatio
   EXPECT_FALSE(later.already_applied);
 }
 
+TEST_F(DomBinderTest, ComputedStyleIsLiveReadOnlyAndSeparateFromTheInlineDeclaration)
+{
+  PageApis apis;
+  std::string color = "red";
+  apis.computed_style = [&](const dom::Element*) {
+    return std::map<std::string, std::string>{
+        {"color", color}, {"background-color", color}, {"--Token", "mixed"}, {"--token", "lower"}};
+  };
+  DomBinder binder(*document_, apis);
+  ASSERT_TRUE(binder
+                  .Evaluate(R"JS(
+    const el = document.getElementById('first');
+    const view = getComputedStyle(el);
+    const fields = [view instanceof CSSStyleDeclaration, el.style === el.style,
+       view !== getComputedStyle(el), view.color, view['background-color']];
+  )JS")
+                  .has_value());
+  color = "blue";
+  const auto result = binder.Evaluate(R"JS((() => {
+    const errors = [];
+    for(const op of [() => view.setProperty('width','90px'), () => view.removeProperty('color'),
+                     () => view.color='green']) {
+      try { op(); } catch(e){errors.push(e.name);}
+    }
+    view.__props__ = {color:'bad'};
+    return fields.concat(view.color,view.backgroundColor, view.getPropertyValue('COLOR'),
+      view.getPropertyValue('--Token'),view.getPropertyValue('--token'),el.style.color,
+      errors.length,errors.every(x => x === 'NoModificationAllowedError')).join('|');
+  })())JS");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "true|true|true|red|red|blue|blue|blue|mixed|lower||3|true");
+}
+
 TEST_F(DomBinderTest, WindowGetComputedStyleWired)
 {
   // A binder with a computed_style callback returns a style object with

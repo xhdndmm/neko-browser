@@ -769,6 +769,7 @@ RunPageScripts(renderer::Page& page,
   // window.getComputedStyle(element): serialize the element's computed style
   // from the page's style engine (the engine keeps per-element styles after
   // ApplyStyles, which RunPageScripts re-runs after DOM mutations).
+  apis.layout_version = [&page] { return page.layout_version(); };
   apis.computed_style = [&page](const dom::Element* element) -> std::map<std::string, std::string> {
     style::ComputedStyle style;
     std::string tag_name;

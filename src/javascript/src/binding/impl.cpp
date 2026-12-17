@@ -1559,6 +1559,9 @@ Impl::~Impl()
     JS_FreeValue(ctx, entry.second);
   }
   wrappers.clear();
+  for (const auto& [_, style] : inline_styles)
+    JS_FreeValue(ctx, style);
+  inline_styles.clear();
   for (const auto& entry : canvas_contexts) {
     JS_FreeValue(ctx, entry.second);
   }

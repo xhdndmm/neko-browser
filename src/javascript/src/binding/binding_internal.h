@@ -43,13 +43,12 @@ extern JSClassID g_node_class_id;
 extern std::mutex g_class_mutex;
 extern std::unordered_set<JSRuntime*> g_class_registered;
 
-// Opaque data attached to every node wrapper (also reused for style objects,
-// whose opaque carries the owning element).
+// Opaque data attached to every node wrapper.
 struct NodeWrapper
 {
   Impl* impl = nullptr;
   dom::Node* node = nullptr; // null when detached
-  bool is_node = false;      // ancillary objects (style, classList) also carry their element
+  bool is_node = false;      // ancillary objects such as classList carry their element
 };
 
 // Registers the "Node" wrapper class on |rt| when not yet registered.
@@ -230,62 +229,8 @@ base::Result<void> CheckCorsAccess(const std::string& page_url,
                                    const FetchResponse& response);
 
 // ---------------------------------------------------------------------------
-// Inline style attribute helpers (backing CSSStyleDeclaration); defined in
-// style_binding.cpp.
-// ---------------------------------------------------------------------------
-
-struct InlineDecl
-{
-  std::string property; // lowercased
-  std::string value;    // trimmed, without !important
-  bool important = false;
-};
-
-std::vector<InlineDecl> ParseInlineStyle(std::string_view attr);
-std::string SerializeInlineStyle(const std::vector<InlineDecl>& decls);
-std::string CurrentStyleAttr(const dom::Element& element);
-void SetStyleAttr(dom::Element& element, const std::string& value);
-
-// The CSS property names reachable through the direct style accessors.  The
-// magic value of a getter/setter indexes this table.
-// The properties Element.style mirrors as direct camelCase accessors.  Shorthand
-// names are included on purpose: the binding only has to write the declaration
-// into the inline style attribute, and the CSS engine's declaration parser is
-// what expands `margin: 4px 8px` or `background: #f00` (the same parser that
-// handles a stylesheet).  Before this they were silently ignored -- `style.
-// background = '#ff0000'` in a click handler changed nothing, which is invisible
-// to the page and to the developer.
-inline constexpr std::array<std::string_view, 28> kStyleProps = {
-    "width",
-    "height",
-    "color",
-    "background-color",
-    "font-size",
-    "font-family",
-    "line-height",
-    "text-align",
-    "display",
-    "margin-top",
-    "margin-right",
-    "margin-bottom",
-    "margin-left",
-    "padding-top",
-    "padding-right",
-    "padding-bottom",
-    "padding-left",
-    "zoom",
-    // Shorthands (expanded by the cascade, not here).
-    "margin",
-    "padding",
-    "background",
-    "border",
-    "border-color",
-    "border-width",
-    "border-style",
-    "font",
-    "inset",
-    "gap",
-};
+// CSSStyleDeclaration wrappers are distinct from node wrappers.
+JSValue ElementGetStyle(JSContext* ctx, JSValueConst this_val);
 
 // ---------------------------------------------------------------------------
 // Accessor/method registration helpers.
@@ -925,6 +870,7 @@ struct Impl
   JSValue document_proto = JS_UNDEFINED;
   JSValue fragment_proto = JS_UNDEFINED;
   JSValue style_proto = JS_UNDEFINED;
+  std::unordered_map<const dom::Element*, JSValue> inline_styles;
   JSValue event_proto = JS_UNDEFINED;
   JSValue custom_event_proto = JS_UNDEFINED;
   JSValue message_event_proto = JS_UNDEFINED;
