@@ -6,6 +6,7 @@
 #include <optional>
 #include <quickjs.h>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -43,6 +44,8 @@ private:
 
 using StringPairs = std::vector<std::pair<std::string, std::string>>;
 using ConvertString = std::optional<std::string> (*)(JSContext*, JSValueConst);
+// Headers use Web IDL ByteString, URLSearchParams uses UTF-8.
+using PairString = JSValue (*)(JSContext*, std::string_view);
 using ReadPairs = const StringPairs* (*)(JSValueConst);
 enum class PairKind
 {
@@ -56,8 +59,16 @@ bool VisitSequence(JSContext* ctx,
                    JSValueConst input,
                    const std::function<bool(JSValueConst)>& visit);
 bool ReadStringPairs(JSContext* ctx, JSValueConst init, ConvertString convert, StringPairs& pairs);
-JSValue MakePairIterator(JSContext* ctx, JSValueConst source, ReadPairs read, PairKind kind);
-JSValue
-ForEachPair(JSContext* ctx, JSValueConst source, ReadPairs read, int argc, JSValueConst* argv);
+JSValue MakePairIterator(JSContext* ctx,
+                         JSValueConst source,
+                         ReadPairs read,
+                         PairKind kind,
+                         PairString convert = nullptr);
+JSValue ForEachPair(JSContext* ctx,
+                    JSValueConst source,
+                    ReadPairs read,
+                    int argc,
+                    JSValueConst* argv,
+                    PairString convert = nullptr);
 
 } // namespace neko::javascript

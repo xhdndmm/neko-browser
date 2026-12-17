@@ -1770,7 +1770,6 @@ Impl::~Impl()
   ForgetUrlSearchParamsRuntime(rt);
   ForgetPlatformRuntime(rt);
   ForgetFormDataRuntime(rt);
-  ForgetHeadersRuntime(rt);
   ForgetMessageChannelRuntime(rt);
   ForgetEventTargetRuntime(rt);
   ForgetAbortRuntime(rt);

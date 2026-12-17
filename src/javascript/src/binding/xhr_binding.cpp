@@ -24,6 +24,7 @@
 #include "neko/url/url.h"
 
 #include "binding_internal.h"
+#include "headers_internal.h"
 
 #include <algorithm>
 #include <cstring>
@@ -230,6 +231,11 @@ void CompleteXhr(JSContext* ctx, XhrWrapper& xhr, JSValueConst self, FetchRespon
     xhr.response_text = std::move(response->body);
     xhr.response_url = response->final_url.empty() ? xhr.url : std::move(response->final_url);
     xhr.response_headers = std::move(response->headers);
+    // XHR getAllResponseHeaders uses legacy uppercased-byte ordering,
+    // unlike iteration over Fetch Headers. The names remain lowercase.
+    std::sort(xhr.response_headers.begin(),
+              xhr.response_headers.end(),
+              [](const auto& a, const auto& b) { return ToUpper(a.first) < ToUpper(b.first); });
   }
   FireXhrEvent(ctx, &xhr, self, "readystatechange");
   if (generation == xhr.generation)
@@ -344,14 +350,13 @@ JSValue XhrGetResponseHeader(JSContext* ctx, JSValueConst this_val, int argc, JS
   if (argc < 1) {
     return JS_NULL;
   }
-  bool ok = false;
-  const std::string name = ToLower(ArgString(ctx, argv[0], &ok));
-  if (!ok) {
+  const auto argument = ToByteString(ctx, argv[0]);
+  if (!argument)
     return JS_EXCEPTION;
-  }
+  const auto name = ToLower(*argument);
   for (const auto& header : w->response_headers) {
-    if (ToLower(header.first) == name) {
-      return JS_NewStringLen(ctx, header.second.data(), header.second.size());
+    if (header.first == name) {
+      return ByteStringValue(ctx, header.second);
     }
   }
   return JS_NULL;
@@ -370,7 +375,7 @@ JSValue XhrGetAllResponseHeaders(JSContext* ctx,
   for (const auto& header : w->response_headers) {
     out += header.first + ": " + header.second + "\r\n";
   }
-  return JS_NewStringLen(ctx, out.data(), out.size());
+  return ByteStringValue(ctx, out);
 }
 
 JSValue XhrGetReadyState(JSContext* ctx, JSValueConst this_val)
@@ -388,7 +393,7 @@ JSValue XhrGetStatus(JSContext* ctx, JSValueConst this_val)
 JSValue XhrGetStatusText(JSContext* ctx, JSValueConst this_val)
 {
   auto* w = XhrOf(ctx, this_val);
-  return JS_NewString(ctx, w != nullptr ? w->status_text.c_str() : "");
+  return w ? ByteStringValue(ctx, w->status_text) : JS_NewString(ctx, "");
 }
 
 JSValue XhrGetResponseText(JSContext* ctx, JSValueConst this_val)

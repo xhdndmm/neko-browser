@@ -231,5 +231,96 @@ TEST_F(FetchTest, CorsIgnoresMalformedExposeListAndFiltersLocalData)
   )JS");
 }
 
+TEST_F(FetchTest, HeadersAcceptRecordsAndSequencesAndPreserveByteStrings)
+{
+  Check(R"JS(
+    function *entries() {
+      yield ['z', '\r\n \t café  \n'];
+      yield ['Alpha', 'first'];
+      yield ['aLphA', 'second'];
+      yield ['Set-Cookie', 'a=1'];
+      yield ['Set-Cookie', 'b=2'];
+    }
+    const h = new Headers(entries());
+    const copy = new Headers(h);
+    h.set('set-cookie', 'c=3');
+    const record = new Headers({X: 5, A: '\x80\xff'});
+    return copy.get('alpha') === 'first, second' && [...copy.keys()].join() === 'alpha,set-cookie,set-cookie,z' &&
+      [...copy.values()].join('|') === 'first, second|a=1|b=2|café' &&
+      copy.get('set-cookie') === 'a=1, b=2' && copy.getSetCookie().join() === 'a=1,b=2' &&
+      h.getSetCookie().join() === 'c=3' && record.get('a') === '\x80\xff' &&
+      [...record].map(pair => pair.join('=')).join() === 'a=\x80\xff,x=5';
+  )JS");
+}
+
+TEST_F(FetchTest, HeadersIterationSeesLaterChangesAndKeepsReceiver)
+{
+  Check(R"JS(
+    const h = new Headers({b:2, a:1});
+    const it = h.entries();
+    const list = [];
+    h.forEach(function(value, key, object) {
+      if (object !== h || this !== list) throw 'receiver';
+      this.push([key,value]);
+      if (key === 'a') {
+        h.delete('B');
+        h.append('c', 3);
+      }
+    }, list);
+    return it[Symbol.iterator]() === it && h.entries === h[Symbol.iterator] &&
+      JSON.stringify([...it]) === '[["a","1"],["c","3"]]' &&
+      JSON.stringify(list) === JSON.stringify([...h]);
+  )JS");
+}
+
+TEST_F(FetchTest, HeadersRejectInvalidInputBeforeMutatingAndPreserveExceptions)
+{
+  Check(R"JS(
+    const h = new Headers();
+    h.set('a', 'good');
+    for (const f of [
+      () => new Headers([['one']]), () => new Headers([['a','b','c']]),
+      () => new Headers(17), () => new Headers({'Content Type':'v'}),
+      () => h.append('x','a\nb'), () => h.append('x','中'), () => h.set('a','v\0b'),
+      () => h.delete(''), () => h.has('a:b'), () => h.get('a\n'), () => h.set('a', '\ud800')
+    ]) {
+      try { f(); return false; } catch (e) { if (!(e instanceof TypeError)) return false; }
+    }
+    const reason = {};
+    try { h.set('a', {toString(){ throw reason; }}); return false; }
+    catch(e) { if (e !== reason) return false; }
+    return [...h].length === 1 && h.get('a') === 'good';
+  )JS");
+}
+
+TEST_F(FetchTest, NetworkHeadersAreImmutableAndIndependentOfGlobalConstructor)
+{
+  response.headers = {{"X-Bytes", std::string(1, static_cast<char>(0xff))}};
+  Check(R"JS(
+    const NativeHeaders = Headers;
+    globalThis.Headers = null;
+    const h = (await fetch('/resource')).headers;
+    if (!(h instanceof NativeHeaders) || h.get('x-bytes') !== '\xff') return false;
+    for (const f of [() => h.append('a','b'), () => h.set('x','y'), () => h.delete('x-bytes')]) {
+      try { f(); return false; } catch(e) { if (!(e instanceof TypeError)) return false; }
+    }
+    const copy = new NativeHeaders(h);
+    copy.set('x-bytes', 'ok');
+    return h.get('x-bytes') === '\xff' && copy.get('x-bytes') === 'ok';
+  )JS");
+}
+
+TEST_F(FetchTest, XhrResponseHeadersAreByteStringsInLegacySortOrder)
+{
+  response.headers = {{"x_", std::string(1, static_cast<char>(0xff))}, {"xY", "first"}};
+  Check(R"JS(
+    const x = new XMLHttpRequest();
+    x.open('GET', '/bytes', false);
+    x.send();
+    return x.getResponseHeader('X_') === '\xff' &&
+      x.getAllResponseHeaders() === 'xy: first\r\nx_: \xff\r\n';
+  )JS");
+}
+
 } // namespace
 } // namespace neko::javascript

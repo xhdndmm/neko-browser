@@ -6,6 +6,7 @@
 // (versioned databases, object stores, transactions).
 
 #include "binding_internal.h"
+#include "headers_internal.h"
 
 #include <array>
 #include <atomic>
@@ -362,7 +363,11 @@ JSValue MakeResponseWithBody(JSContext* ctx,
   JS_SetPropertyStr(
       ctx, response, "statusText", JS_NewStringLen(ctx, status_text.data(), status_text.size()));
   JS_SetPropertyStr(ctx, response, "url", JS_NewStringLen(ctx, url.data(), url.size()));
-  JS_SetPropertyStr(ctx, response, "headers", MakeHeaders(ctx, headers));
+  JS_SetPropertyStr(
+      ctx,
+      response,
+      "headers",
+      MakeHeaders(ctx, headers, url.empty() ? HeaderGuard::kResponse : HeaderGuard::kImmutable));
   JS_SetPropertyStr(
       ctx, response, "__nekoResponseBody", JS_NewStringLen(ctx, body.data(), body.size()));
   return response;

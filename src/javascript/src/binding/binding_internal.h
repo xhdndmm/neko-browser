@@ -711,9 +711,6 @@ void InstallIntersectionObserverGlobal(JSContext* ctx, JSValue global, Impl& imp
 bool RefreshIntersectionObservers(JSContext* ctx);
 void ForgetIntersectionObserverRuntime(JSRuntime* rt);
 void InstallHeadersGlobal(JSContext* ctx, JSValue global);
-void ForgetHeadersRuntime(JSRuntime* rt);
-JSValue MakeHeaders(JSContext* ctx,
-                    const std::vector<std::pair<std::string, std::string>>& entries);
 void InstallResponseGlobal(JSContext* ctx, JSValue global);
 JSValue MakeResponse(JSContext* ctx, const FetchResponse& response, std::string_view request_url);
 JSValue HistoryBack(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);

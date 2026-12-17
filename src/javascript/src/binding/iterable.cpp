@@ -100,6 +100,7 @@ struct PairIterator
   JSValue source;
   ReadPairs read;
   PairKind kind;
+  PairString convert;
   std::size_t index = 0;
   bool done = false;
 };
@@ -126,22 +127,23 @@ JSValue IteratorSelf(JSContext* ctx, JSValueConst receiver, int, JSValueConst*)
   return JS_DupValue(ctx, receiver);
 }
 
-JSValue String(JSContext* ctx, const std::string& value)
+JSValue String(JSContext* ctx, std::string_view value)
 {
   return JS_NewStringLen(ctx, value.data(), value.size());
 }
 
-JSValue PairValue(JSContext* ctx, const StringPairs::value_type& pair, PairKind kind)
+JSValue
+PairValue(JSContext* ctx, const StringPairs::value_type& pair, PairKind kind, PairString convert)
 {
   if (kind == PairKind::kKey)
-    return String(ctx, pair.first);
+    return convert(ctx, pair.first);
   if (kind == PairKind::kValue)
-    return String(ctx, pair.second);
+    return convert(ctx, pair.second);
   LocalValue entry(ctx, JS_NewArray(ctx));
   if (entry.failed() ||
-      JS_DefinePropertyValueUint32(ctx, entry.get(), 0, String(ctx, pair.first), JS_PROP_C_W_E) <
+      JS_DefinePropertyValueUint32(ctx, entry.get(), 0, convert(ctx, pair.first), JS_PROP_C_W_E) <
           0 ||
-      JS_DefinePropertyValueUint32(ctx, entry.get(), 1, String(ctx, pair.second), JS_PROP_C_W_E) <
+      JS_DefinePropertyValueUint32(ctx, entry.get(), 1, convert(ctx, pair.second), JS_PROP_C_W_E) <
           0)
     return JS_EXCEPTION;
   return entry.release();
@@ -158,7 +160,8 @@ JSValue Next(JSContext* ctx, JSValueConst receiver, int, JSValueConst*)
   LocalValue result(ctx, JS_NewObject(ctx));
   if (result.failed())
     return JS_EXCEPTION;
-  JSValue value = it->done ? JS_UNDEFINED : PairValue(ctx, (*pairs)[it->index++], it->kind);
+  JSValue value =
+      it->done ? JS_UNDEFINED : PairValue(ctx, (*pairs)[it->index++], it->kind, it->convert);
   if (JS_IsException(value) ||
       JS_DefinePropertyValueStr(ctx, result.get(), "value", value, JS_PROP_C_W_E) < 0 ||
       JS_DefinePropertyValueStr(
@@ -245,19 +248,27 @@ void InstallPairIterator(JSContext* ctx, JSAtom iterator_symbol)
   JS_SetClassProto(ctx, g_pair_iterator_class, proto);
 }
 
-JSValue MakePairIterator(JSContext* ctx, JSValueConst source, ReadPairs read, PairKind kind)
+JSValue MakePairIterator(
+    JSContext* ctx, JSValueConst source, ReadPairs read, PairKind kind, PairString convert)
 {
   if (!read(source))
     return JS_ThrowTypeError(ctx, "invalid iterator receiver");
   JSValue result = JS_NewObjectClass(ctx, g_pair_iterator_class);
   if (!JS_IsException(result))
-    JS_SetOpaque(result, new PairIterator{JS_DupValue(ctx, source), read, kind});
+    JS_SetOpaque(
+        result, new PairIterator{JS_DupValue(ctx, source), read, kind, convert ? convert : String});
   return result;
 }
 
-JSValue
-ForEachPair(JSContext* ctx, JSValueConst source, ReadPairs read, int argc, JSValueConst* argv)
+JSValue ForEachPair(JSContext* ctx,
+                    JSValueConst source,
+                    ReadPairs read,
+                    int argc,
+                    JSValueConst* argv,
+                    PairString convert)
 {
+  if (!convert)
+    convert = String;
   const auto* pairs = read(source);
   if (!pairs || argc == 0 || !JS_IsFunction(ctx, argv[0]))
     return JS_ThrowTypeError(ctx, "forEach requires a callback");
@@ -267,10 +278,10 @@ ForEachPair(JSContext* ctx, JSValueConst source, ReadPairs read, int argc, JSVal
   for (std::size_t i = 0; i < pairs->size(); ++i) {
     if (i >= kMaxSequenceLength)
       return JS_ThrowRangeError(ctx, "too many forEach iterations");
-    LocalValue value(ctx, String(ctx, (*pairs)[i].second));
+    LocalValue value(ctx, convert(ctx, (*pairs)[i].second));
     if (value.failed())
       return JS_EXCEPTION;
-    LocalValue key(ctx, String(ctx, (*pairs)[i].first));
+    LocalValue key(ctx, convert(ctx, (*pairs)[i].first));
     if (key.failed())
       return JS_EXCEPTION;
     JSValueConst args[] = {value.get(), key.get(), source};
