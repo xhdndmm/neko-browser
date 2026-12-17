@@ -394,6 +394,21 @@ Token Tokenizer::Next()
 
 void Tokenizer::ProcessChar(char c)
 {
+  // The first ordinary byte was consumed by Next(). Copy the whole run up
+  // to the next state transition. For two delimiters scan only once: two
+  // independent find() calls could rescan the remaining document per tag.
+  const auto append_until = [this](std::string& dest, char stop) {
+    const std::size_t start = pos_ - 1;
+    pos_ = std::min(input_.find(stop, pos_), input_.size());
+    dest.append(input_.substr(start, pos_ - start));
+  };
+  const auto append_until_either = [this](std::string& dest, char first, char second) {
+    const std::size_t start = pos_ - 1;
+    while (pos_ < input_.size() && input_[pos_] != first && input_[pos_] != second) {
+      ++pos_;
+    }
+    dest.append(input_.substr(start, pos_ - start));
+  };
   switch (state_) {
   case State::kData:
     if (c == '<') {
@@ -402,7 +417,7 @@ void Tokenizer::ProcessChar(char c)
     } else if (c == '&') {
       char_run_ += ConsumeCharacterReference(/*in_attribute=*/false);
     } else {
-      char_run_.push_back(c);
+      append_until_either(char_run_, '<', '&');
     }
     break;
 
@@ -551,7 +566,7 @@ void Tokenizer::ProcessChar(char c)
     } else if (c == '&') {
       attribute_value_ += ConsumeCharacterReference(/*in_attribute=*/true);
     } else {
-      attribute_value_.push_back(c);
+      append_until_either(attribute_value_, '"', '&');
     }
     break;
 
@@ -563,7 +578,7 @@ void Tokenizer::ProcessChar(char c)
     } else if (c == '&') {
       attribute_value_ += ConsumeCharacterReference(/*in_attribute=*/true);
     } else {
-      attribute_value_.push_back(c);
+      append_until_either(attribute_value_, '\'', '&');
     }
     break;
 
@@ -699,7 +714,7 @@ void Tokenizer::ProcessChar(char c)
     if (c == '-') {
       state_ = State::kCommentEndDash;
     } else {
-      comment_data_.push_back(c);
+      append_until(comment_data_, '-');
     }
     break;
 
@@ -1002,7 +1017,7 @@ void Tokenizer::ProcessChar(char c)
     if (c == '\0') {
       char_run_ += "\xEF\xBF\xBD";
     } else {
-      char_run_.push_back(c);
+      append_until(char_run_, '\0');
     }
     break;
 
@@ -1013,7 +1028,7 @@ void Tokenizer::ProcessChar(char c)
     if (c == ']') {
       state_ = State::kCdataSectionBracket;
     } else {
-      char_run_.push_back(c);
+      append_until(char_run_, ']');
     }
     break;
 
@@ -1043,7 +1058,7 @@ void Tokenizer::ProcessChar(char c)
       FlushCharacterRun();
       state_ = State::kScriptDataLessThanSign;
     } else {
-      char_run_.push_back(c);
+      append_until(char_run_, '<');
     }
     break;
 
@@ -1139,7 +1154,7 @@ void Tokenizer::ProcessChar(char c)
     } else if (c == '<') {
       state_ = State::kScriptDataEscapedLessThanSign;
     } else {
-      char_run_.push_back(c);
+      append_until_either(char_run_, '<', '-');
     }
     break;
 
@@ -1326,7 +1341,7 @@ void Tokenizer::ProcessChar(char c)
     } else if (c == '&') {
       char_run_ += ConsumeCharacterReference(/*in_attribute=*/false);
     } else {
-      char_run_.push_back(c);
+      append_until_either(char_run_, '<', '&');
     }
     break;
 
@@ -1390,7 +1405,7 @@ void Tokenizer::ProcessChar(char c)
       FlushCharacterRun();
       state_ = State::kRawtextLessThanSign;
     } else {
-      char_run_.push_back(c);
+      append_until(char_run_, '<');
     }
     break;
 

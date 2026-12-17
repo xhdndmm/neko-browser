@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -99,7 +100,7 @@ private:
   // ownership on insertion, so callers hand over the unique_ptr.
   dom::Element* InsertElement(std::unique_ptr<dom::Element> element);
   void AppendNode(std::unique_ptr<dom::Node> node);
-  void AppendText(std::string_view text);
+  void AppendText(std::string&& text);
   void PopElement();
   void PopThrough(std::string_view tag);
   dom::Element* CurrentNode();
@@ -149,7 +150,7 @@ private:
   // fragment (the spec models this with an insertion target redirection map).
   // A no-op outside fragment parsing.
   dom::Node* FragmentInsertionTarget(dom::Node* parent) const;
-  void AppendTextAt(dom::Node* parent, dom::Node* before, std::string_view text);
+  void AppendTextAt(dom::Node* parent, dom::Node* before, std::string&& text);
   void InsertNodeAt(dom::Node* parent, dom::Node* before, std::unique_ptr<dom::Node> node);
 
   // Processes |token| with the rules for the "in head" insertion mode, used
