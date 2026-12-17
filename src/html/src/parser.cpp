@@ -2201,14 +2201,7 @@ void Parser::ProcessStartTag(Token token)
     }
     // Anything else: in-body rules without changing the insertion mode
     // (13.2.6.4.11), so a following </caption> still closes the caption.
-    {
-      const Mode saved = mode_;
-      mode_ = Mode::kInBody;
-      ProcessStartTag(std::move(token));
-      if (mode_ == Mode::kInBody) {
-        mode_ = saved;
-      }
-    }
+    ProcessWithInBodyRules(std::move(token));
     return;
 
   case Mode::kInColumnGroup:
@@ -2533,14 +2526,7 @@ void Parser::ProcessEndTag(Token token)
       return; // parse error; ignore
     }
     // Anything else: in-body rules without changing the insertion mode.
-    {
-      const Mode saved = mode_;
-      mode_ = Mode::kInBody;
-      ProcessEndTag(std::move(token));
-      if (mode_ == Mode::kInBody) {
-        mode_ = saved;
-      }
-    }
+    ProcessWithInBodyRules(std::move(token));
     return;
   }
 
@@ -2767,29 +2753,11 @@ void Parser::ProcessStartTagInTable(Token token)
         return;
       }
     }
-    foster_parenting_ = true;
-    {
-      const Mode saved = mode_;
-      mode_ = Mode::kInBody;
-      ProcessStartTag(std::move(token));
-      if (mode_ == Mode::kInBody) {
-        mode_ = saved;
-      }
-    }
-    foster_parenting_ = false;
-    return;
   }
   // Anything else: enable foster parenting, process in body, then disable it
   // (13.2.6.4.9), leaving the insertion mode unchanged.
   foster_parenting_ = true;
-  {
-    const Mode saved = mode_;
-    mode_ = Mode::kInBody;
-    ProcessStartTag(std::move(token));
-    if (mode_ == Mode::kInBody) {
-      mode_ = saved;
-    }
-  }
+  ProcessWithInBodyRules(std::move(token));
   foster_parenting_ = false;
 }
 
@@ -2818,22 +2786,10 @@ void Parser::ProcessEndTagInTable(Token token)
   }
   // Anything else.
   foster_parenting_ = true;
-  {
-    const Mode saved = mode_;
-    mode_ = Mode::kInBody;
-    ProcessEndTag(std::move(token));
-    if (mode_ == Mode::kInBody) {
-      mode_ = saved;
-    }
-  }
+  ProcessWithInBodyRules(std::move(token));
   foster_parenting_ = false;
 }
 
-// Processes a token with the rules for the "in head" insertion mode
-// (13.2.6.4.4).  Used by the "after head" rules for base/link/meta/script/
-// style/title etc., where the head element pointer is pushed onto the stack
-// first.  If the in-head rules did not change the insertion mode (e.g. a
-// void head element), the mode reverts to "after head".
 // Runs |token| with the "in body" rules from another insertion mode, restoring
 // the mode unless the rules changed it themselves (e.g. textarea switches to
 // the text mode).  This mirrors ProcessInHead's wrapper and is the documented
@@ -2844,7 +2800,11 @@ void Parser::ProcessWithInBodyRules(Token token)
   const Mode saved = mode_;
   mode_ = Mode::kInBody;
   ProcessToken(std::move(token));
-  if (mode_ == Mode::kInBody) {
+  if (mode_ == Mode::kText) {
+    // Delegation changes which rules process the token, not the original
+    // insertion mode to restore when the matching text end tag arrives.
+    mode_before_text_ = saved;
+  } else if (mode_ == Mode::kInBody) {
     mode_ = saved;
   }
 }
@@ -3045,6 +3005,11 @@ void Parser::ProcessInSelectInTable(Token token)
   ProcessInSelect(std::move(token));
 }
 
+// Processes a token with the rules for the "in head" insertion mode
+// (13.2.6.4.4).  Used by the "after head" rules for base/link/meta/script/
+// style/title etc., where the head element pointer is pushed onto the stack
+// first.  If the in-head rules did not change the insertion mode (e.g. a
+// void head element), the mode reverts to "after head".
 void Parser::ProcessInHead(Token token)
 {
   const Mode saved_mode = mode_;

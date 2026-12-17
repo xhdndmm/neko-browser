@@ -26,6 +26,9 @@
 - **表格容错（foster parenting）**：表格内误置的文本/元素被「寄养」到表格之前
   （§13.2.6.1、13.2.6.4.9-4.15），含 pending table character tokens 缓冲与
   清空栈至 table/table body/table row 上下文的算法
+- [单元格解析](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-incell)
+  和表格标题借用正文规则处理脚本、样式及文本控件时，保存表格的插入模式。
+  匹配的结束标签恢复原模式，后续单元格和行仍归入原表格。
 - **活动格式化元素列表的 marker**（td/th/caption 进入时插入，清栈回 table
   上下文时清除）+ Noah's Ark 条款 + adoption agency 算法（错嵌套格式化
   元素的领养/重建）

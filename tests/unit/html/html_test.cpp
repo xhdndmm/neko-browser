@@ -1100,6 +1100,32 @@ TEST(HtmlTest, TableStructure)
   EXPECT_EQ(table->TextContent(), "CapABC");
 }
 
+TEST(HtmlTest, ReturnsToCellAfterScriptRawTextAndRcdata)
+{
+  for (const std::string tag : {"script", "style", "textarea", "title"}) {
+    SCOPED_TRACE(tag);
+    const auto doc = ParseDoc("<table><tr><td>one</td><td><span><" + tag + ">a < b</" + tag +
+                              "></span></td><td><a href='/more'>more</a></td></tr>"
+                              "<tr><th>next</th></tr></table><p>after</p>");
+    const auto cells = dom::QuerySelectorAll(*doc, "tr > td");
+    ASSERT_EQ(cells.size(), 3u);
+    EXPECT_EQ(cells[1]->TextContent(), "a < b");
+    EXPECT_EQ(cells[2]->TextContent(), "more");
+    EXPECT_NE(dom::QuerySelector(*doc, "td > a"), nullptr);
+    EXPECT_NE(dom::QuerySelector(*doc, "tr > th"), nullptr);
+    EXPECT_NE(dom::QuerySelector(*doc, "body > p"), nullptr);
+  }
+}
+
+TEST(HtmlTest, CaptionRestoresTableModeAfterTextElement)
+{
+  const auto doc = ParseDoc("<table><caption><style>b{color:red}</style>Caption</caption>"
+                            "<tr><td>cell</td></tr></table>");
+  const auto* cell = dom::QuerySelector(*doc, "table > tbody > tr > td");
+  ASSERT_NE(cell, nullptr);
+  EXPECT_EQ(cell->TextContent(), "cell");
+}
+
 TEST(HtmlTest, TableWithTheadTbodyTfoot)
 {
   auto doc = ParseDoc("<table><thead><tr><th>H</th></tr></thead>"
