@@ -74,7 +74,7 @@ Windows 链接方式（见 [ADR 0019](../architecture/adr/0019-release-runtime-p
   的部署目标取自构建系统版本（bottle 按其系统代次构建、源码构建默认取宿主 /
   SDK 版本，Homebrew 自身还会清除 `MACOSX_DEPLOYMENT_TARGET`），macos-15
   runner 上无法产出低于 15.0 的依赖。release.yml 矩阵的 `min_macos` 把声明值
-  传给打包脚本（`MIN_MACOS`），脚本对包内每个 Mach-O 校验
+  传给打包脚本（`MIN_MACOS`），脚本对包内每个 Mach-O 校验所有架构切片中最高的
   `LC_BUILD_VERSION minos` ≤ 声明值；超标即失败并列出文件——不得静默发布与
   文档不符的产物，也不允许声明值随 runner 代际悄悄提高。用自建依赖（自行指定
   部署目标）可以恢复 13.3，见「后续工作」。
