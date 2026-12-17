@@ -211,15 +211,6 @@ bool IsNullishListener(JSValueConst value);
 JSValue CallEventListener(
     JSContext* ctx, JSValueConst listener, JSValueConst this_val, int argc, JSValueConst* argv);
 
-// Fetch response filtering is shared by fetch(), XHR and module imports.
-// Call before exposing any status, headers or bytes to script.
-std::vector<std::pair<std::string, std::string>> CorsRequestHeaders(
-    const std::string& page_url, const std::string& request_url, std::string_view method = "GET");
-base::Result<void> FilterFetchResponse(const std::string& page_url,
-                                       const std::string& request_url,
-                                       FetchResponse& response,
-                                       bool include_credentials = false);
-
 // ---------------------------------------------------------------------------
 // CSSStyleDeclaration wrappers are distinct from node wrappers.
 JSValue ElementGetStyle(JSContext* ctx, JSValueConst this_val);
@@ -786,12 +777,8 @@ struct XhrWrapper
   std::string response_text;
   std::string response_url;
   std::string response_type;
-  // The XMLHttpRequest withCredentials / timeout IDL attributes are
-  // writable; both are accepted-but-inert for now (the engine sends no
-  // cookies/none per same-origin fetch rules yet — see the compatibility
-  // matrix).  jQuery's transport assigns xhrFields entries onto the object
-  // (withCredentials: true), so a read-only property broke bilibili's
-  // tracker script with "no setter for property".
+  // withCredentials selects the include mode for CORS requests. timeout
+  // is reflected, but does not yet interrupt a synchronous transport.
   bool with_credentials = false;
   double timeout_ms = 0;
   std::vector<std::pair<std::string, std::string>> response_headers;

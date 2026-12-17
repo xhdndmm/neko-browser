@@ -6,6 +6,7 @@
 // (versioned databases, object stores, transactions).
 
 #include "binding_internal.h"
+#include "fetch_internal.h"
 #include "headers_internal.h"
 
 #include <array>
@@ -418,7 +419,7 @@ JSValue JsFetch(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
   if (impl == nullptr) {
     return JS_ThrowTypeError(ctx, "no page runtime");
   }
-  if (!impl->apis.fetch) {
+  if (!impl->apis.request && !impl->apis.fetch) {
     return JS_ThrowTypeError(ctx, "fetch is not available");
   }
   bool ok = false;
@@ -430,20 +431,11 @@ JSValue JsFetch(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
   if (url.empty()) {
     return RejectPromise(ctx, "Failed to parse URL: " + raw_url);
   }
-  // Cross-origin fetches carry Origin (Fetch §2.2.3) -- it is what servers
-  // gate their Access-Control-Allow-Origin grants on.
-  base::Result<FetchResponse> response =
-      impl->apis.fetch(url, CorsRequestHeaders(impl->document_url, url));
-  if (!response.has_value()) {
+  FetchRequest request;
+  request.url = url;
+  auto response = PerformFetch(*impl, std::move(request));
+  if (!response)
     return RejectPromise(ctx, "Network error: " + response.error().message());
-  }
-  // CORS (Fetch §4.1): a cross-origin response must grant access before the
-  // page may read it; a failed check rejects the promise with a network
-  // error, exactly like a browser.
-  const base::Result<void> cors = FilterFetchResponse(impl->document_url, url, response.value());
-  if (!cors.has_value()) {
-    return RejectPromise(ctx, "Network error: " + cors.error().message());
-  }
   const FetchResponse& r = response.value();
 
   return ResolvePromise(ctx, MakeResponse(ctx, r, url));

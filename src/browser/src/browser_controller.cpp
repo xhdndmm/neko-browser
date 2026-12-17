@@ -111,7 +111,8 @@ BrowserController::BrowserController(std::string profile_dir,
   // With network-process mode the whole fetch runs in a child; the child asks
   // back for each hop's cookies, so the jar (and HttpOnly values) stay here.
   if (!fetch_) {
-    fetch_ = [this](const url::Url& u, std::string_view, const RequestContext& context) {
+    fetch_ = [this](
+                 const url::Url& u, std::string_view cookie_header, const RequestContext& context) {
       // SameSite is decided per hop against the initiator's site (a redirect
       // target may differ from the original target).
       const auto same_site_for = [&context](const url::Url& target) {
@@ -125,6 +126,8 @@ BrowserController::BrowserController(std::string profile_dir,
         std::lock_guard lock(network_mutex_);
         NetworkSession* session = EnsureNetworkSession();
         if (session != nullptr) {
+          if (context.single_hop)
+            return session->FetchOnce(u, cookie_header, context);
           NetworkSession::CookieLookupFn lookup = [this, &same_site_for](const url::Url& target) {
             return CookieHeader(target, NowUnix(), same_site_for(target));
           };
@@ -134,6 +137,8 @@ BrowserController::BrowserController(std::string profile_dir,
               u, /*cookie_header=*/{}, lookup, context.method, context.body, context.content_type);
         }
       }
+      if (context.single_hop)
+        return FetchScriptHop(u, context, cookie_header);
       network::HeaderProvider provider;
       provider = [this, &context, &same_site_for](const url::Url& target) {
         std::vector<network::HttpHeader> headers;

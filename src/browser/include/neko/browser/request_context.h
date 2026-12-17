@@ -29,6 +29,10 @@ struct RequestContext
   std::string method = "GET";
   std::string body;
   std::string content_type;
+  // Script fetches own redirect and credential policy per hop. Navigations
+  // and ordinary subresources retain the transport's redirect policy.
+  bool single_hop = false;
+  bool send_credentials = true;
 };
 
 } // namespace neko::browser

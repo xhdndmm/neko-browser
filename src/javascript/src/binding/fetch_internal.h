@@ -1,0 +1,23 @@
+// Browser-facing policy for a sequence of synchronous HTTP exchanges.
+#pragma once
+
+#include "neko/javascript/dom_binding.h"
+
+namespace neko::javascript {
+
+enum class Credentials
+{
+  kSameOrigin,
+  kInclude,
+  kOmit
+};
+struct FetchOptions
+{
+  Credentials credentials = Credentials::kSameOrigin;
+  bool xhr = false; // select the legacy embedder hook when needed
+};
+
+base::Result<FetchResponse>
+PerformFetch(Impl& impl, FetchRequest request, FetchOptions options = {});
+
+} // namespace neko::javascript

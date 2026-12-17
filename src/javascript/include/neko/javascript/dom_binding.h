@@ -23,6 +23,18 @@ struct Impl;
 
 class DomBinder;
 
+// A single transport exchange for fetch(), XMLHttpRequest or module scripts.
+// The binding validates each redirect, selects credentials per origin and
+// constructs Origin itself. The host must not follow redirects on its own.
+struct FetchRequest
+{
+  std::string url;
+  std::string method = "GET";
+  std::vector<std::pair<std::string, std::string>> headers;
+  std::string body;
+  bool send_credentials = false;
+};
+
 // The result of a JS fetch(): a minimal subset of the network response, kept
 // here so the javascript layer does not depend on the network types.
 struct FetchResponse
@@ -32,6 +44,8 @@ struct FetchResponse
   std::string final_url;
   std::vector<std::pair<std::string, std::string>> headers;
   std::string body;
+  bool redirected = false;
+  bool cors = false;
 };
 
 // Laid-out geometry of an element (border box origin/size in document
@@ -89,6 +103,10 @@ struct PageApis
   std::function<void()> session_storage_clear;
   std::function<std::vector<std::string>()> session_storage_keys;
 
+  // Preferred transport. Return raw response fields, even on HTTP errors.
+  std::function<base::Result<FetchResponse>(const FetchRequest&)> request;
+
+  // Legacy standalone embedder hooks. These hosts own their cookie policy.
   // window.fetch: performs the request for the (absolute) URL string; an Err
   // result rejects the returned promise (network error).  |extra_headers|
   // is sent verbatim (the binder injects the CORS Origin header here).

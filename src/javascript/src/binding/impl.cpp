@@ -17,6 +17,7 @@
 #include "neko/url/url.h"
 
 #include "binding_internal.h"
+#include "fetch_internal.h"
 #include "iterable.h"
 
 #include <algorithm>
@@ -506,25 +507,18 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   }
 
   // ES module loading (<script type="module">): remote module sources come
-  // through the same PageApis::fetch path as window.fetch (network stack
-  // with cookies).  HTTP error statuses reject the load — a 404 HTML body
+  // through the same per-hop policy as window.fetch (including credentials
+  // and CORS).  HTTP error statuses reject the load — a 404 HTML body
   // would only surface as a confusing SyntaxError otherwise.  QuickJS caches
   // compiled modules by URL, so repeated imports of the same specifier hit
   // the network once.
-  if (apis.fetch) {
+  if (apis.request || apis.fetch) {
     engine.SetModuleFetcher([this](const std::string& url) -> base::Result<std::string> {
-      // Cross-origin module requests carry Origin (Fetch §2.2.3).
-      base::Result<FetchResponse> response =
-          this->apis.fetch(url, CorsRequestHeaders(document_url, url));
-      if (!response.has_value()) {
+      FetchRequest request;
+      request.url = url;
+      auto response = PerformFetch(*this, std::move(request));
+      if (!response)
         return base::Err(response.error());
-      }
-      // Module scripts are fetched with CORS semantics (Fetch §4.1): a
-      // cross-origin module must grant access before it may be evaluated.
-      const base::Result<void> cors = FilterFetchResponse(document_url, url, response.value());
-      if (!cors.has_value()) {
-        return base::Err(cors.error());
-      }
       if (response.value().status >= 400) {
         return base::Err(base::Error::Javascript("HTTP " + std::to_string(response.value().status) +
                                                  " " + response.value().status_text));
@@ -1370,7 +1364,7 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
     JS_SetPropertyStr(ctx, global, "sessionStorage", session_storage_object);
     JS_FreeValue(ctx, storage_proto);
   }
-  if (apis.fetch) {
+  if (apis.request || apis.fetch) {
     InstallResponseGlobal(ctx, global);
     JSValue response_ctor = JS_GetPropertyStr(ctx, global, "Response");
     JS_SetPropertyStr(ctx, window, "Response", response_ctor);
@@ -1378,7 +1372,7 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
     JS_SetPropertyStr(ctx, window, "fetch", JS_DupValue(ctx, fetch_fn)); // steals
     JS_SetPropertyStr(ctx, global, "fetch", fetch_fn);                   // steals
   }
-  if (apis.xhr_request) {
+  if (apis.request || apis.xhr_request) {
     InstallXhrGlobal(ctx, *this);
   }
   // WebSocket is always available (connects directly via neko::network).

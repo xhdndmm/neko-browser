@@ -446,13 +446,23 @@ void BrowserController::LoadBytes(Tab& tab,
     tab.script_runtime = RunPageScripts(
         *new_page,
         final_url,
-        [this, subresource_context](const url::Url& script_url, const RequestContext&) {
-          const storage::CookieSameSiteContext same_site{
-              /*cross_site=*/!subresource_context.initiator_site.empty() &&
-                  security::SiteForCookies(script_url) != subresource_context.initiator_site,
-              /*top_level_navigation=*/false};
-          return fetch_(
-              script_url, CookieHeader(script_url, NowUnix(), same_site), subresource_context);
+        [this](const url::Url& script_url, const RequestContext& context) {
+          storage::CookieSameSiteContext same_site;
+          same_site.cross_site = !context.initiator_site.empty() &&
+                                 security::SiteForCookies(script_url) != context.initiator_site;
+          const auto cookie = context.send_credentials
+                                  ? CookieHeader(script_url, NowUnix(), same_site)
+                                  : std::string();
+          auto result = fetch_(script_url, cookie, context);
+          if (result && context.single_hop && context.send_credentials &&
+              (result.value().final_url.empty() ||
+               result.value().final_url == script_url.Serialize())) {
+            for (const auto& header : result.value().headers) {
+              if (base::AsciiEqualsIgnoreCase(header.name, "set-cookie"))
+                cookies_.SetCookieFromHeader(script_url, header.value, NowUnix());
+            }
+          }
+          return result;
         },
         [this](std::string_view level, std::string_view text) { LogConsole(level, text); },
         pool(),

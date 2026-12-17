@@ -421,6 +421,70 @@ TEST(NetworkProcessControllerTest, ConcurrentScriptsUseIndependentRoundTrips)
   EXPECT_EQ(server.Requests().size(), 5u);
 }
 
+TEST(NetworkProcessControllerTest, ScriptRequestsRecomputeCredentialsAndOriginAtEveryHop)
+{
+  for (bool child : {false, true}) {
+    SCOPED_TRACE(child);
+    LoopbackHttpServer api([](const std::string&, const std::string& request) {
+      const auto start = request.find("\r\norigin: ");
+      std::string origin;
+      if (start != std::string::npos)
+        origin = request.substr(start + 10, request.find("\r\n", start + 10) - start - 10);
+      return "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: " + origin +
+             "\r\nAccess-Control-Allow-Credentials: true\r\nContent-Length: 2\r\n\r\nok";
+    });
+    ASSERT_TRUE(api.valid());
+    LoopbackHttpServer site([&](const std::string& path, const std::string&) {
+      if (path == "/redirect")
+        return "HTTP/1.1 302 Found\r\nLocation: " + api.Url("/end") +
+               "\r\nContent-Length: 0\r\n\r\n";
+      if (path == "/local")
+        return std::string("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+      const std::string html =
+          "<script>"
+          "const request = (url, credentials) => { const x = new XMLHttpRequest();"
+          "x.open('GET', url, false); x.withCredentials = credentials;"
+          "x.setRequestHeader('Origin', 'not-the-page');"
+          "if (url === '/local') x.setRequestHeader('X-Page','next');"
+          "if (url === '/redirect') x.setRequestHeader('Authorization', 'test');"
+          "x.send(); return x.status; };"
+          "document.title = [request('/local',false),request('/redirect',false),"
+          "request('" +
+          api.Url("/included") +
+          "',true)].join(',');"
+          "fetch('" +
+          api.Url("/default") +
+          "').then(r => r.text()).then(t => document.title += t);"
+          "</script>";
+      return "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: id=jar; HttpOnly; "
+             "Path=/\r\nContent-Length: " +
+             std::to_string(html.size()) + "\r\n\r\n" + html;
+    });
+    ASSERT_TRUE(site.valid());
+    const auto profile = testing::TempDir() + "neko-credentials-" + std::to_string(site.port());
+    BrowserController controller(
+        profile, {}, RendererOptions{}, NetworkOptions{child, NEKO_BROWSER_BIN});
+    controller.NewTab(site.Url("/"));
+    ASSERT_NE(controller.ActiveTab(), nullptr);
+    EXPECT_EQ(controller.ActiveTab()->title, "200,200,200ok");
+    const auto local = site.Requests();
+    ASSERT_EQ(local.size(), 3u);
+    EXPECT_NE(Lowercase(local[1]).find("\r\nx-page: next\r\n"), std::string::npos);
+    EXPECT_NE(Lowercase(local[1]).find("\r\ncookie: id=jar\r\n"), std::string::npos);
+    EXPECT_EQ(Lowercase(local[1]).find("\r\norigin:"), std::string::npos);
+    EXPECT_NE(Lowercase(local[2]).find("\r\nauthorization: test\r\n"), std::string::npos);
+    const auto cross = api.Requests();
+    ASSERT_EQ(cross.size(), 3u);
+    for (const auto& raw : cross) {
+      const auto request = Lowercase(raw);
+      EXPECT_NE(request.find("\r\norigin: " + site.Url("") + "\r\n"), std::string::npos);
+      EXPECT_EQ(request.find("\r\nauthorization:"), std::string::npos);
+      EXPECT_EQ(request.find("\r\ncookie: id=jar\r\n") != std::string::npos,
+                request.starts_with("get /included "));
+    }
+  }
+}
+
 TEST(NetworkProcessControllerTest, JarCookiesFlowThroughNavigations)
 {
   LoopbackHttpServer server([](const std::string& path, const std::string&) {

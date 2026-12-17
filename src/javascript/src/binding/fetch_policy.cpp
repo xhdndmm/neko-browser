@@ -5,9 +5,11 @@
 #include "neko/security/origin.h"
 
 #include "binding_internal.h"
+#include "fetch_internal.h"
 #include "headers_internal.h"
 
 #include <algorithm>
+#include <charconv>
 #include <map>
 #include <set>
 #include <string_view>
@@ -117,41 +119,76 @@ bool IsForbiddenRequestHeader(std::string_view name, std::string_view value)
   return false;
 }
 
-std::vector<std::pair<std::string, std::string>> CorsRequestHeaders(const std::string& page_url,
-                                                                    const std::string& request_url,
-                                                                    std::string_view method)
+namespace {
+
+bool IsHttp(const url::Url& target)
 {
-  const auto target = url::Url::Parse(request_url);
-  const auto origin = PageOrigin(page_url);
-  if (!page_url.empty() && target && target.value().scheme() != "data" &&
-      ((method != "GET" && method != "HEAD") ||
-       !origin.IsSameOrigin(security::Origin::FromUrl(target.value()))))
-    return {{"origin", origin.Serialize()}};
-  return {};
+  return target.scheme() == "http" || target.scheme() == "https";
 }
 
-base::Result<void> FilterFetchResponse(const std::string& page_url,
-                                       const std::string& request_url,
-                                       FetchResponse& response,
+bool HasCredentials(const url::Url& target)
+{
+  return !target.username().empty() || !target.password().empty();
+}
+
+bool SingleRange(std::string_view value)
+{
+  if (!value.starts_with("bytes="))
+    return false;
+  value.remove_prefix(6);
+  const auto* end = value.data() + value.size();
+  std::uint64_t start = 0;
+  const auto first = std::from_chars(value.data(), end, start);
+  if (first.ec != std::errc{} || first.ptr == end || *first.ptr != '-')
+    return false;
+  if (first.ptr + 1 == end)
+    return true;
+  std::uint64_t stop = 0;
+  const auto last = std::from_chars(first.ptr + 1, end, stop);
+  return last.ec == std::errc{} && last.ptr == end && start <= stop;
+}
+
+// https://fetch.spec.whatwg.org/#cors-safelisted-request-header
+bool IsSimpleHeader(std::string_view name, std::string_view value)
+{
+  if (value.size() > 128)
+    return false;
+  const auto lower = base::ToLower(name);
+  if (lower == "range")
+    return SingleRange(value);
+  if (lower == "accept-language" || lower == "content-language")
+    return value.find_first_not_of(
+               "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz *,-.;=") ==
+           std::string_view::npos;
+  if (value.find_first_of("\"():<>?@[\\]{}") != std::string_view::npos)
+    return false;
+  if (lower == "accept")
+    return true;
+  if (lower != "content-type" || value.find(',') != std::string_view::npos)
+    return false;
+  const auto mime = base::ToLower(base::Trim(value.substr(0, value.find(';'))));
+  return mime == "application/x-www-form-urlencoded" || mime == "multipart/form-data" ||
+         mime == "text/plain";
+}
+
+base::Result<FetchResponse> Exchange(Impl& impl, const FetchRequest& request, bool xhr)
+{
+  if (impl.apis.request)
+    return impl.apis.request(request);
+  // Preserve the two original, more limited standalone embedder hooks.
+  if (!xhr && impl.apis.fetch && request.method == "GET")
+    return impl.apis.fetch(request.url, request.headers);
+  if (impl.apis.xhr_request)
+    return impl.apis.xhr_request(request.url, request.method, request.headers, request.body);
+  return base::Err(base::Error::Network("No transport for this request"));
+}
+
+base::Result<void> FilterFetchResponse(FetchResponse& response,
+                                       const security::Origin& origin,
+                                       bool cors,
                                        bool include_credentials)
 {
-  const auto requested = url::Url::Parse(request_url);
-  const auto final = response.final_url.empty() ? requested : url::Url::Parse(response.final_url);
-  const auto origin = PageOrigin(page_url);
-  bool cors = false;
-  if (requested && final) {
-    const bool local = requested.value().scheme() == "data" && final.value().scheme() == "data";
-    cors = !page_url.empty() && !local &&
-           (!origin.IsSameOrigin(security::Origin::FromUrl(requested.value())) ||
-            !origin.IsSameOrigin(security::Origin::FromUrl(final.value())));
-    response.final_url = final.value().Serialize(/*include_fragment=*/false);
-  } else if (page_url.empty() && response.final_url.empty()) {
-    // A standalone embedder with no browsing context can resolve a relative
-    // resource itself. There is no redirect, and basic filtering still applies.
-    response.final_url = request_url;
-  } else {
-    return base::Err(base::Error::Network("Invalid response URL"));
-  }
+  response.cors = cors;
   Fields fields;
   for (const auto& [raw_name, raw_value] : response.headers) {
     if (!network::IsValidHeaderFieldName(raw_name) || !network::IsValidHeaderFieldValue(raw_value))
@@ -177,6 +214,126 @@ base::Result<void> FilterFetchResponse(const std::string& page_url,
       response.headers.emplace_back(name, std::move(value));
   }
   return base::Ok();
+}
+
+bool IsRedirect(int status)
+{
+  return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
+
+void RewriteRequest(FetchRequest& request, int status, bool changes_origin)
+{
+  const bool discard_body = ((status == 301 || status == 302) && request.method == "POST") ||
+                            (status == 303 && request.method != "GET" && request.method != "HEAD");
+  if (discard_body) {
+    request.method = "GET";
+    request.body.clear();
+  }
+  std::erase_if(request.headers, [&](const auto& field) {
+    const auto name = base::ToLower(field.first);
+    if (changes_origin && name == "authorization")
+      return true;
+    return discard_body && (name == "content-type" || name == "content-encoding" ||
+                            name == "content-language" || name == "content-location");
+  });
+}
+
+} // namespace
+
+base::Result<FetchResponse> PerformFetch(Impl& impl, FetchRequest request, FetchOptions options)
+{
+  const bool standalone = !impl.apis.location_href && impl.document_url.empty();
+  auto origin = PageOrigin(impl.document_url);
+  const bool include = options.credentials == Credentials::kInclude;
+  bool cors = false;
+  auto target = url::Url::Parse(request.url);
+  if (!target && !standalone)
+    return base::Err(base::Error::Network("Invalid request URL"));
+  for (const auto& [name, value] : request.headers) {
+    if (!network::IsValidHeaderFieldName(name) || !network::IsValidHeaderFieldValue(value) ||
+        IsForbiddenRequestHeader(name, value))
+      return base::Err(base::Error::Network("Invalid request header"));
+  }
+
+  for (int hop = 0;; ++hop) {
+    const bool http = target && IsHttp(target.value());
+    if (target && ((!http && target.value().scheme() != "data") || HasCredentials(target.value())))
+      return base::Err(base::Error::Network("Unsupported request URL"));
+    if (target)
+      request.url = target.value().Serialize();
+    cors = cors ||
+           (!standalone && http && !origin.IsSameOrigin(security::Origin::FromUrl(target.value())));
+    request.send_credentials =
+        http && (include || (!cors && options.credentials == Credentials::kSameOrigin));
+
+    // Never send an unsafe method or author header without a successful
+    // preflight. The browser-supplied Origin is outside the author list.
+    if (cors &&
+        ((request.method != "GET" && request.method != "HEAD" && request.method != "POST") ||
+         std::ranges::any_of(request.headers,
+                             [](const auto& h) { return !IsSimpleHeader(h.first, h.second); })))
+      return base::Err(base::Error::NotImplemented("CORS preflight required"));
+
+    const bool send_origin =
+        !standalone && http && (cors || (request.method != "GET" && request.method != "HEAD"));
+    if (send_origin)
+      request.headers.emplace_back("origin", origin.Serialize());
+    auto result = Exchange(impl, request, options.xhr);
+    if (send_origin)
+      request.headers.pop_back();
+    if (!result)
+      return result;
+    auto& response = result.value();
+    response.redirected = hop > 0;
+    if (response.final_url.empty()) {
+      response.final_url = request.url;
+    } else {
+      auto final = url::Url::Parse(response.final_url);
+      if (!final || HasCredentials(final.value()) ||
+          (!IsHttp(final.value()) &&
+           !(target && target.value().scheme() == "data" && final.value().scheme() == "data")))
+        return base::Err(base::Error::Network("Invalid response URL"));
+      response.final_url = final.value().Serialize();
+      // Only the old transport hooks can report an already-followed redirect.
+      if (response.final_url != request.url) {
+        if (impl.apis.request)
+          return base::Err(base::Error::Network("Unexpected transport redirect"));
+        response.redirected = true;
+        cors =
+            cors || (!standalone && !origin.IsSameOrigin(security::Origin::FromUrl(final.value())));
+        target = std::move(final);
+      }
+    }
+
+    std::optional<std::string> location;
+    if (IsRedirect(response.status)) {
+      for (const auto& [name, value] : response.headers) {
+        if (!base::AsciiEqualsIgnoreCase(name, "location"))
+          continue;
+        if (location)
+          return base::Err(base::Error::Network("Ambiguous redirect location"));
+        location = value;
+      }
+    }
+    const auto access = FilterFetchResponse(response, origin, cors, include);
+    if (!access)
+      return base::Err(access.error());
+    if (!location)
+      return result;
+    if (!target || hop >= 20)
+      return base::Err(base::Error::Network("Invalid redirect chain"));
+    auto next = url::Url::Parse(*location, target.value());
+    if (!next || !IsHttp(next.value()) || HasCredentials(next.value()) ||
+        (target.value().scheme() == "https" && next.value().scheme() == "http"))
+      return base::Err(base::Error::Network("Invalid redirect destination"));
+    const bool changes_origin = !security::Origin::FromUrl(target.value())
+                                     .IsSameOrigin(security::Origin::FromUrl(next.value()));
+    // Once a CORS request changes origins, its origin serializes as null.
+    if (cors && changes_origin)
+      origin = security::Origin::Opaque();
+    RewriteRequest(request, response.status, changes_origin);
+    target = std::move(next);
+  }
 }
 
 } // namespace neko::javascript

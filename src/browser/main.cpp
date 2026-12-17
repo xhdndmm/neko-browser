@@ -71,6 +71,14 @@ neko::base::Result<neko::network::HttpResponse> FetchAny(
   return neko::network::HttpGet(url);
 }
 
+neko::base::Result<neko::network::HttpResponse>
+FetchScript(const neko::url::Url& url, const neko::browser::RequestContext& context)
+{
+  if (context.single_hop)
+    return neko::browser::FetchScriptHop(url, context, {});
+  return neko::network::HttpGet(url);
+}
+
 std::string DefaultProfileDir()
 {
   const char* env = std::getenv("NEKO_PROFILE");
@@ -158,9 +166,7 @@ neko::base::Result<void> LoadLocalTarget(
     *script_runtime = neko::browser::RunPageScripts(
         page,
         "",
-        [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-          return neko::network::HttpGet(u);
-        },
+        FetchScript,
         [](std::string_view level, std::string_view text) {
           std::cout << "[" << level << "] " << text << "\n";
         },
@@ -171,9 +177,7 @@ neko::base::Result<void> LoadLocalTarget(
     neko::browser::RunPageScripts(
         page,
         "",
-        [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-          return neko::network::HttpGet(u);
-        },
+        FetchScript,
         [](std::string_view level, std::string_view text) {
           std::cout << "[" << level << "] " << text << "\n";
         },
@@ -309,9 +313,7 @@ neko::base::Result<void> LoadTarget(
         *script_runtime = neko::browser::RunPageScripts(
             page,
             url.Serialize(),
-            [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-              return neko::network::HttpGet(u);
-            },
+            FetchScript,
             [](std::string_view level, std::string_view text) {
               std::cout << "[" << level << "] " << text << "\n";
             },
@@ -323,9 +325,7 @@ neko::base::Result<void> LoadTarget(
         neko::browser::RunPageScripts(
             page,
             url.Serialize(),
-            [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-              return neko::network::HttpGet(u);
-            },
+            FetchScript,
             [](std::string_view level, std::string_view text) {
               std::cout << "[" << level << "] " << text << "\n";
             },
@@ -420,9 +420,7 @@ neko::base::Result<void> LoadTarget(
         *script_runtime = neko::browser::RunPageScripts(
             page,
             "",
-            [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-              return neko::network::HttpGet(u);
-            },
+            FetchScript,
             [](std::string_view level, std::string_view text) {
               std::cout << "[" << level << "] " << text << "\n";
             },
@@ -433,9 +431,7 @@ neko::base::Result<void> LoadTarget(
         neko::browser::RunPageScripts(
             page,
             "",
-            [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-              return neko::network::HttpGet(u);
-            },
+            FetchScript,
             [](std::string_view level, std::string_view text) {
               std::cout << "[" << level << "] " << text << "\n";
             },

@@ -53,8 +53,16 @@
 - **脚本可见的响应头** 按 [Fetch 过滤响应](https://fetch.spec.whatwg.org/#concept-filtered-response)
   排除 Set-Cookie 和 Set-Cookie2，跨源时只保留安全列表和有效的 Expose-Headers 列表。
   通配符仅在不含跨源凭据时生效。`FetchTest` 覆盖同步与异步 XHR、同源和跨源读取。
-- **限制** 传输层的实际凭据策略、逐跳重定向、模块入口脚本和预检仍需对接。
-  经典脚本和图片有独立的加载路径，不能把这里的检查视为对所有资源的隔离。
+- **逐跳请求** 浏览器用 `PageApis::request` 完成单次传输。默认仅同源携带和接收 Cookie。
+  XHR 的 `withCredentials` 显式选择携带凭据，仍受 SameSite 约束。重定向逐跳检查
+  CORS，跨源移除 Authorization，303 及 POST 收到 301/302 时转为 GET 并删除正文头。
+  拒绝 HTTPS 降级、携带用户信息的地址及非 HTTP(S) 的跳转目标。最多跟随 20 次。
+  参见 [HTTP-redirect fetch](https://fetch.spec.whatwg.org/#http-redirect-fetch)。
+  `NetworkProcessControllerTest.ScriptRequestsRecomputeCredentialsAndOriginAtEveryHop`
+  在同主机不同端口下覆盖进程内和网络子进程两条路径。
+- **限制** 需要预检的请求暂时按网络错误处理。独立嵌入者若继续使用旧版
+  `PageApis::fetch` 或 `xhr_request`，需自行管理传输端的凭据和重定向。
+  模块入口、经典脚本和图片仍有独立加载路径。
 
 ## Parser 安全基线（每个 parser 落地即生效）
 

@@ -404,5 +404,102 @@ TEST_F(FetchTest, XhrValidatesMethodsStateAndHeaderSyntax)
   EXPECT_TRUE(body.empty());
 }
 
+TEST(FetchPolicyTest, RedirectsRecheckAccessAndUseOpaqueOriginAfterChangingCorsHosts)
+{
+  dom::Document document;
+  PageApis apis;
+  apis.location_href = [] { return "https://page.test/"; };
+  std::vector<FetchRequest> requests;
+  bool grant_first_hop = false;
+  apis.request = [&](const FetchRequest& request) {
+    requests.push_back(request);
+    FetchResponse response;
+    if (request.url == "https://api.test/start") {
+      response.status = 302;
+      response.headers = {{"Location", "https://cdn.test/content#bytes"}};
+      if (grant_first_hop)
+        response.headers.emplace_back("access-control-allow-origin", "https://page.test");
+    } else {
+      response.status = 200;
+      response.headers = {{"Access-Control-Allow-Origin", "null"}};
+      response.body = "ok";
+    }
+    return base::Ok(std::move(response));
+  };
+  DomBinder page(document, apis);
+  const char* run = R"JS(
+    var r = '';
+    fetch('https://api.test/start').then(res => res.text()).then(
+      text => r = text, () => r = 'denied');
+  )JS";
+  ASSERT_TRUE(page.Evaluate(run).has_value());
+  ASSERT_EQ(requests.size(), 1u);
+  EXPECT_EQ(page.Evaluate("r").value().ToString().value_or(""), "denied");
+  grant_first_hop = true;
+  ASSERT_TRUE(page.Evaluate(run).has_value());
+  ASSERT_EQ(requests.size(), 3u);
+  EXPECT_EQ(page.Evaluate("r").value().ToString().value_or(""), "ok");
+  EXPECT_EQ(requests.back().url, "https://cdn.test/content");
+  EXPECT_FALSE(requests.back().send_credentials);
+  ASSERT_EQ(requests.back().headers.size(), 1u);
+  EXPECT_EQ(requests.back().headers.front().first, "origin");
+  EXPECT_EQ(requests.back().headers.front().second, "null");
+}
+
+TEST(FetchPolicyTest, RedirectDoesNotPostTwiceOrForwardBodyHeadersAfter303)
+{
+  dom::Document document;
+  PageApis apis;
+  apis.location_href = [] { return "https://page.test/"; };
+  std::vector<FetchRequest> requests;
+  apis.request = [&](const FetchRequest& request) {
+    requests.push_back(request);
+    FetchResponse response;
+    response.status = requests.size() == 1 ? 303 : 200;
+    response.headers = {{"location", "/result"}};
+    return base::Ok(std::move(response));
+  };
+  DomBinder page(document, apis);
+  ASSERT_TRUE(page.Evaluate(R"JS(
+    const x = new XMLHttpRequest();
+    x.open('POST', '/submit', false);
+    x.send('value');
+  )JS")
+                  .has_value());
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_EQ(requests.front().method, "POST");
+  EXPECT_EQ(requests.front().body, "value");
+  EXPECT_TRUE(requests.front().send_credentials);
+  EXPECT_EQ(requests.back().url, "https://page.test/result");
+  EXPECT_EQ(requests.back().method, "GET");
+  EXPECT_TRUE(requests.back().body.empty());
+  EXPECT_TRUE(requests.back().headers.empty());
+}
+
+TEST(FetchPolicyTest, InvalidDestinationsNeverReachTheTransport)
+{
+  dom::Document document;
+  PageApis apis;
+  apis.location_href = [] { return "https://page.test/"; };
+  int sent = 0;
+  apis.request = [&](const FetchRequest& request) {
+    ++sent;
+    EXPECT_EQ(request.url, "https://page.test/redirect");
+    FetchResponse response;
+    response.status = 302;
+    response.headers = {{"location", "http://page.test/insecure"}};
+    return base::Ok(std::move(response));
+  };
+  DomBinder page(document, apis);
+  ASSERT_TRUE(page.Evaluate(R"JS(
+    var count = 0;
+    for (const url of ['file:///x', 'https://a:b@page.test/', '/redirect'])
+      fetch(url).catch(() => count++);
+  )JS")
+                  .has_value());
+  EXPECT_EQ(sent, 1);
+  EXPECT_EQ(page.Evaluate("count").value().ToNumber().value_or(0), 3);
+}
+
 } // namespace
 } // namespace neko::javascript

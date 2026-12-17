@@ -20,9 +20,15 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace neko::browser {
+
+// In-process script transport. Author and credential policy have already
+// been checked for this URL. Never forward these headers across redirects.
+base::Result<network::HttpResponse>
+FetchScriptHop(const url::Url& url, const RequestContext& context, std::string_view cookie_header);
 
 // Fetches an external script by URL.  Production uses the network stack with
 // the page's cookies; tests inject a fake.  Called on the worker thread.
@@ -87,7 +93,7 @@ struct PageScriptServices
 //   * fetch_ms/fetches: classic external bodies only.  A prefetch hit counts the
 //     wait it actually was, which is the point of the segment.
 //   * modules_wait_ms is the part of the module segment the JS thread spent blocked
-//     in apis.fetch: the module loader's imports *and* any page fetch() call made
+//     in apis.request: the module loader's imports *and* any page fetch()/XHR call made
 //     from that code.  Both block the JS thread on the network, which is the cost;
 //     naming it after module sources only would have been wrong, and measurement
 //     showed why (a modern bundle has one computed import("...") and no static
@@ -95,14 +101,14 @@ struct PageScriptServices
 //     docs/development/perf-baselines.md).
 //   * modules_eval_ms is the rest: compiling and running.
 //   * modules_ms is the whole module segment (wait + eval).
-//   * sync_fetch_calls counts every apis.fetch call in the script phase, i.e. the
+//   * sync_fetch_calls counts every apis.request call in the script phase, i.e. the
 //     requests that were serialized with JS execution.
 struct ScriptTimings
 {
   long long fetch_ms = 0;
   long long exec_ms = 0;
   long long modules_ms = 0;
-  long long modules_wait_ms = 0; // ...of which: blocked in apis.fetch (imports + page fetch)
+  long long modules_wait_ms = 0; // ...of which: blocked in apis.request (imports + page fetch)
   long long modules_eval_ms = 0; // ...of which: compile + run
   long long events_ms = 0;
   long long restyle_ms = 0;
@@ -111,8 +117,8 @@ struct ScriptTimings
   std::size_t fetches = 0;
   std::size_t evaluations = 0;
   std::size_t modules = 0;
-  // Every apis.fetch call during the script phase (module imports and the page's
-  // own fetch()): the requests that were serialized with JS execution.
+  // Every apis.request call during the script phase (module imports and the page's
+  // own fetch()/XHR): the requests that were serialized with JS execution.
   std::size_t sync_fetch_calls = 0;
   std::size_t event_dispatches = 0;
   std::size_t restyles = 0;

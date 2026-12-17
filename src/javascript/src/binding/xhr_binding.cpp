@@ -24,6 +24,7 @@
 #include "neko/network/http.h"
 
 #include "binding_internal.h"
+#include "fetch_internal.h"
 #include "headers_internal.h"
 
 #include <algorithm>
@@ -261,7 +262,7 @@ JSValue XhrSend(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
   // Converting the body can call back into open(), send() or abort().
   if (w->ready_state != 1 || w->pending_delivery)
     return ThrowDomException(ctx, "InvalidStateError", "Request is not open for sending");
-  if (!w->impl->apis.xhr_request)
+  if (!w->impl->apis.request && !w->impl->apis.xhr_request)
     return JS_ThrowTypeError(ctx, "XMLHttpRequest is not available");
   if (w->method == "GET" || w->method == "HEAD")
     body.reset();
@@ -271,19 +272,17 @@ JSValue XhrSend(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
         return base::AsciiEqualsIgnoreCase(h.first, "content-type");
       }))
     headers.emplace_back("content-type", "text/plain;charset=UTF-8");
-  for (auto& entry : CorsRequestHeaders(w->impl->document_url, w->url, w->method))
-    headers.push_back(std::move(entry));
-  base::Result<FetchResponse> response =
-      w->impl->apis.xhr_request(w->url, w->method, headers, body.value_or(""));
-  // CORS (Fetch §4.1): a cross-origin response must grant access before XHR
-  // may read it; a failed check is a network error.
-  if (response.has_value()) {
-    const base::Result<void> cors =
-        FilterFetchResponse(w->impl->document_url, w->url, response.value(), w->with_credentials);
-    if (!cors.has_value()) {
-      response = base::Err(cors.error());
-    }
-  }
+  FetchRequest request;
+  request.url = w->url;
+  request.method = w->method;
+  request.headers = std::move(headers);
+  if (body)
+    request.body = std::move(*body);
+  FetchOptions options;
+  options.xhr = true;
+  if (w->with_credentials)
+    options.credentials = Credentials::kInclude;
+  auto response = PerformFetch(*w->impl, std::move(request), options);
   if (w->async_requested) {
     // Async mode (the default): send() starts the request and returns;
     // the DONE transition and the readystatechange/load|error events are

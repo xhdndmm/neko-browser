@@ -37,6 +37,24 @@
 #include <vector>
 
 namespace neko::browser {
+base::Result<network::HttpResponse>
+FetchScriptHop(const url::Url& url, const RequestContext& context, std::string_view cookie_header)
+{
+  const network::HeaderProvider provider = [&](const url::Url&) {
+    std::vector<network::HttpHeader> headers;
+    for (const auto& [name, value] : context.extra_headers)
+      headers.push_back({name, value});
+    if (context.send_credentials && !cookie_header.empty())
+      headers.push_back({"cookie", std::string(cookie_header)});
+    return headers;
+  };
+  if (context.method == "POST")
+    return network::HttpPost(url, context.body, context.content_type, 0, provider);
+  if (context.method == "GET")
+    return network::HttpGet(url, 0, provider);
+  return base::Err(base::Error::NotImplemented("unsupported script request method"));
+}
+
 namespace {
 
 bool HasHttpOnlyAttribute(std::string_view assignment)
@@ -249,7 +267,7 @@ RunPageScripts(renderer::Page& page,
       return ns / 1000000;
     }
   };
-  // The page's own fetch()/XHR calls reach apis.fetch *after* RunPageScripts
+  // The page's own fetch()/XHR calls reach apis.request *after* RunPageScripts
   // returns (the binder outlives it), so anything that lambda touches must be
   // shared-owned: capturing a stack local by reference left a dangling reference,
   // and post-load fetches wrote into a dead frame (undefined behaviour).  |acc|
@@ -397,78 +415,43 @@ RunPageScripts(renderer::Page& page,
   // Only static script selection uses the initial base. The binder resolves
   // dynamic references against its current URL, including history changes.
   const base::Result<url::Url> base = url::Url::Parse(base_url);
-  // XMLHttpRequest transport: same network path as external scripts (GET
-  // through the page fetcher, cookies included).  Non-GET methods are
-  // rejected until the transport grows method/body support.
-  if (fetch != nullptr) {
-    apis.xhr_request =
-        [fetch, page_site](const std::string& url,
-                           const std::string& method,
-                           const std::vector<std::pair<std::string, std::string>>& request_headers,
-                           const std::string& body) -> base::Result<javascript::FetchResponse> {
-      if (method != "GET" || !body.empty()) {
-        return base::Err(base::Error::InvalidArgument(
-            "XMLHttpRequest: only GET is supported by the current transport"));
-      }
-      const base::Result<url::Url> parsed = url::Url::Parse(url);
-      if (!parsed.has_value()) {
+  // The binding owns request policy. Each call corresponds to one exchange
+  // so that redirects cannot reuse cookies or authorization from a prior hop.
+  if (fetch) {
+    apis.request =
+        [fetch, page_site, elapsed_ns, acc_owner](
+            const javascript::FetchRequest& request) -> base::Result<javascript::FetchResponse> {
+      const auto parsed = url::Url::Parse(request.url);
+      if (!parsed)
         return base::Err(base::Error::InvalidArgument("invalid URL"));
-      }
-      // Request headers (the binder's Origin among them) now reach the wire.
+      if (request.method != "GET" && request.method != "POST")
+        return base::Err(base::Error::NotImplemented("unsupported script request method"));
       RequestContext context;
-      context.extra_headers = request_headers;
+      context.single_hop = true;
+      context.send_credentials = request.send_credentials;
       context.initiator_site = page_site;
-      const base::Result<network::HttpResponse> response = fetch(parsed.value(), context);
-      if (!response.has_value()) {
-        return base::Err(response.error());
+      context.extra_headers = request.headers;
+      context.method = request.method;
+      context.body = request.body;
+      for (const auto& [name, value] : request.headers) {
+        if (base::AsciiEqualsIgnoreCase(name, "content-type"))
+          context.content_type = value;
       }
-      javascript::FetchResponse out;
-      out.status = response.value().status_code;
-      out.status_text = response.value().reason;
-      out.final_url = response.value().final_url;
-      out.headers.reserve(response.value().headers.size());
-      for (const network::HttpHeader& header : response.value().headers) {
-        out.headers.emplace_back(header.name, header.value);
-      }
-      out.body = response.value().body;
-      return base::Ok(std::move(out));
-    };
-  }
-  if (fetch != nullptr) {
-    // Fetch through the same network path used for external scripts.  This is
-    // also the module loader's transport (Impl wires apis.fetch into
-    // ScriptEngine::SetModuleFetcher), and QuickJS calls it *synchronously* from
-    // inside EvaluateModule -- so this timer is what separates "waiting for
-    // module sources" from "compiling and running them" (see ScriptTimings).
-    apis.fetch = [fetch, page_site, elapsed_ns, acc_owner](
-                     const std::string& url,
-                     const std::vector<std::pair<std::string, std::string>>& extra_headers)
-        -> base::Result<javascript::FetchResponse> {
-      const base::Result<url::Url> parsed = url::Url::Parse(url);
-      if (!parsed.has_value()) {
-        return base::Err(base::Error::InvalidArgument("invalid URL"));
-      }
-      // Every caller lands here -- the module loader during evaluation and the
-      // page's own fetch() calls -- and each blocks the JS thread on the network.
       ++acc_owner->sync_fetch_calls;
       const auto fetch_start = std::chrono::steady_clock::now();
-      RequestContext context;
-      context.extra_headers = extra_headers;
-      context.initiator_site = page_site;
-      const base::Result<network::HttpResponse> response = fetch(parsed.value(), context);
+      auto response = fetch(parsed.value(), context);
       acc_owner->sync_fetch_ns += elapsed_ns(fetch_start);
-      if (!response.has_value()) {
+      if (!response)
         return base::Err(response.error());
-      }
+      auto& incoming = response.value();
       javascript::FetchResponse out;
-      out.status = response.value().status_code;
-      out.status_text = response.value().reason;
-      out.final_url = response.value().final_url;
-      out.headers.reserve(response.value().headers.size());
-      for (const network::HttpHeader& header : response.value().headers) {
-        out.headers.emplace_back(header.name, header.value);
-      }
-      out.body = response.value().body;
+      out.status = incoming.status_code;
+      out.status_text = std::move(incoming.reason);
+      out.final_url = std::move(incoming.final_url);
+      out.headers.reserve(incoming.headers.size());
+      for (auto& header : incoming.headers)
+        out.headers.emplace_back(std::move(header.name), std::move(header.value));
+      out.body = std::move(incoming.body);
       return base::Ok(std::move(out));
     };
   }
@@ -1027,9 +1010,10 @@ RunPageScripts(renderer::Page& page,
       const bool prefetched_ready =
           prefetched_entry != prefetched.end() && prefetched_entry->second.valid();
       const auto fetch_start = std::chrono::steady_clock::now();
+      RequestContext context;
+      context.initiator_site = page_site;
       const base::Result<network::HttpResponse> response =
-          prefetched_ready ? prefetched_entry->second.get()
-                           : fetch(target.value(), /*extra_headers=*/{});
+          prefetched_ready ? prefetched_entry->second.get() : fetch(target.value(), context);
       ++acc.fetches;
       acc.fetch_ns += elapsed_ns(fetch_start);
       if (!response) {
