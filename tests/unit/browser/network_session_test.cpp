@@ -268,6 +268,31 @@ TEST(NetworkSessionTest, PostBodyCrossesTheChild)
   EXPECT_EQ(requests[0].substr(body_start + 4), body);
 }
 
+TEST(NetworkSessionTest, SingleHopRequestPreservesOriginAndReturnsRedirectForPolicyCheck)
+{
+  LoopbackHttpServer server([](const std::string&, const std::string&) {
+    return std::string("HTTP/1.1 302 Found\r\nLocation: /end\r\nContent-Length: 0\r\n\r\n");
+  });
+  ASSERT_TRUE(server.valid());
+  auto session = NetworkSession::Spawn(NEKO_BROWSER_BIN);
+  ASSERT_TRUE(session.has_value()) << session.error().message();
+  const auto url = url::Url::Parse(server.Url("/start"));
+  ASSERT_TRUE(url.has_value());
+
+  RequestContext context;
+  context.extra_headers = {{"origin", "https://page.test"}, {"X-Page", "next"}};
+  const auto response = session.value()->FetchOnce(url.value(), {}, context);
+  ASSERT_TRUE(response.has_value()) << response.error().message();
+  EXPECT_EQ(response.value().status_code, 302);
+  EXPECT_EQ(response.value().GetHeader("location"), "/end");
+  EXPECT_EQ(response.value().final_url, url.value().Serialize());
+  const auto requests = server.Requests();
+  ASSERT_EQ(requests.size(), 1u);
+  EXPECT_NE(requests[0].find("\r\norigin: https://page.test\r\n"), std::string::npos);
+  EXPECT_NE(requests[0].find("\r\nX-Page: next\r\n"), std::string::npos);
+  EXPECT_EQ(requests[0].find("cookie:"), std::string::npos);
+}
+
 TEST(NetworkSessionTest, RedirectHopsAskTheBrowserForCookies)
 {
   LoopbackHttpServer server([](const std::string& path, const std::string&) {

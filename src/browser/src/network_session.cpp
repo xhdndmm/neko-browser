@@ -64,6 +64,21 @@ base::Result<network::HttpResponse> NetworkSession::Fetch(const url::Url& url,
   return RoundTrip(request, lookup);
 }
 
+base::Result<network::HttpResponse> NetworkSession::FetchOnce(const url::Url& url,
+                                                              std::string_view cookie_header,
+                                                              const RequestContext& context)
+{
+  NetworkRequest request;
+  request.op = NetworkOp::kFetchOnce;
+  request.url = url.Serialize();
+  request.cookie_header = cookie_header;
+  request.method = context.method;
+  request.body = context.body;
+  request.content_type = context.content_type;
+  request.extra_headers = context.extra_headers;
+  return RoundTrip(request, {});
+}
+
 base::Result<network::HttpResponse> NetworkSession::RoundTrip(const NetworkRequest& request,
                                                               const CookieLookupFn& lookup)
 {

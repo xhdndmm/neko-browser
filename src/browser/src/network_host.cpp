@@ -67,6 +67,7 @@ private:
       return;
     }
 
+    const bool single_hop = request.op == NetworkOp::kFetchOnce;
     bool browser_lost = false;
     bool first_hop = true;
     // HttpGet invokes this for every hop including the first.  |cookie_header|
@@ -74,6 +75,13 @@ private:
     // ask the browser, because the jar and its HttpOnly values live there.
     network::HeaderProvider provider = [&](const url::Url& target) {
       std::vector<network::HttpHeader> headers;
+      if (single_hop) {
+        for (const auto& [name, value] : request.extra_headers)
+          headers.push_back({name, value});
+        if (!request.cookie_header.empty())
+          headers.push_back({"cookie", request.cookie_header});
+        return headers;
+      }
       if (first_hop && !request.cookie_header.empty()) {
         first_hop = false;
         headers.push_back(network::HttpHeader{"cookie", request.cookie_header});
@@ -105,10 +113,11 @@ private:
       return headers;
     };
 
+    const int limit = single_hop ? 0 : network::kDefaultRedirectLimit;
     auto response =
         request.method == "POST"
-            ? network::HttpPost(parsed.value(), request.body, request.content_type, 5, provider)
-            : network::HttpGet(parsed.value(), 5, provider);
+            ? network::HttpPost(parsed.value(), request.body, request.content_type, limit, provider)
+            : network::HttpGet(parsed.value(), limit, provider);
     if (browser_lost) {
       // The browser vanished mid-fetch; its session is being torn down, so
       // report the failure and let the next Receive observe the closed pipe.

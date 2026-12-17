@@ -147,10 +147,15 @@ Browser 进程（UI + 控制器 + profile/storage + cookie/权限裁决）
   │  ◀── kResponse{status, headers, body} / kError{message}
 ```
 
-- **协议**（`network_protocol.h`）：版本化二进制载荷（fetch/shutdown；
+- **协议 v3**（`network_protocol.h`）使用版本化二进制载荷（fetch/fetch-once/shutdown；
   response/error/cookie-lookup；cookie-reply），字段有尺寸上限、响应体
   48 MiB 帧上限，全部解码边界检查（对端是威胁模型的一部分）。
-- **会话**（`network_session.h`）：`Fetch` 同步阻塞（与控制器单线程模型一致），
+- **单跳请求** 使用 `kFetchOnce`。浏览器只提供当前 URL 获准发送的 Cookie 和请求头，
+  子进程不再查询 Cookie，也不自动跟随跳转。请求头限制为 4096 项、合计 1 MiB，
+  两端均检查名称、值和大小。脚本请求的下一跳必须重新经过浏览器策略。
+  `NetworkSessionTest.SingleHopRequestPreservesOriginAndReturnsRedirectForPolicyCheck`
+  用回环服务器校验传输和重定向边界。
+- **会话**（`network_session.h`）的 `Fetch` 同步阻塞，
   收到 `kCookieLookup` 时调用浏览器侧回调并把结果回给子进程；子进程死亡时
   通道关闭 → 本次抓取失败，`BrowserController` 在下一次抓取时惰性重启
   （`EnsureNetworkSession`），并在重启失败时回退进程内网络栈。
