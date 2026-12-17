@@ -27,7 +27,7 @@
 
 - **Origin / Same-Origin Policy**：所有跨源交互的基石 —— **M1 已落地**（见下）
 - **CORS / CSP**：内容与请求策略 —— 未开始
-- **Cookie 安全**：Secure / HttpOnly / SameSite —— 部分（存储已实现，强制未做）
+- **Cookie 安全**已有 Secure、HttpOnly、公共后缀和 SameSite 检查，限制见下文。
 - **TLS 证书验证**：默认全量校验，禁止静默降级；信任库在运行时按运行主机
   发现（ADR 0010 修订），发现不到任何锚点时失败关闭 —— 已落地
 - **权限系统**：最小权限 —— 未开始
@@ -96,9 +96,11 @@ file:/data: 永不参与）；不做跨 origin 建议、不做表单嵌套域的
 - Phase 0–9：URL/HTTP/HTML/CSS 等 parser 已按基线实现边界检查。
 - 内容解析：PNG 解码器（chunk 长度/CRC/尺寸上限/位深组合校验）、
   PDF 解析器（xref/对象/流长度与溢出检查）均含畸形输入测试。
-- Cookie 存储（RFC 6265 子集）：字段经百分号编码转义，防止注入；
-  域/路径匹配已实现。**已知限制**：未做 PSL 校验与 SameSite 强制实施，
-  跨域 Cookie 语义可能过宽 —— 已标注为限制，后续里程碑收紧。
+- Cookie 存储遵循 [RFC 6265 §5.3](https://www.rfc-editor.org/rfc/rfc6265#section-5.3)
+  的域与路径规则。导航按最终 HTTP(S) 响应的 URL 校验 Domain 并计算默认路径，
+  无法解析的目标不写入。公共后缀和跨站发送由 CookieStore 检查。
+  `BrowserControllerTest.NavigationCookiesBelongToFinalResponseUrl` 覆盖跨站跳转。
+  当前导航只处理最后一跳的 Set-Cookie，SameSite 对顶层导航的方法区分仍不完整。
 - HTTP 内容编码（gzip/deflate）：解压输出设 64 MiB 上限，防解压炸弹；
   截断/损坏流返回解析错误而非损坏内容。
 - Origin 模型（M1）：`neko::security::Origin` 提供三元组 origin 与同源判定，

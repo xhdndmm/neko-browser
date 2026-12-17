@@ -237,10 +237,17 @@ void BrowserController::FetchAndLoad(Tab& tab,
     network_log_.push_back(entry);
   }
 
-  // Consume Set-Cookie headers.
-  for (const network::HttpHeader& header : response.value().headers) {
-    if (header.name == "set-cookie") {
-      cookies_.SetCookieFromHeader(url, header.value, NowUnix());
+  // The transport returns the last hop's headers. Its URL owns both the
+  // cookie domain check and the default path (RFC 6265, sections 5.1.4, 5.3).
+  const std::string& final_url =
+      response.value().final_url.empty() ? url.Serialize() : response.value().final_url;
+  const auto destination = url::Url::Parse(final_url);
+  if (destination &&
+      (destination.value().scheme() == "http" || destination.value().scheme() == "https")) {
+    for (const network::HttpHeader& header : response.value().headers) {
+      if (base::AsciiEqualsIgnoreCase(header.name, "set-cookie")) {
+        cookies_.SetCookieFromHeader(destination.value(), header.value, NowUnix());
+      }
     }
   }
 
@@ -257,10 +264,6 @@ void BrowserController::FetchAndLoad(Tab& tab,
   }
 
   const std::string response_content_type = response.value().GetHeader("content-type");
-  // Use the final URL (after redirects) so relative hrefs/srcs in the page
-  // resolve against the real document URL, not the pre-redirect request URL.
-  const std::string& final_url =
-      response.value().final_url.empty() ? url.Serialize() : response.value().final_url;
   LoadBytes(tab, response.value().body, response_content_type, final_url);
 }
 

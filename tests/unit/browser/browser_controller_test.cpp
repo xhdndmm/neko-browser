@@ -4737,6 +4737,30 @@ TEST(BrowserControllerTest, ExtractsCookiesAndSendsThemNextRequest)
   EXPECT_NE(cookie.find("theme=dark"), std::string::npos);
 }
 
+TEST(BrowserControllerTest, NavigationCookiesBelongToFinalResponseUrl)
+{
+  TempProfile tp;
+  BrowserController controller(
+      tp.path(), [](const url::Url&, std::string_view, const RequestContext&) {
+        network::HttpResponse response;
+        response.status_code = 200;
+        response.final_url = "https://destination.test/auth/landing";
+        response.headers = {{"content-type", "text/html"},
+                            {"Set-Cookie", "local=yes; HttpOnly"},
+                            {"set-cookie", "other=no; Domain=source.test; Path=/"}};
+        response.body = "<p>landed</p>";
+        return base::Ok(std::move(response));
+      });
+  controller.NewTab();
+  ASSERT_TRUE(controller.NavigateActive("https://source.test/start").has_value());
+  const auto cookies = controller.cookies().All();
+  ASSERT_EQ(cookies.size(), 1u);
+  EXPECT_EQ(cookies.front().name, "local");
+  EXPECT_EQ(cookies.front().domain, "destination.test");
+  EXPECT_EQ(cookies.front().path, "/auth");
+  EXPECT_TRUE(cookies.front().http_only);
+}
+
 TEST(BrowserControllerTest, PageScriptCannotCreateHttpOnlyCookie)
 {
   TempProfile tp;
