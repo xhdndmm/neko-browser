@@ -3416,6 +3416,54 @@ TEST(LayoutTest, FormControlTextUsesSanitizedInputValue)
   EXPECT_EQ(url->lines.front().runs.front().text, "https://x.test/a");
 }
 
+TEST(LayoutTest, AutoSizedControlsContributeTheirUsedWidthInsideInlineBlocks)
+{
+  for (const std::string control : {"<input id='c' type='submit' value='Find images'>",
+                                    "<input id='c' type='reset'>",
+                                    "<input id='c' type='button' value='查找'>",
+                                    "<input id='c' size='7'>",
+                                    "<textarea id='c' cols='8'></textarea>",
+                                    "<select id='c'><option>longer</option></select>",
+                                    "<input id='c' type='checkbox'>",
+                                    "<input id='c' type='color'>",
+                                    "<input id='c' type='range'>",
+                                    "<input id='c' type='file'>"}) {
+    SCOPED_TRACE(control);
+    const auto page = Build("<style>body{margin:0}span{display:inline-block}"
+                            "b{display:block;border:1px solid}</style><body>"
+                            "<span id='wrap'><b>" +
+                            control + "</b></span><span id='next'>after</span></body>");
+    const auto* wrap = FindControl(page, "#wrap");
+    const auto* widget = FindControl(page, "#c");
+    const auto* next = FindControl(page, "#next");
+    ASSERT_NE(wrap, nullptr);
+    ASSERT_NE(widget, nullptr);
+    ASSERT_NE(next, nullptr);
+    EXPECT_FLOAT_EQ(wrap->width, widget->width + 2);
+    EXPECT_GE(next->x, widget->x + widget->width);
+  }
+}
+
+TEST(LayoutTest, ButtonInputAlignsItsLabelInsideTheContentBox)
+{
+  const auto page = Build("<style>input{font-size:12px;width:130px;height:36px;margin:5px;"
+                          "padding:2px 7px}</style><body>"
+                          "<input type='submit' id='c' value='Find'>"
+                          "<input type='button' id='r' value='More' style='text-align:right'>");
+  for (const bool centered : {true, false}) {
+    const auto* button = FindControl(page, centered ? "#c" : "#r");
+    ASSERT_NE(button, nullptr);
+    ASSERT_FALSE(button->lines.empty());
+    ASSERT_FALSE(button->lines.front().runs.empty());
+    const auto& label = button->lines.front().runs.front();
+    EXPECT_FLOAT_EQ(label.x,
+                    button->content_x() +
+                        (button->content_width() - label.width) * (centered ? 0.5f : 1));
+    EXPECT_FLOAT_EQ(label.y + label.font_size / 2,
+                    button->content_y() + button->content_height() / 2);
+  }
+}
+
 // §15.5.4 / §15.5.12: <button> and input[type=submit|reset|button] are buttons;
 // the label is the `value` attribute or the element's own content, and button
 // layout shrink-wraps it.

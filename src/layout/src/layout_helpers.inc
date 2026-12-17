@@ -908,14 +908,16 @@ struct IntrinsicWidths
 // Defined after MeasureContent; used here for the width attribute fallback.
 std::optional<std::int64_t> ParseNonNegativeInt(const dom::Element& element, std::string_view name);
 
-// Measures the min/max intrinsic content width of |element|, recursing through
-// the inline + block content model.  Replaced elements (img/input/...) use
-// their explicit CSS width, else the width presentational attribute, and zero
-// when neither applies (height-only replaced boxes keep their zero-width
-// contribution; they do not arise in the supported content).  Percentages,
-// floats and positioning are out of scope for this measurement.  Text is
-// measured through |registry| (real advances with per-character fallback)
-// when provided, else with the monospace fallback.
+// A widget contributes its natural content width to auto-sized ancestors.
+// Layout uses the same calculation with the resolved edges. It can also
+// reuse the selected option or button label for the text run.
+float ControlContentWidth(const dom::Element& element,
+                          const style::ComputedStyle& style,
+                          const graphics::FontRegistry* registry,
+                          FormControlKind kind,
+                          float border_padding,
+                          std::string* label = nullptr);
+
 // Horizontal space a box needs beyond its own content: its padding and border,
 // plus the marker gutter when it is a list item (the marker is drawn in a gutter
 // inside the item's content box).  Intrinsic-width bookkeeping must count this for
@@ -963,6 +965,8 @@ void ApplySpecifiedWidth(const style::ComputedStyle& style, IntrinsicWidths& wid
   }
 }
 
+// Measures intrinsic content widths. Percentage lengths are indefinite
+// here. Text uses the same advances and fallback fonts as line layout.
 IntrinsicWidths MeasureContent(const dom::Element& element,
                                const style::StyleEngine& styles,
                                const graphics::FontRegistry* registry)
@@ -988,6 +992,12 @@ IntrinsicWidths MeasureContent(const dom::Element& element,
         w.min = w.max = specified;
       }
     } else if (!style.width.has_value()) {
+      if (element.tag_name() == "input" || element.tag_name() == "textarea" ||
+          element.tag_name() == "select") {
+        w.min = w.max = ControlContentWidth(
+            element, style, registry, ClassifyFormControl(element), HorizontalBoxExtras(style));
+        return w;
+      }
       if (const std::optional<std::int64_t> attr_w = ParseNonNegativeInt(element, "width");
           attr_w.has_value()) {
         // Presentational hint: a width attribute sizes the replaced box when
@@ -1447,6 +1457,103 @@ std::string ButtonLabel(const dom::Element& element)
     return "Reset";
   }
   return {};
+}
+
+// Average and maximum character width of |style|'s primary font, in CSS
+// pixels -- the two numbers of §15.5.6's converting-a-character-width-to-
+// pixels algorithm.  The standard leaves the character set behind them to
+// the UA and browsers disagree widely (Firefox 156 measures a 13px average
+// for a 13.33px field font, ~1em); this engine measures the printable ASCII
+// range.  Without a font registry the monospace fallback model applies, so
+// both values are the font size.
+void AverageAndMaxCharWidth(const style::ComputedStyle& style,
+                            const graphics::FontRegistry* registry,
+                            float& average,
+                            float& widest)
+{
+  if (registry == nullptr) {
+    average = style.font_size;
+    widest = style.font_size;
+    return;
+  }
+  float total = 0;
+  float widest_char = 0;
+  int count = 0;
+  for (int code = 0x20; code <= 0x7E; ++code) {
+    const char c = static_cast<char>(code);
+    const float width = MeasureTextWidth(registry,
+                                         style.font_family,
+                                         style.font_weight,
+                                         style.font_italic,
+                                         std::string_view(&c, 1),
+                                         style.font_size);
+    total += width;
+    widest_char = std::max(widest_char, width);
+    ++count;
+  }
+  average = total / static_cast<float>(count);
+  widest = widest_char;
+}
+
+float ControlContentWidth(const dom::Element& element,
+                          const style::ComputedStyle& style,
+                          const graphics::FontRegistry* registry,
+                          FormControlKind kind,
+                          float border_padding,
+                          std::string* label)
+{
+  const auto measure = [&](std::string_view text) {
+    return MeasureTextWidth(
+        registry, style.font_family, style.font_weight, style.font_italic, text, style.font_size);
+  };
+  switch (kind) {
+  case FormControlKind::kText:
+  case FormControlKind::kTextArea: {
+    float average = 0;
+    float widest = 0;
+    AverageAndMaxCharWidth(style, registry, average, widest);
+    if (kind == FormControlKind::kTextArea) {
+      const int cols = FieldSizeAttribute(element, "cols").value_or(kDefaultTextAreaCols);
+      return static_cast<float>(cols) * average;
+    }
+    const int size = FieldSizeAttribute(element, "size").value_or(kDefaultFieldSizeChars);
+    return static_cast<float>(size - 1) * average + widest;
+  }
+  case FormControlKind::kSelect: {
+    std::vector<const dom::Element*> options;
+    CollectOptions(element, options);
+    float widest = 0;
+    for (const auto* option : options) {
+      widest = std::max(widest, measure(OptionLabel(*option)));
+    }
+    if (label != nullptr) {
+      if (const auto* selected = SelectedOption(options)) {
+        *label = OptionLabel(*selected);
+      }
+    }
+    return widest + kSelectArrowWidthEm * style.font_size;
+  }
+  case FormControlKind::kButton: {
+    auto text = ButtonLabel(element);
+    const float width = measure(text);
+    if (label != nullptr) {
+      *label = std::move(text);
+    }
+    return width;
+  }
+  case FormControlKind::kCheckbox:
+  case FormControlKind::kRadio:
+    return std::max(0.0f, kCheckboxBoxSize - border_padding);
+  case FormControlKind::kRange:
+    return std::max(0.0f, kRangeWidthEm * style.font_size - border_padding);
+  case FormControlKind::kColor:
+    return std::max(0.0f, kColorWellWidth - border_padding);
+  case FormControlKind::kFile:
+    return std::max(0.0f, kFileWidthEm * style.font_size - border_padding);
+  case FormControlKind::kNone:
+  case FormControlKind::kHidden:
+    return 0;
+  }
 }
 
 // <input type="password"> renders its value as U+2022 bullets (WHATWG

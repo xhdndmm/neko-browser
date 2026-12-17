@@ -8,6 +8,10 @@
 - 创建元素布局盒时绑定已解码的 CSS 背景，包含固定定位盒和 Flex 子项。
   重新布局后仍可绘制背景，像素验证见 `PageTest.FixedAndFlexBoxesPaintDecodedBackgrounds`。
 - 盒模型（margin/border/padding，百分比按包含块宽度解析）
+- 自适应宽度的 `input`、`select` 和 `textarea` 在测量父容器时使用与实际布局
+  相同的控件宽度。按钮按标签计算自然宽度，在内容区垂直居中，并遵循
+  `text-align` 的左、中、右对齐。参见 [HTML 控件渲染](https://html.spec.whatwg.org/multipage/rendering.html#widgets)
+  和 [CSS Sizing §5](https://www.w3.org/TR/css-sizing-3/#intrinsic-sizes)。
 - 按 [Flexbox §9.4](https://www.w3.org/TR/css-flexbox-1/#cross-sizing)
   限制单行横向容器的行高再对齐子项。已知伸展高度时，在首次布局中传给
   嵌套列，子项能使用剩余空间。多行或内容测量后才确定高度的伸展子项
