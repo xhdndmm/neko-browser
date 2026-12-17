@@ -376,6 +376,51 @@ TEST(NetworkSessionTest, ShutdownThenFetchFails)
   EXPECT_FALSE(session.value()->Fetch(url.value(), {}, no_lookup).has_value());
 }
 
+TEST(NetworkProcessControllerTest, LostPostResponseDoesNotResubmitForm)
+{
+  LoopbackHttpServer server([](const std::string& path, const std::string&) {
+    if (path == "/submit")
+      return std::string(); // request processed, connection closed before response
+    const std::string html = "<form method=post action='/submit'><input name=k value=v></form>"
+                             "<script>document.querySelector('form').submit()</script>";
+    return "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " +
+           std::to_string(html.size()) + "\r\n\r\n" + html;
+  });
+  ASSERT_TRUE(server.valid());
+  const auto profile = testing::TempDir() + "neko-post-" + std::to_string(server.port());
+  BrowserController controller(
+      profile, {}, RendererOptions{}, NetworkOptions{true, NEKO_BROWSER_BIN});
+  controller.NewTab(server.Url("/start"));
+  const auto requests = server.Requests();
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_TRUE(requests[1].starts_with("POST /submit HTTP/1.1"));
+  EXPECT_TRUE(requests[1].ends_with("k=v"));
+  ASSERT_NE(controller.ActiveTab(), nullptr);
+  EXPECT_EQ(controller.ActiveTab()->content_type, ContentType::kError);
+}
+
+TEST(NetworkProcessControllerTest, ConcurrentScriptsUseIndependentRoundTrips)
+{
+  LoopbackHttpServer server([](const std::string& path, const std::string&) {
+    const bool page = path == "/";
+    std::string body =
+        page ? "<title>start</title><script src='/a'></script><script src='/b'></script>"
+               "<script src='/c'></script><script src='/d'></script>"
+             : "document.title += '" + path + "';";
+    return std::string("HTTP/1.1 200 OK\r\nContent-Type: ") +
+           (page ? "text/html" : "text/javascript") +
+           "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+  });
+  ASSERT_TRUE(server.valid());
+  const auto profile = testing::TempDir() + "neko-scripts-" + std::to_string(server.port());
+  BrowserController controller(
+      profile, {}, RendererOptions{}, NetworkOptions{true, NEKO_BROWSER_BIN});
+  controller.NewTab(server.Url("/"));
+  ASSERT_NE(controller.ActiveTab(), nullptr);
+  EXPECT_EQ(controller.ActiveTab()->title, "start/a/b/c/d");
+  EXPECT_EQ(server.Requests().size(), 5u);
+}
+
 TEST(NetworkProcessControllerTest, JarCookiesFlowThroughNavigations)
 {
   LoopbackHttpServer server([](const std::string& path, const std::string&) {

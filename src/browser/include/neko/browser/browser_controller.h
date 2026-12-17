@@ -718,11 +718,6 @@ public:
                            int64_t now,
                            const storage::CookieSameSiteContext& same_site = {}) const;
 
-  // Spawns (or respawns after a crash) the network child.  Returns nullptr
-  // when network-process mode is off or the process cannot be started; the
-  // caller then falls back to the in-process network stack.
-  NetworkSession* EnsureNetworkSession();
-
   base::Result<void> Save();
   base::Result<void> Load();
 
@@ -878,6 +873,12 @@ private:
   // Resolved path of the renderer executable (empty when resolution failed).
   std::string renderer_executable_;
   NetworkOptions network_;
+  // One untagged IPC stream for the worker and parallel subresource pool.
+  // Hold this lock from session acquisition through the final reply, including
+  // cookie queries. Never hold the snapshot mutex across these blocking calls.
+  std::mutex network_mutex_;
+  NetworkSession* EnsureNetworkSession(); // requires network_mutex_
+
   // Live network child (ADR 0016 M3a).  Null until the first fetch (or after
   // a failure); respawned lazily by EnsureNetworkSession().
   std::shared_ptr<NetworkSession> network_session_;

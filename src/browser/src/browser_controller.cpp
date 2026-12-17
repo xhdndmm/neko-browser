@@ -122,23 +122,16 @@ BrowserController::BrowserController(std::string profile_dir,
         return same_site;
       };
       if (network_.enabled) {
+        std::lock_guard lock(network_mutex_);
         NetworkSession* session = EnsureNetworkSession();
         if (session != nullptr) {
           NetworkSession::CookieLookupFn lookup = [this, &same_site_for](const url::Url& target) {
             return CookieHeader(target, NowUnix(), same_site_for(target));
           };
-          // NOTE: extra_headers do not cross the network-process protocol yet
-          // (the request serializer carries url, cookie, method and body); the
-          // CORS Origin header is therefore absent there.  That fails CLOSED
-          // (an Origin-varying server grants no ACAO -> the response is
-          // refused), so it is a compatibility gap, not a security hole.
-          auto fetched = session->Fetch(
+          // A transport error does not prove the server never processed the
+          // request. Only fall back if the child could not be started at all.
+          return session->Fetch(
               u, /*cookie_header=*/{}, lookup, context.method, context.body, context.content_type);
-          if (fetched.has_value()) {
-            return fetched;
-          }
-          NEKO_LOG_WARNING("network process fetch failed; falling back in-process: " +
-                           fetched.error().message());
         }
       }
       network::HeaderProvider provider;

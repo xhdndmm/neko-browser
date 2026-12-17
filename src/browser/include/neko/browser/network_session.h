@@ -26,8 +26,9 @@ namespace neko::browser {
 // The cookie jar stays browser-side. The child receives the selected Cookie
 // field for a single request or asks the browser for each navigation hop.
 //
-// Threading: not thread-safe; the owning controller uses it from its worker
-// thread only.
+// Threading: externally serialized. BrowserController holds network_mutex_
+// across an entire exchange, including cookie replies, for both the worker
+// and subresource threads. A standalone caller must also serialize use.
 class NetworkSession
 {
 public:
