@@ -5,6 +5,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QThread>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -12,7 +13,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -172,7 +172,7 @@ private:
   void Post(std::function<void()> fn);
 
   browser::BrowserController controller_;
-  std::thread thread_;
+  std::unique_ptr<QThread> thread_;
   std::mutex mutex_;
   std::condition_variable cv_;
   std::deque<std::function<void()>> queue_;

@@ -196,6 +196,38 @@ TEST(UiSmokeTest, SteadyStateDrivesTheGuiCadence)
   EXPECT_GE(stats.pump.breakdown.raf, 1u);
 }
 
+// Page scripts run on the navigation thread. With the default macOS worker
+// stack, even a finite tree walk could exhaust the native stack in Debug
+// before QuickJS reached its own stack limit.
+TEST(UiSmokeTest, NavigatesAfterNestedPageScriptCalls)
+{
+  TempProfile tp;
+  const std::string nested = tp.path() + "/nested.html";
+  const std::string next = tp.path() + "/next.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(nested, R"HTML(
+    <!doctype html><title>Loading</title><body><script>
+      const root = {};
+      let node = root;
+      for (let i = 0; i < 64; ++i) {
+        node.child = {};
+        node = node.child;
+      }
+      function count(node) {
+        return node.child ? 1 + count(node.child) : 1;
+      }
+      document.title = count(root) + ' nodes';
+    </script></body>
+  )HTML")
+                  .has_value());
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(next, "<title>Next page</title>").has_value());
+
+  neko::ui::BrowserWorker worker(QString::fromStdString(tp.path()));
+  worker.NewTab(QString::fromStdString(nested), /*activate=*/true);
+  ASSERT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "65 nodes"; }));
+  worker.NavigateActive(QString::fromStdString(next));
+  EXPECT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "Next page"; }));
+}
+
 TEST(UiSmokeTest, RendersLocalHtmlPage)
 {
   TempProfile tp;

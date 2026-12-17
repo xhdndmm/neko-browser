@@ -2,7 +2,10 @@
 
 > 本文档诚实记录每个特性的支持状态。**禁止**把"接口存在"写成"已实现"。
 > 状态取值：Not Started / Planned / In Progress / Partial / Implemented / Tested。
-> 最后更新：2026-12（交互延迟批次：滚动事件延后到下一个 pump 轮次派发、交互轮次
+> 最后更新：2026-12（macOS Debug 桌面版加载 Google 首页时的脚本栈溢出已修复。
+> `UiSmokeTest.NavigatesAfterNestedPageScriptCalls` 验证嵌套调用后的 DOM 更新和后续导航。
+> 首页加载已实测，部分图标和按钮布局仍有偏差。见[线程模型](../architecture/threading-model.md)）
+> 此前：2026-12（交互延迟批次：滚动事件延后到下一个 pump 轮次派发、交互轮次
 > 预算 8 ms、`Element.style` 简写属性、`getComputedStyle` 同步刷新和只读声明。
 > 数字见 `docs/development/perf-baselines.md` 的“交互延迟与首次绘制”）
 > 此前：2026-10（真实站点布局/绘制修复批次：CJK min-content 逐字测量、
