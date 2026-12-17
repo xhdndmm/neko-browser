@@ -204,6 +204,21 @@ element"）：页面通过 DOM API 插入的脚本现在会真正执行，而不
 globalThis` 全局互通/事件处理属性/CustomEvent/innerText/matchMedia/
 performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 
+### 外部 JavaScript 模块（Partial）
+
+静态和动态插入的模块入口使用 `DomBinder::FetchModuleScript`，与 import 和
+import() 共用 [HTML 模块加载算法](https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script)
+的响应检查。来源授权、成功状态、正文和
+[JavaScript MIME 类型](https://mimesniff.spec.whatwg.org/#javascript-mime-type)
+均通过后才按 UTF-8 解码。入口重定向后，import.meta.url 和相对导入均使用最终地址。
+`PageScriptsTest.ModuleEntriesAndImportsRequireSuccessCorsAndJavascriptMimeType`
+覆盖错误类型、缺失类型、HTTP 错误和跨源授权。
+`PageScriptsTest.RedirectedModuleResolvesImportsAndMetaUrlAtDestination`
+覆盖跳转后的入口。
+
+限制包括子依赖重定向后的基址、凭据模式在完整模块图中的继承、非 JavaScript
+模块和异步下载。显式 `crossorigin="use-credentials"` 目前应用于外部入口。
+
 ### XHR 完成任务（Partial）
 
 `send()` 仍同步获取数据。异步模式下，事件循环持有每次请求自己的响应及 XHR 引用，

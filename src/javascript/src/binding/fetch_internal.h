@@ -20,4 +20,7 @@ struct FetchOptions
 base::Result<FetchResponse>
 PerformFetch(Impl& impl, FetchRequest request, FetchOptions options = {});
 
+base::Result<FetchResponse>
+LoadModuleScript(Impl& impl, const std::string& url, bool include_credentials = false);
+
 } // namespace neko::javascript

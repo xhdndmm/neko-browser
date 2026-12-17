@@ -76,6 +76,9 @@ public:
     }
     network::HttpResponse response;
     response.status_code = 200;
+    // The script fixture models a server delivering JavaScript resources.
+    if (url.path().ends_with(".js"))
+      response.headers.push_back({"content-type", "text/javascript"});
     response.body = answer.body;
     return base::Ok(std::move(response));
   }
@@ -560,6 +563,99 @@ TEST(PageScriptsTest, RecordsScriptPhaseSegments)
 // The module segment is ~85% of the script phase on a real site, so it must be
 // covered: a module script must land in |modules| and in neither of the classic
 // segments, which is exactly the boundary the split claims.
+TEST(PageScriptsTest, ModuleEntriesAndImportsRequireSuccessCorsAndJavascriptMimeType)
+{
+  renderer::Page page;
+  base::ThreadPool pool(2);
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <html><head><title>safe</title>
+    <script type="module" src="https://other.test/no-grant"></script>
+    <script type="module" src="/failed"></script>
+    <script type="module" src="/wrong-type"></script>
+    <script type="module" src="/no-type"></script>
+    <script type="module">import '/not-js';</script>
+    <script type="module" src="https://other.test/ok"></script>
+    <script>
+      const dynamic = document.createElement('script');
+      dynamic.type = 'module';
+      dynamic.src = 'https://other.test/dynamic';
+      dynamic.onerror = () => window.dynamicError = true;
+      document.head.appendChild(dynamic);
+    </script>
+    </head></html>
+  )HTML")
+                  .has_value());
+  int cross_requests = 0;
+  auto binder = RunPageScripts(
+      page,
+      "https://page.test/app/",
+      [&](const url::Url& url, const RequestContext& context) {
+        network::HttpResponse response;
+        response.status_code = url.path() == "/failed" ? 404 : 200;
+        const bool wrong_type = url.path() == "/wrong-type" || url.path() == "/not-js";
+        if (url.path() != "/no-type")
+          response.headers.push_back(
+              {"content-type", wrong_type ? "text/plain" : "Text/JavaScript; charset=UTF-8"});
+        if (url.host() == "other.test") {
+          ++cross_requests;
+          EXPECT_FALSE(context.send_credentials);
+          EXPECT_TRUE(context.single_hop);
+          EXPECT_EQ(
+              context.extra_headers,
+              (std::vector<std::pair<std::string, std::string>>{{"origin", "https://page.test"}}));
+        }
+        if (url.path() == "/ok") {
+          response.headers.push_back({"Access-Control-Allow-Origin", "*"});
+          response.body = "document.title += '-ok';";
+        } else {
+          response.body = "document.title += '-unexpected';";
+        }
+        return base::Ok(std::move(response));
+      },
+      {},
+      pool);
+  ASSERT_NE(binder, nullptr);
+  (void)binder->RunPendingTimers();
+  EXPECT_EQ(cross_requests, 3);
+  EXPECT_EQ(page.document()->Title(), "safe-ok");
+  auto rejected = binder->Evaluate("window.dynamicError === true");
+  ASSERT_TRUE(rejected.has_value());
+  EXPECT_TRUE(rejected.value().ToBoolean().value_or(false));
+}
+
+TEST(PageScriptsTest, RedirectedModuleResolvesImportsAndMetaUrlAtDestination)
+{
+  renderer::Page page;
+  base::ThreadPool pool(2);
+  ASSERT_TRUE(
+      page.LoadHtml("<title>before</title><script type=module src='/m'></script>").has_value());
+  auto binder = RunPageScripts(
+      page,
+      "https://page.test/app/",
+      [](const url::Url& url, const RequestContext&) {
+        network::HttpResponse response;
+        if (url.path() == "/m") {
+          response.status_code = 302;
+          response.headers = {{"location", "/dir/entry.js"}};
+        } else {
+          response.status_code = 200;
+          response.headers = {{"content-type", "application/javascript"}};
+          if (url.path() == "/dir/entry.js")
+            response.body =
+                "import {name} from './dep.js'; document.title = import.meta.url + ':' + name;";
+          else if (url.path() == "/dir/dep.js")
+            response.body = "export const name = 'dep';";
+          else
+            ADD_FAILURE() << url.Serialize();
+        }
+        return base::Ok(std::move(response));
+      },
+      {},
+      pool);
+  ASSERT_NE(binder, nullptr);
+  EXPECT_EQ(page.document()->Title(), "https://page.test/dir/entry.js:dep");
+}
+
 TEST(PageScriptsTest, ModuleScriptsAreNotCountedAsClassicScripts)
 {
   renderer::Page page;

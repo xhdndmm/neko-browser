@@ -1,5 +1,6 @@
 // Fetch response tainting, CORS checks and filtered headers.
 // https://fetch.spec.whatwg.org/#concept-filtered-response
+#include "neko/base/encoding.h"
 #include "neko/base/string_util.h"
 #include "neko/network/http.h"
 #include "neko/security/origin.h"
@@ -334,6 +335,59 @@ base::Result<FetchResponse> PerformFetch(Impl& impl, FetchRequest request, Fetch
     RewriteRequest(request, response.status, changes_origin);
     target = std::move(next);
   }
+}
+
+bool IsJavaScriptMimeTypeEssence(std::string_view value)
+{
+  // https://mimesniff.spec.whatwg.org/#javascript-mime-type
+  static constexpr std::string_view types[] = {"application/ecmascript",
+                                               "application/javascript",
+                                               "application/x-ecmascript",
+                                               "application/x-javascript",
+                                               "text/ecmascript",
+                                               "text/javascript",
+                                               "text/javascript1.0",
+                                               "text/javascript1.1",
+                                               "text/javascript1.2",
+                                               "text/javascript1.3",
+                                               "text/javascript1.4",
+                                               "text/javascript1.5",
+                                               "text/jscript",
+                                               "text/livescript",
+                                               "text/x-ecmascript",
+                                               "text/x-javascript"};
+  return std::ranges::any_of(
+      types, [value](auto type) { return base::AsciiEqualsIgnoreCase(value, type); });
+}
+
+base::Result<FetchResponse>
+LoadModuleScript(Impl& impl, const std::string& url, bool include_credentials)
+{
+  FetchRequest request;
+  request.url = url;
+  FetchOptions options;
+  if (include_credentials)
+    options.credentials = Credentials::kInclude;
+  auto result = PerformFetch(impl, std::move(request), options);
+  if (!result)
+    return result;
+  auto& response = result.value();
+  if (response.status < 200 || response.status >= 300 || response.status == 204 ||
+      response.status == 205)
+    return base::Err(base::Error::Javascript("HTTP " + std::to_string(response.status) + " " +
+                                             response.status_text));
+  const auto field =
+      std::ranges::find(response.headers, "content-type", &StringPairs::value_type::first);
+  if (field == response.headers.end() ||
+      !IsJavaScriptMimeTypeEssence(
+          base::Trim(std::string_view(field->second).substr(0, field->second.find(';')))))
+    return base::Err(base::Error::Javascript("Expected a JavaScript module MIME type"));
+  // HTML fetch-a-single-module-script always uses UTF-8, regardless of charset.
+  std::string_view bytes = response.body;
+  if (bytes.starts_with("\xef\xbb\xbf"))
+    bytes.remove_prefix(3);
+  response.body = base::encoding::DecodeUtf8WithoutBom(bytes);
+  return result;
 }
 
 } // namespace neko::javascript

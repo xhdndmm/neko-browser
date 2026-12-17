@@ -154,22 +154,13 @@ bool IsExecutableScriptType(const dom::Element& script)
       base::AsciiEqualsIgnoreCase(t, "importmap")) {
     return true; // handled by the module/import-map paths
   }
-  static constexpr std::string_view kJsTypes[] = {
-      "text/javascript",
-      "application/javascript",
-      "application/x-javascript",
-      "application/ecmascript",
-      "text/ecmascript",
-      "text/jscript",
-      "text/livescript",
-      "text/javascript1.x",
-  };
-  for (std::string_view js : kJsTypes) {
-    if (base::AsciiEqualsIgnoreCase(t, js)) {
-      return true;
-    }
-  }
-  return false;
+  return javascript::IsJavaScriptMimeTypeEssence(t);
+}
+
+bool UsesCredentials(const dom::Element& script)
+{
+  return base::AsciiEqualsIgnoreCase(script.GetAttribute("crossorigin").value_or(""),
+                                     "use-credentials");
 }
 
 // True when any element carries an event handler content attribute (onclick,
@@ -543,26 +534,29 @@ RunPageScripts(renderer::Page& page,
         fail("script: fetch failed for " + absolute + ": no script fetcher");
         return;
       }
-      // Same transport as parse-time external scripts: the page's cookies and
-      // request context, no extra headers (classic scripts are no-cors).
-      RequestContext internal_context;
-      internal_context.initiator_site = page_site;
-      const base::Result<network::HttpResponse> response = fetch(target.value(), internal_context);
-      if (!response.has_value()) {
-        fail("script: fetch failed for " + absolute + ": " + response.error().message());
-        return;
-      }
-      if (response.value().status_code >= 400) {
-        fail("script: HTTP " + std::to_string(response.value().status_code) + " for " + absolute);
-        return;
-      }
       if (is_module) {
-        // JavaScript modules are always UTF-8 (no charset attribute).
-        source = response.value().body;
+        auto response = binder.FetchModuleScript(absolute, UsesCredentials(script));
+        if (!response) {
+          fail("module script: fetch failed for " + absolute + ": " + response.error().message());
+          return;
+        }
+        source = std::move(response.value().body);
+        filename = std::move(response.value().final_url);
       } else {
+        RequestContext internal_context;
+        internal_context.initiator_site = page_site;
+        const auto response = fetch(target.value(), internal_context);
+        if (!response) {
+          fail("script: fetch failed for " + absolute + ": " + response.error().message());
+          return;
+        }
+        if (response.value().status_code >= 400) {
+          fail("script: HTTP " + std::to_string(response.value().status_code) + " for " + absolute);
+          return;
+        }
         source = DecodeExternalScript(script, response.value().body, document_charset);
+        filename = absolute;
       }
-      filename = absolute;
     } else {
       source = script.TextContent();
     }
@@ -1074,22 +1068,17 @@ RunPageScripts(renderer::Page& page,
       if (!loaded_module_urls.insert(module_url).second) {
         return; // same-URL entry already evaluated
       }
-      // The entry fetch is part of the module segment, and is one of the
-      // synchronous fetches; |fetches| counts classic script bodies only.
-      ++acc.sync_fetch_calls;
-      const auto module_fetch_start = std::chrono::steady_clock::now();
-      RequestContext internal_context;
-      internal_context.initiator_site = page_site;
-      const auto response = fetch(target.value(), internal_context);
-      const long long entry_fetch_ns = elapsed_ns(module_fetch_start);
-      acc.modules_ns += entry_fetch_ns;
-      acc.sync_fetch_ns += entry_fetch_ns;
-      if (!response.has_value()) {
+      // The transport already records the synchronous wait for each hop.
+      const auto start = std::chrono::steady_clock::now();
+      const auto response = binder->FetchModuleScript(module_url, UsesCredentials(*script));
+      acc.modules_ns += elapsed_ns(start);
+      if (!response) {
         report_error("module script: fetch failed for " + module_url + ": " +
                      response.error().message());
+        binder->DispatchNonBubblingEvent(*script, "error");
         return;
       }
-      run_module_source(response.value().body, module_url);
+      run_module_source(response.value().body, response.value().final_url);
       return;
     }
     const std::string source = script->TextContent();

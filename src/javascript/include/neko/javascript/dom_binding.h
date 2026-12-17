@@ -23,6 +23,9 @@ struct Impl;
 
 class DomBinder;
 
+// HTML script type attributes and module Content-Type share these essence names.
+bool IsJavaScriptMimeTypeEssence(std::string_view value);
+
 // A single transport exchange for fetch(), XMLHttpRequest or module scripts.
 // The binding validates each redirect, selects credentials per origin and
 // constructs Origin itself. The host must not follow redirects on its own.
@@ -477,6 +480,11 @@ public:
   // in its own top-level scope (not the global object) and document.
   // currentScript is null while it executes.
   base::Result<ScriptValue> EvaluateModule(std::string_view source, std::string_view url);
+
+  // Loads an external entry using the same checks as imported JS modules.
+  // The response body is UTF-8 source. Use final_url as the module base.
+  base::Result<FetchResponse> FetchModuleScript(const std::string& url,
+                                                bool include_credentials = false);
 
   // Redirects console output from page scripts.  Default: dropped.
   void SetConsoleSink(ScriptEngine::ConsoleSink sink);

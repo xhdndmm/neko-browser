@@ -514,15 +514,9 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   // the network once.
   if (apis.request || apis.fetch) {
     engine.SetModuleFetcher([this](const std::string& url) -> base::Result<std::string> {
-      FetchRequest request;
-      request.url = url;
-      auto response = PerformFetch(*this, std::move(request));
+      auto response = LoadModuleScript(*this, url);
       if (!response)
         return base::Err(response.error());
-      if (response.value().status >= 400) {
-        return base::Err(base::Error::Javascript("HTTP " + std::to_string(response.value().status) +
-                                                 " " + response.value().status_text));
-      }
       return base::Ok(std::move(response.value().body));
     });
   }
