@@ -741,7 +741,7 @@ void ForgetUrlSearchParamsRuntime(JSRuntime* rt);
 // reportError and CSS (escape/supports).
 void DefinePlatformGlobals(JSContext* ctx);
 void InstallStructuredClone(Impl& impl, JSValue global);
-JSValue CloneScriptValue(Impl& impl, JSValueConst value);
+JSValue CloneScriptValue(Impl& impl, JSValueConst value, JSValueConst transfer = JS_UNDEFINED);
 void ForgetPlatformRuntime(JSRuntime* rt);
 void InstallUrlSearchParamsGlobal(JSContext* ctx, JSValue global);
 void InstallUrlGlobal(JSContext* ctx, JSValue global);

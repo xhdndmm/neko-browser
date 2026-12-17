@@ -259,6 +259,38 @@ TEST_F(PlatformApiTest, StructuredCloneUsesIntrinsicCollectionAndRegExpOperation
             "2|true|gi|0|true|true|true");
 }
 
+TEST_F(PlatformApiTest, StructuredCloneTransfersBuffersOnceAndKeepsViewIdentity)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const bytes = new Uint8Array([1,2,3]);
+    const buffer = bytes.buffer;
+    const unused = new ArrayBuffer(4);
+    const copy = structuredClone({buffer, bytes, get update(){bytes[1] = 9; return true;}},
+      {transfer:new Set([buffer,unused])});
+    let error = '';
+    try { structuredClone(buffer); } catch(e) { error = e.name; }
+    return [buffer.byteLength, bytes.length, unused.byteLength, copy.bytes.buffer === copy.buffer,
+      copy.bytes.join(','), copy.update, error].join('|');
+  })())JS"),
+            "0|0|0|true|1,9,3|true|DataCloneError");
+}
+
+TEST_F(PlatformApiTest, StructuredCloneTransferFailuresLeaveSourceBuffersAttached)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const buffer = new ArrayBuffer(6);
+    const errors = [];
+    for (const transfer of [[buffer,buffer], [buffer,{}], [new Uint8Array(buffer)], [null]]) {
+      try { structuredClone(buffer,{transfer}); } catch(e){ errors.push(e.name); }
+    }
+    try { structuredClone({buffer,fn:()=>1},{transfer:[buffer]}); } catch(e){errors.push(e.name);}
+    try { structuredClone({get stop(){throw new Error('stop');}},{transfer:[buffer]}); }
+    catch(e){errors.push(e.message);}
+    return errors.concat(buffer.byteLength).join('|');
+  })())JS"),
+            "DataCloneError|DataCloneError|DataCloneError|TypeError|DataCloneError|stop|6");
+}
+
 TEST_F(PlatformApiTest, StructuredCloneDeepCopiesValues)
 {
   // Nested objects/arrays are independent copies.

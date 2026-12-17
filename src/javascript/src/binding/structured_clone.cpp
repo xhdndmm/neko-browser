@@ -5,9 +5,12 @@
 #include "iterable.h"
 
 #include <cstdint>
+#include <cstring>
 #include <quickjs.h>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace neko::javascript {
 namespace {
@@ -65,6 +68,8 @@ public:
   explicit CloneContext(Impl& impl) : ctx(impl.ctx), builtins(impl.clone_intrinsics) {}
   ~CloneContext()
   {
+    for (auto buffer : transfers)
+      JS_FreeValue(ctx, buffer);
     for (auto& [_, entry] : seen) {
       JS_FreeValue(ctx, entry.source);
       JS_FreeValue(ctx, entry.copy);
@@ -73,6 +78,52 @@ public:
   CloneContext(const CloneContext&) = delete;
   CloneContext& operator=(const CloneContext&) = delete;
 
+  JSValue Run(JSValueConst source, JSValueConst transfer)
+  {
+    if (JS_IsUndefined(transfer))
+      return Clone(source);
+    if (!VisitSequence(ctx, transfer, [&](JSValueConst item) {
+          if (!JS_IsObject(item)) {
+            JS_ThrowTypeError(ctx, "transfer entries must be objects");
+            return false;
+          }
+          transfers.push_back(JS_DupValue(ctx, item));
+          return true;
+        }))
+      return JS_EXCEPTION;
+    std::unordered_set<void*> unique;
+    for (auto item : transfers) {
+      if (!JS_IsArrayBuffer(item) || JS_IsImmutableArrayBuffer(item) != 0 ||
+          !unique.insert(JS_VALUE_GET_PTR(item)).second)
+        return CloneError(ctx, "invalid or duplicate transfer");
+    }
+    LocalValue result(ctx, Clone(source));
+    if (result.failed())
+      return JS_EXCEPTION;
+    // Getters may have changed or detached a source while walking the graph.
+    // Revalidate all transfers and capture their final bytes before detaching
+    // any of them. No user code runs between this pass and detachment.
+    for (auto buffer : transfers) {
+      size_t size = 0;
+      const auto* bytes = JS_GetArrayBuffer(ctx, &size, buffer);
+      if (!bytes && JS_HasException(ctx))
+        return InvalidView();
+      const auto it = seen.find(JS_VALUE_GET_PTR(buffer));
+      if (it == seen.end())
+        continue;
+      size_t copied_size = 0;
+      auto* copy = JS_GetArrayBuffer(ctx, &copied_size, it->second.copy);
+      if (size != copied_size || (!copy && JS_HasException(ctx)))
+        return InvalidView();
+      if (size > 0)
+        std::memcpy(copy, bytes, size);
+    }
+    for (auto buffer : transfers)
+      JS_DetachArrayBuffer(ctx, buffer);
+    return result.release();
+  }
+
+private:
   JSValue Clone(JSValueConst source, unsigned depth = 0)
   {
     if (JS_IsSymbol(source))
@@ -96,7 +147,6 @@ public:
     return copy.release();
   }
 
-private:
   // Getters can synthesize short-lived objects. Hold both sides, otherwise a
   // later allocation can reuse an earlier source address during the walk.
   struct Entry
@@ -107,6 +157,7 @@ private:
   JSContext* ctx;
   JSValueConst builtins;
   std::unordered_map<void*, Entry> seen;
+  std::vector<JSValue> transfers;
 
   void Remember(JSValueConst source, JSValueConst copy)
   {
@@ -298,14 +349,21 @@ JSValue StructuredClone(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
   Impl* impl = ImplFor(ctx, JS_UNDEFINED);
   if (!impl || argc < 1)
     return JS_ThrowTypeError(ctx, "structuredClone requires a value");
-  return CloneScriptValue(*impl, argv[0]);
+  if (argc < 2 || JS_IsUndefined(argv[1]) || JS_IsNull(argv[1]))
+    return CloneScriptValue(*impl, argv[0]);
+  if (!JS_IsObject(argv[1]))
+    return JS_ThrowTypeError(ctx, "structuredClone options must be an object");
+  LocalValue transfer(ctx, JS_GetPropertyStr(ctx, argv[1], "transfer"));
+  if (transfer.failed())
+    return JS_EXCEPTION;
+  return CloneScriptValue(*impl, argv[0], transfer.get());
 }
 
 } // namespace
 
-JSValue CloneScriptValue(Impl& impl, JSValueConst value)
+JSValue CloneScriptValue(Impl& impl, JSValueConst value, JSValueConst transfer)
 {
-  return CloneContext(impl).Clone(value);
+  return CloneContext(impl).Run(value, transfer);
 }
 
 void InstallStructuredClone(Impl& impl, JSValue global)
