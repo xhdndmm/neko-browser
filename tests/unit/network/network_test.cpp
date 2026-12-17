@@ -1804,6 +1804,25 @@ TEST(HttpTest, ExtraHeadersRecomputedPerRedirectHop)
   EXPECT_NE(requests[1].find("cookie: host="), std::string::npos);
 }
 
+TEST(HttpTest, RequestTargetOmitsClientSideRoutingState)
+{
+  TestHttpServer server;
+  ASSERT_TRUE(server.IsValid());
+  const auto base = url::Url::Parse("http://127.0.0.1:" + std::to_string(server.port()) + "/page");
+  ASSERT_TRUE(base.has_value());
+  for (const auto* reference : {"/page#tab?mode=local", "?q=visible#tab?mode=local"}) {
+    const auto target = url::Url::Parse(reference, base.value());
+    ASSERT_TRUE(target.has_value());
+    ASSERT_TRUE(HttpGet(target.value()).has_value());
+  }
+  const auto requests = server.Requests();
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_TRUE(requests[0].starts_with("GET /page HTTP/1.1\r\n"));
+  EXPECT_TRUE(requests[1].starts_with("GET /page?q=visible HTTP/1.1\r\n"));
+  for (const auto& request : requests)
+    EXPECT_EQ(request.find("mode=local"), std::string::npos);
+}
+
 TEST(HttpTest, RequestTargetIsPercentEncoded)
 {
   TestHttpServer server;

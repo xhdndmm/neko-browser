@@ -77,6 +77,36 @@ TEST(UrlTest, ParseQueryAndFragment)
   EXPECT_EQ(u.Serialize(/*include_fragment=*/true), "https://example.com/a/b?x=1#section");
 }
 
+TEST(UrlTest, QueryDelimitersInsideFragmentsNeverEnterTheRequestTarget)
+{
+  const auto base = Url::Parse("https://example.test/a?before=1#old");
+  ASSERT_TRUE(base.has_value());
+  for (const char* input : {"https://example.test/item#tab?state=1",
+                            "/item#tab?state=1",
+                            "//example.test/item#tab?state=1"}) {
+    auto page = Url::Parse(input, base.value());
+    ASSERT_TRUE(page.has_value());
+    EXPECT_FALSE(page.value().has_query());
+    EXPECT_EQ(page.value().fragment(), "tab?state=1");
+    EXPECT_EQ(page.value().Serialize(), "https://example.test/item");
+    EXPECT_EQ(page.value().Serialize(true), "https://example.test/item#tab?state=1");
+  }
+  auto query = Url::Parse("?next=2#client?more", base.value());
+  ASSERT_TRUE(query.has_value());
+  EXPECT_EQ(query.value().query(), "next=2");
+  EXPECT_EQ(query.value().fragment(), "client?more");
+  EXPECT_EQ(query.value().Serialize(), "https://example.test/a?next=2");
+  auto empty = Url::Parse("", base.value());
+  ASSERT_TRUE(empty.has_value());
+  EXPECT_EQ(empty.value().Serialize(true), "https://example.test/a?before=1");
+}
+
+TEST(UrlTest, RejectsControlCharactersInUserInfo)
+{
+  EXPECT_FALSE(Url::Parse("https://name\t@example.test/").has_value());
+  EXPECT_FALSE(Url::Parse("https://user:pass\n@example.test/").has_value());
+}
+
 TEST(UrlTest, ParseUserInfo)
 {
   const auto r = Url::Parse("https://user:password@example.com/");

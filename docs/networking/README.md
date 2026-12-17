@@ -4,6 +4,12 @@
 
 ## 已实现
 
+- URL 解析遵循 [URL 标准的查询和片段状态](https://url.spec.whatwg.org/#query-state)
+  与 [RFC 3986 §5.2](https://www.rfc-editor.org/rfc/rfc3986#section-5.2)。
+  绝对 URL、相对引用和网络路径均先分离片段，再处理查询。HTTP 请求目标只包含
+  路径和片段前的查询，`#` 之后的客户端路由参数不会发给服务器。空引用保留原有
+  查询并移除片段。原生解析器拒绝 authority 中的 ASCII 控制字符，包括用户信息。
+  `HttpTest.RequestTargetOmitsClientSideRoutingState` 在本机回环服务上检查请求行。
 - TCP Socket 抽象（POSIX + Windows/Winsock；平台差异集中在模块内
   `src/socket_platform.{h,cpp}`；连接超时、完整收发）
 - **DNS 客户端（ADR 0018）**：自研 RFC 1035 报文编解码（A/AAAA/CNAME、

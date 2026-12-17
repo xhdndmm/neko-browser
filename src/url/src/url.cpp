@@ -157,6 +157,9 @@ std::string SerializeHost(std::string_view host)
 // Parses the authority (userinfo@host:port) into |url|.
 bool ParseAuthority(std::string_view authority, Url& url)
 {
+  if (std::any_of(authority.begin(), authority.end(), IsControlChar)) {
+    return false;
+  }
   std::string_view hostport = authority;
 
   const size_t at = authority.rfind('@');
@@ -183,17 +186,6 @@ bool ParseAuthority(std::string_view authority, Url& url)
       return false;
     }
     url.host_ = std::string(hostport.substr(1, close - 1));
-    // The bracketed form bypasses the IsValidHostChar loop below, so it must
-    // apply the control-character rule itself.  Without this, a host such as
-    // "[a\r\nX-Injected: 1]" parsed successfully and the raw CRLF was written
-    // straight into the Host request header -- exactly the injection the
-    // IsControlChar comment below documents as the defence, reached through
-    // the one path that skipped it.
-    for (const char c : url.host_) {
-      if (IsControlChar(c)) {
-        return false;
-      }
-    }
     const std::string_view rest = hostport.substr(close + 1);
     if (rest.empty()) {
       return true;
@@ -233,25 +225,23 @@ base::Result<void> SplitPathQueryFragment(std::string_view rest, Url& url)
     }
   }
 
-  const size_t question = rest.find('?');
-  const size_t hash = rest.find('#');
-  const size_t path_end = std::min(question == std::string_view::npos ? rest.size() : question,
-                                   hash == std::string_view::npos ? rest.size() : hash);
-
-  url.path_ = RemoveDotSegments(rest.substr(0, path_end));
-  if (url.has_authority_ && url.path_.empty()) {
-    url.path_ = "/";
-  }
-
-  if (question != std::string_view::npos) {
-    url.has_query_ = true;
-    const size_t query_end = hash == std::string_view::npos ? rest.size() : hash;
-    url.query_ = std::string(rest.substr(question + 1, query_end - question - 1));
-  }
+  // Strip the client-only fragment first. A '?' in a fragment must never
+  // become part of the HTTP request target, including on relative redirects.
+  const auto hash = rest.find('#');
   if (hash != std::string_view::npos) {
     url.has_fragment_ = true;
-    url.fragment_ = std::string(rest.substr(hash + 1));
+    url.fragment_ = rest.substr(hash + 1);
+    rest = rest.substr(0, hash);
   }
+  const auto question = rest.find('?');
+  if (question != std::string_view::npos) {
+    url.has_query_ = true;
+    url.query_ = rest.substr(question + 1);
+    rest = rest.substr(0, question);
+  }
+  url.path_ = RemoveDotSegments(rest);
+  if (url.has_authority_ && url.path_.empty())
+    url.path_ = "/";
   return base::Ok();
 }
 
@@ -340,65 +330,32 @@ std::string MergePaths(const Url& base, std::string_view relative)
 // RFC 3986 5.2.2 relative reference resolution.
 base::Result<Url> ResolveRelative(std::string_view input, const Url& base)
 {
-  if (input.empty()) {
-    return base;
-  }
-  for (const char c : input) {
-    if (IsControlChar(c)) {
+  if (input.empty() || input.front() == '#') {
+    if (std::any_of(input.begin(), input.end(), IsControlChar))
       return base::Err(base::Error::Parse("URL contains a control character"));
-    }
-  }
-  if (input[0] == '?') {
-    Url t = base;
-    t.query_ = std::string(input.substr(1));
-    t.has_query_ = true;
-    t.has_fragment_ = false;
-    t.fragment_.clear();
-    return t;
-  }
-  if (input[0] == '#') {
-    Url t = base;
-    t.fragment_ = std::string(input.substr(1));
-    t.has_fragment_ = true;
-    return t;
+    Url result = base;
+    result.has_fragment_ = !input.empty();
+    result.fragment_ = input.empty() ? std::string_view{} : input.substr(1);
+    return result;
   }
 
-  Url t;
-  t.scheme_ = base.scheme();
-  t.has_authority_ = base.has_authority();
-  t.username_ = base.username();
-  t.password_ = base.password();
-  t.host_ = base.host();
-  t.port_ = base.port();
+  Url result;
+  result.scheme_ = base.scheme();
+  result.has_authority_ = base.has_authority();
+  result.username_ = base.username();
+  result.password_ = base.password();
+  result.host_ = base.host();
+  result.port_ = base.port();
 
-  const size_t question = input.find('?');
-  const size_t hash = input.find('#');
-  const size_t path_end = std::min(question == std::string_view::npos ? input.size() : question,
-                                   hash == std::string_view::npos ? input.size() : hash);
-  const std::string_view path = input.substr(0, path_end);
-
-  if (path.empty()) {
-    t.path_ = base.path();
-  } else if (path[0] == '/') {
-    t.path_ = std::string(path);
-  } else {
-    t.path_ = MergePaths(base, path);
+  std::string merged;
+  if (input.front() != '/') {
+    merged = input.front() == '?' ? base.path() + std::string(input) : MergePaths(base, input);
+    input = merged;
   }
-  t.path_ = RemoveDotSegments(t.path_);
-  if (t.has_authority_ && t.path_.empty()) {
-    t.path_ = "/";
-  }
-
-  if (question != std::string_view::npos) {
-    t.has_query_ = true;
-    const size_t query_end = hash == std::string_view::npos ? input.size() : hash;
-    t.query_ = std::string(input.substr(question + 1, query_end - question - 1));
-  }
-  if (hash != std::string_view::npos) {
-    t.has_fragment_ = true;
-    t.fragment_ = std::string(input.substr(hash + 1));
-  }
-  return t;
+  const auto split = SplitPathQueryFragment(input, result);
+  if (!split)
+    return base::Err(split.error());
+  return result;
 }
 
 base::Result<Url> Url::Parse(std::string_view input)
