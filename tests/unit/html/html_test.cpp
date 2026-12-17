@@ -1395,6 +1395,43 @@ std::unique_ptr<dom::DocumentFragment> ParseFragment(std::string_view html,
   return Parser(html, context).ParseFragment();
 }
 
+TEST(HtmlTest, ReconsumesFinalCharactersAndPreservesTrailingLessThan)
+{
+  auto doc = ParseDoc("<body><p>left <3");
+  ASSERT_NE(Body(*doc), nullptr);
+  EXPECT_EQ(Body(*doc)->TextContent(), "left <3");
+  for (const std::string tag : {"div", "title", "style", "script"}) {
+    for (const std::string text : {"a <3", "a <", "a </3"}) {
+      const auto fragment = ParseFragment(text, tag);
+      EXPECT_EQ(fragment->TextContent(), text) << tag << " " << text;
+    }
+  }
+}
+
+TEST(HtmlTest, LongRunsPreserveReferencesQuotesAndRawTextBoundaries)
+{
+  const std::string run = std::string(8192, 'z') + "中文";
+  const auto doc =
+      ParseDoc("<body><p title='" + run + "&amp;1' data-v=\"" + run + "&quot;2\">" + run +
+               "\r\n&amp;" + run + std::string(1, '\0') + "end</p><script>" + run +
+               "<2 && a<!-- x -->" + run + "</script><style>" + run + " &amp; <2</style>");
+  const auto* p = dom::QuerySelector(*doc, "p");
+  const auto* script = dom::QuerySelector(*doc, "script");
+  const auto* style = dom::QuerySelector(*doc, "style");
+  ASSERT_NE(p, nullptr);
+  ASSERT_NE(script, nullptr);
+  ASSERT_NE(style, nullptr);
+  EXPECT_EQ(p->GetAttribute("title").value_or(""), run + "&1");
+  EXPECT_EQ(p->GetAttribute("data-v").value_or(""), run + "\"2");
+  EXPECT_EQ(p->TextContent(),
+            run + "\n&" + run +
+                "\xEF\xBF\xBD"
+                "end");
+  EXPECT_EQ(script->TextContent(), run + "<2 && a<!-- x -->" + run);
+  EXPECT_EQ(style->TextContent(), run + " &amp; <2");
+  EXPECT_EQ(ParseFragment(run + "&lt;3", "textarea")->TextContent(), run + "<3");
+}
+
 TEST(HtmlTest, FragmentTableContextBuildsRowAndCell)
 {
   // <table> context -> "in table": the <tr> is wrapped in an implicit <tbody>

@@ -141,8 +141,10 @@ bool Tokenizer::MatchIgnoreCase(std::string_view text) const
 
 void Tokenizer::ReconsumeIn(State state)
 {
+  // Called while processing the byte just consumed. Put it back before
+  // testing for EOF, including when it was the input's final byte.
+  --pos_;
   state_ = state;
-  reconsume_ = true;
 }
 
 void Tokenizer::Emit(Token token)
@@ -293,7 +295,6 @@ void Tokenizer::ProcessEof()
   case State::kRcdata:
   case State::kRawtext:
   case State::kScriptData:
-  case State::kScriptDataLessThanSign:
   case State::kScriptDataEndTagOpen:
   case State::kScriptDataEndTagName:
   case State::kScriptDataEscapeStart:
@@ -301,7 +302,6 @@ void Tokenizer::ProcessEof()
   case State::kScriptDataEscaped:
   case State::kScriptDataEscapedDash:
   case State::kScriptDataEscapedDashDash:
-  case State::kScriptDataEscapedLessThanSign:
   case State::kScriptDataEscapedEndTagOpen:
   case State::kScriptDataEscapedEndTagName:
   case State::kScriptDataDoubleEscapeStart:
@@ -312,8 +312,12 @@ void Tokenizer::ProcessEof()
   case State::kScriptDataDoubleEscapeEnd:
   case State::kPlaintext:
     break;
+  case State::kRcdataLessThanSign:
+  case State::kRawtextLessThanSign:
+  case State::kScriptDataLessThanSign:
+  case State::kScriptDataEscapedLessThanSign:
   case State::kTagOpen:
-    // eof-before-tag-name: emit the literal '<' and then EOF.
+    // The pending '<' cannot start a tag at EOF.
     char_run_.push_back('<');
     FlushCharacterRun();
     break;
@@ -384,15 +388,7 @@ Token Tokenizer::Next()
       ProcessEof();
       continue;
     }
-    if (reconsume_) {
-      // Reprocess the character that was consumed just before ReconsumeIn()
-      // was called (the buffer position has already moved past it).
-      reconsume_ = false;
-      ProcessChar(last_char_);
-    } else {
-      last_char_ = input_[pos_++];
-      ProcessChar(last_char_);
-    }
+    ProcessChar(input_[pos_++]);
   }
 }
 

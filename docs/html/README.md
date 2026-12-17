@@ -10,6 +10,9 @@
   noembed)/RCDATA(title,textarea)/PLAINTEXT(plaintext)/script data（含
   escape、double-escape 状态）
 - 输入预处理：CRLF/CR → LF 归一化（§13.2.3.5）；EOF-in-tag 丢弃未闭合标签
+- [分词状态机](https://html.spec.whatwg.org/multipage/parsing.html#tokenization)
+  在判断 EOF 前处理待重新消费的字符，保留片段结尾的字面量 `<` 和 `<3`。
+  回归覆盖普通文本、RCDATA、RAWTEXT、脚本、引号属性和字符引用边界。
 - DOCTYPE 完整状态机：public/system identifier（单/双引号）、bogus doctype、
   force-quirks 标志（EOF/缺失标识符等错误置位）；属性值上下文按 §13.2.5.78
   规则处理（legacy 无分号名后接 `=`/alnum 时按字面输出）
