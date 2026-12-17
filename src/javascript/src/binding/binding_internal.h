@@ -211,22 +211,14 @@ bool IsNullishListener(JSValueConst value);
 JSValue CallEventListener(
     JSContext* ctx, JSValueConst listener, JSValueConst this_val, int argc, JSValueConst* argv);
 
-// CORS (Fetch §4.1): a cross-origin response may only be exposed when it
-// grants access via Access-Control-Allow-Origin ("*" or the page's own
-// origin).  Same-origin responses pass unconditionally.  Returns an error
-// (a network error in fetch terms) when the response may not be read.
-// Preflight (§4.2) and Access-Control-Expose-Headers filtering are NOT
-// IMPLEMENTED -- documented in the compatibility matrix.
-// Fetch §2.2.3: the Origin header rides on cross-origin requests (POSTs and
-// cross-origin alike).  Returns the request headers a call to |request_url|
-// from page |page_url| must send -- currently just the Origin header, and
-// empty for same-origin requests.
+// Fetch response filtering is shared by fetch(), XHR and module imports.
+// Call before exposing any status, headers or bytes to script.
 std::vector<std::pair<std::string, std::string>> CorsRequestHeaders(const std::string& page_url,
                                                                     const std::string& request_url);
-
-base::Result<void> CheckCorsAccess(const std::string& page_url,
-                                   const std::string& request_url,
-                                   const FetchResponse& response);
+base::Result<void> FilterFetchResponse(const std::string& page_url,
+                                       const std::string& request_url,
+                                       FetchResponse& response,
+                                       bool include_credentials = false);
 
 // ---------------------------------------------------------------------------
 // CSSStyleDeclaration wrappers are distinct from node wrappers.

@@ -26,6 +26,7 @@ add_library(neko_javascript
   src/binding/abort_binding.cpp
   src/binding/intersection_observer_binding.cpp
   src/binding/headers_binding.cpp
+  src/binding/fetch_policy.cpp
   src/binding/iterable.cpp
   src/binding/storage_binding.cpp
   src/binding/global_binding.cpp

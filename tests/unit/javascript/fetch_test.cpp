@@ -117,5 +117,119 @@ TEST_F(FetchTest, XhrOpenResetsPreviousResponseAndDefaultsToAsync)
   EXPECT_EQ(page->RunPendingTimers(), 1);
 }
 
+TEST_F(FetchTest, SameOriginResponseNeverExposesSetCookie)
+{
+  response.headers = {{"Set-Cookie", "session=one; HttpOnly"},
+                      {"SET-COOKIE2", "test=two"},
+                      {"X-Site", "a"},
+                      {"x-site", "b"}};
+  Check(R"JS(
+    const r = await fetch('/resource');
+    const x = new XMLHttpRequest();
+    x.open('GET', '/resource', false);
+    x.send();
+    return r.status === 200 && !r.headers.has('Set-Cookie') && !r.headers.has('set-cookie2') &&
+      r.headers.get('x-site') === 'a, b' && [...r.headers].length === 1 &&
+      x.status === 200 && x.getResponseHeader('Set-Cookie') === null &&
+      x.getResponseHeader('x-site') === 'a, b' && x.getAllResponseHeaders() === 'x-site: a, b\r\n';
+  )JS");
+}
+
+TEST_F(FetchTest, CorsExposesOnlySafelistedAndGrantedResponseHeaders)
+{
+  response.headers = {{"Access-Control-Allow-Origin", "*"},
+                      {"Access-Control-Expose-Headers", " X-ID , set-cookie"},
+                      {"access-control-expose-headers", "x-rate"},
+                      {"X-Internal", "private"},
+                      {"Set-Cookie", "session=one; HttpOnly"},
+                      {"X-Id", "1"},
+                      {"x-rate", "2"},
+                      {"Content-Length", "9"}};
+  Check(R"JS(
+    const url = 'https://api.test/data';
+    const r = await fetch(url);
+    const x = new XMLHttpRequest();
+    x.open('GET', url);
+    x.send();
+    await new Promise(resolve => x.onload = x.onerror = resolve);
+    return r.headers.get('x-id') === '1' && r.headers.get('X-Rate') === '2' &&
+      r.headers.get('Content-Length') === '9' && [...r.headers].length === 3 &&
+      x.getResponseHeader('X-Internal') === null && x.getResponseHeader('X-id') === '1' &&
+      x.getAllResponseHeaders() === 'content-length: 9\r\nx-id: 1\r\nx-rate: 2\r\n';
+  )JS");
+}
+
+TEST_F(FetchTest, CorsChecksFinalUrlAndRejectsAmbiguousGrants)
+{
+  response.final_url = "https://other.test/landing#local";
+  constexpr auto denied = R"JS(
+    const x = new XMLHttpRequest();
+    x.open('GET', '/redirect', false);
+    x.send();
+    return x.status === 0 && x.responseText === '' && x.responseURL === '' &&
+      await fetch('/redirect').then(() => false, () => true);
+  )JS";
+  Check(denied);
+  response.headers = {{"Access-Control-Allow-Origin", "https://page.test"},
+                      {"Access-Control-Allow-Origin", "*"}};
+  Check(denied);
+  response.headers = {{"Access-Control-Allow-Origin", "*"}, {"X-Internal", "private"}};
+  Check(R"JS(
+    const r = await fetch('/redirect');
+    return r.url === 'https://other.test/landing' && r.status === 200 && !r.headers.has('X-Internal');
+  )JS");
+  response.final_url = "invalid url";
+  Check(denied);
+}
+
+TEST_F(FetchTest, CredentialedCorsRequiresExactGrantsAndTreatsStarLiterally)
+{
+  response.headers = {{"access-control-allow-origin", "*"},
+                      {"access-control-allow-credentials", "true"},
+                      {"access-control-expose-headers", "*"},
+                      {"X-Private", "secret"},
+                      {"Set-Cookie", "session=one; HttpOnly"}};
+  constexpr auto denied = R"JS(
+    const x = new XMLHttpRequest();
+    x.open('GET', 'https://api.test/private', false);
+    x.withCredentials = true;
+    x.send();
+    return x.status === 0 && !x.responseText;
+  )JS";
+  Check(denied);
+  Check(R"JS(
+    const r = await fetch('https://api.test/public');
+    return r.headers.get('X-Private') === 'secret' && !r.headers.has('set-cookie');
+  )JS");
+  response.headers[0].second = "https://page.test";
+  response.headers[1].second = "True";
+  Check(denied);
+  response.headers[1].second = "true";
+  Check(R"JS(
+    const x = new XMLHttpRequest();
+    x.open('GET', 'https://api.test/private', false);
+    x.withCredentials = true;
+    x.send();
+    return x.status === 200 && x.responseText === 'page data' && x.getResponseHeader('x-private') === null;
+  )JS");
+}
+
+TEST_F(FetchTest, CorsIgnoresMalformedExposeListAndFiltersLocalData)
+{
+  response.headers = {{"Access-Control-Allow-Origin", "*"},
+                      {"Access-Control-Expose-Headers", "X-Id, not a token"},
+                      {"X-Id", "1"},
+                      {"Content-Type", "text/plain"}};
+  Check(R"JS(
+    const r = await fetch('https://api.test/');
+    return !r.headers.has('X-Id') && r.headers.has('Content-Type');
+  )JS");
+  response.headers = {{"Content-Type", "text/plain"}};
+  Check(R"JS(
+    const r = await fetch('data:text/plain,page');
+    return r.headers.get('content-type') === 'text/plain' && await r.text() === 'page data';
+  )JS");
+}
+
 } // namespace
 } // namespace neko::javascript

@@ -186,6 +186,8 @@ std::vector<std::string_view> GetAllHeaderValues(const HttpResponse& response,
   return values;
 }
 
+} // namespace
+
 // RFC 9110 section 5.1 field-name = token.  CTLs and separators are rejected
 // so a header name can never terminate the field and start another line.
 bool IsValidHeaderFieldName(std::string_view name)
@@ -240,6 +242,8 @@ bool IsValidHeaderFieldValue(std::string_view value)
   }
   return true;
 }
+
+namespace {
 
 // Percent-encodes a URL path/query for use in an HTTP request target
 // (RFC 3986 3.3 / RFC 7230 5.3).  Only characters that are valid in a path

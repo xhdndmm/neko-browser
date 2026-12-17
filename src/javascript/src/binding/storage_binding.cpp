@@ -427,7 +427,7 @@ JSValue JsFetch(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
   }
   // Cross-origin fetches carry Origin (Fetch §2.2.3) -- it is what servers
   // gate their Access-Control-Allow-Origin grants on.
-  const base::Result<FetchResponse> response =
+  base::Result<FetchResponse> response =
       impl->apis.fetch(url, CorsRequestHeaders(impl->document_url, url));
   if (!response.has_value()) {
     return RejectPromise(ctx, "Network error: " + response.error().message());
@@ -435,7 +435,7 @@ JSValue JsFetch(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
   // CORS (Fetch §4.1): a cross-origin response must grant access before the
   // page may read it; a failed check rejects the promise with a network
   // error, exactly like a browser.
-  const base::Result<void> cors = CheckCorsAccess(impl->document_url, url, response.value());
+  const base::Result<void> cors = FilterFetchResponse(impl->document_url, url, response.value());
   if (!cors.has_value()) {
     return RejectPromise(ctx, "Network error: " + cors.error().message());
   }

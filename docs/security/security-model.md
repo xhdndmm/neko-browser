@@ -26,7 +26,7 @@
 ## 长期安全子系统
 
 - **Origin / Same-Origin Policy**：所有跨源交互的基石 —— **M1 已落地**（见下）
-- **CORS / CSP**：内容与请求策略 —— 未开始
+- **CORS** 实现了部分网络响应检查。CSP 未实现。
 - **Cookie 安全**已有 Secure、HttpOnly、公共后缀和 SameSite 检查，限制见下文。
 - **TLS 证书验证**：默认全量校验，禁止静默降级；信任库在运行时按运行主机
   发现（ADR 0010 修订），发现不到任何锚点时失败关闭 —— 已落地
@@ -46,10 +46,15 @@
   `TabSnapshot::origin`），供后续 SOP 实施使用。
 - **测试**：8 个单元测试（同源/跨 host/跨 scheme/显式端口/默认端口等价/
   序列化/不透明）+ 1 个浏览器集成测试（origin 记录与快照暴露）。
-- **未实现（诚实标注）**：SOP 在网络读取上的实施（fetch/XHR 需 CORS）、
-  CORS 头解析与预检、CSP、secure context、权限系统 —— 均为后续里程碑。
-  经典 `<script>`/`<img>` 跨源加载在浏览器中是允许的（无需 CORS），
-  本引擎目前同样允许，与规范一致。
+- **网络读取（Partial）** 由绑定层 `FilterFetchResponse` 统一检查 fetch、XHR 和模块导入。
+  初始或最终 URL 跨源时，响应必须通过 [Fetch CORS 检查](https://fetch.spec.whatwg.org/#cors-check)。
+  重复的 Allow-Origin 不生效。带凭据的 XHR 要求精确来源和区分大小写的
+  `Access-Control-Allow-Credentials: true`。直接解析的 data URL 不联系外部站点。
+- **脚本可见的响应头** 按 [Fetch 过滤响应](https://fetch.spec.whatwg.org/#concept-filtered-response)
+  排除 Set-Cookie 和 Set-Cookie2，跨源时只保留安全列表和有效的 Expose-Headers 列表。
+  通配符仅在不含跨源凭据时生效。`FetchTest` 覆盖同步与异步 XHR、同源和跨源读取。
+- **限制** 传输层的实际凭据策略、逐跳重定向、模块入口脚本和预检仍需对接。
+  经典脚本和图片有独立的加载路径，不能把这里的检查视为对所有资源的隔离。
 
 ## Parser 安全基线（每个 parser 落地即生效）
 
@@ -121,5 +126,4 @@ file:/data: 永不参与）；不做跨 origin 建议、不做表单嵌套域的
   无 Origin 隔离（每个 engine 独立全局域）。
 - 多进程（Phase 12 M1+M2）：Renderer 子进程在独立地址空间运行页面管线，
   子进程崩溃不带走浏览器；**尚无沙箱与站点隔离**，子进程仍具备完整进程权限。
-- 未开始：SOP 实施（fetch/XHR 需 CORS）、CORS/CSP、SameSite/PSL 强制、
-  沙箱、权限系统、Network/GPU 进程隔离。
+- 尚缺完整的 SOP、CSP、沙箱、权限系统和 GPU 进程隔离。

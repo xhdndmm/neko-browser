@@ -17,8 +17,8 @@
 //     (complete inside send()).
 //   * Non-GET methods depend on the browser layer's transport wiring; the
 //     callback rejects what it cannot perform.
-//   * withCredentials/timeout are accepted but inert; cookies always follow
-//     the browser layer's subresource policy.  No CORS yet (Phase 10).
+//   * withCredentials requires an explicit CORS grant. The transport's
+//     cookie policy is separate. timeout does not yet interrupt a request.
 
 #include "neko/security/origin.h"
 #include "neko/url/url.h"
@@ -289,7 +289,7 @@ JSValue XhrSend(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
   // may read it; a failed check is a network error.
   if (response.has_value()) {
     const base::Result<void> cors =
-        CheckCorsAccess(w->impl->document_url, w->url, response.value());
+        FilterFetchResponse(w->impl->document_url, w->url, response.value(), w->with_credentials);
     if (!cors.has_value()) {
       response = base::Err(cors.error());
     }
