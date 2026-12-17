@@ -244,6 +244,18 @@ void BrowserController::FetchAndLoad(Tab& tab,
   const auto destination = url::Url::Parse(final_url);
   if (destination &&
       (destination.value().scheme() == "http" || destination.value().scheme() == "https")) {
+    // A transport redirect belongs to this navigation. Publish its address
+    // before first paint, and keep Back/Forward and relative links in sync.
+    if (final_url != url.Serialize()) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (tab.history_index >= 0) {
+        const auto index = static_cast<std::size_t>(tab.history_index);
+        if (index < tab.history.size() && tab.history[index] == tab.url) {
+          tab.history[index] = final_url;
+        }
+      }
+      tab.url = final_url;
+    }
     for (const network::HttpHeader& header : response.value().headers) {
       if (base::AsciiEqualsIgnoreCase(header.name, "set-cookie")) {
         cookies_.SetCookieFromHeader(destination.value(), header.value, NowUnix());

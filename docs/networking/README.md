@@ -4,6 +4,10 @@
 
 ## 已实现
 
+- HTTP 跳转完成后，地址栏和当前历史项记录最终地址，前进、后退、刷新
+  使用该地址。命令行按最终响应地址设置脚本来源、文档位置和相对资源基准。
+  覆盖见 `BrowserControllerTest.HttpRedirectCommitsOneFinalNavigationEntry`
+  和使用本地 HTTP 服务的 `HeadlessNavigation.RedirectedDocument`。
 - URL 解析遵循 [URL 标准的查询和片段状态](https://url.spec.whatwg.org/#query-state)
   与 [RFC 3986 §5.2](https://www.rfc-editor.org/rfc/rfc3986#section-5.2)。
   绝对 URL、相对引用和网络路径均先分离片段，再处理查询。HTTP 请求目标只包含

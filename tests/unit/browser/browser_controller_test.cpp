@@ -4774,6 +4774,36 @@ TEST(BrowserControllerTest, ExtractsCookiesAndSendsThemNextRequest)
   EXPECT_NE(cookie.find("theme=dark"), std::string::npos);
 }
 
+TEST(BrowserControllerTest, HttpRedirectCommitsOneFinalNavigationEntry)
+{
+  TempProfile tp;
+  const std::string landing = "https://destination.test/dir/";
+  BrowserController controller(
+      tp.path(), [&](const url::Url& url, std::string_view, const RequestContext&) {
+        network::HttpResponse response;
+        response.status_code = 200;
+        response.final_url = url.host() == "source.test" ? landing : url.Serialize();
+        response.headers = {{"content-type", "text/html"}};
+        response.body = "<script>document.title = location.href</script>";
+        return base::Ok(std::move(response));
+      });
+  controller.NewTab("https://first.test/");
+  ASSERT_TRUE(controller.NavigateActive("http://source.test/").has_value());
+  const Tab* tab = controller.ActiveTab();
+  ASSERT_NE(tab, nullptr);
+  EXPECT_EQ(tab->url, landing);
+  EXPECT_EQ(tab->origin, "https://destination.test");
+  EXPECT_EQ(tab->title, landing);
+  EXPECT_THAT(tab->history, testing::ElementsAre("https://first.test/", landing));
+  controller.Back();
+  EXPECT_EQ(tab->url, "https://first.test/");
+  controller.Forward();
+  EXPECT_EQ(tab->url, landing);
+  controller.Reload();
+  EXPECT_EQ(tab->url, landing);
+  EXPECT_EQ(tab->history.size(), 2u);
+}
+
 TEST(BrowserControllerTest, NavigationCookiesBelongToFinalResponseUrl)
 {
   TempProfile tp;
