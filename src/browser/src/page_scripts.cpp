@@ -757,6 +757,15 @@ RunPageScripts(renderer::Page& page,
   };
   apis.device_pixel_ratio = []() { return 1.0; };
 
+  // The page and DOM already belong to this script thread during a read.
+  // Keep the dirty notification for title, frame and late-resource handling.
+  apis.flush_layout = [&page](bool full, const std::vector<const dom::Element*>& roots) {
+    if (full)
+      page.ReapplyStyles();
+    else
+      page.ReapplyStylesFor(roots);
+  };
+
   // window.getComputedStyle(element): serialize the element's computed style
   // from the page's style engine (the engine keeps per-element styles after
   // ApplyStyles, which RunPageScripts re-runs after DOM mutations).

@@ -157,6 +157,11 @@ struct PageApis
   std::function<std::string()> history_state_get;
   std::function<void(std::string)> history_state_set;
 
+  // Synchronous style/layout barrier for script reads. Runs on the script
+  // thread under the page's DOM lock. Do not run scripts from this callback.
+  // The roots are borrowed for the call; full refresh ignores them.
+  std::function<void(bool full, const std::vector<const dom::Element*>& roots)> flush_layout;
+
   // window.getComputedStyle(element): serialized computed style of an element
   // (property -> resolved px value, kebab-case keys).  Wired by the browser
   // layer from the renderer's style engine; when absent, getComputedStyle
@@ -626,6 +631,7 @@ public:
     bool dirty = false;
     bool full_restyle = false;
     std::vector<const dom::Element*> roots;
+    bool already_applied = false; // script read forced this restyle
   };
   StyleDirtyScope TakeStyleDirtyScope();
 

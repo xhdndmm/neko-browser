@@ -173,11 +173,12 @@ IoWrapper* UnwrapIo(JSValueConst value)
 
 // The laid-out border-box rect of |el| in document coordinates (which match
 // client coordinates here because scroll offsets are not modelled).
-std::optional<Rect> RectOf(const Impl* impl, const dom::Element& el)
+std::optional<Rect> RectOf(Impl* impl, const dom::Element& el)
 {
   if (!impl->apis.element_geometry) {
     return std::nullopt;
   }
+  impl->EnsureLayoutForRead();
   const std::optional<ElementGeometry> g = impl->apis.element_geometry(el);
   if (!g.has_value()) {
     return std::nullopt;

@@ -47,6 +47,7 @@ std::optional<ElementGeometry> ElementGeometryOf(JSContext* ctx, JSValueConst th
   if (impl == nullptr || !impl->apis.element_geometry) {
     return std::nullopt;
   }
+  impl->EnsureLayoutForRead();
   return impl->apis.element_geometry(*element);
 }
 

@@ -1245,6 +1245,14 @@ struct Impl
   // and re-running the full restyle+relayout for each assignment froze real
   // pages (measured >600 ms per pass on bilibili).
   bool style_dirty_ = false;
+  bool style_flushed_ = false;
+  void EnsureLayoutForRead()
+  {
+    if (style_dirty_ && !style_flushed_ && apis.flush_layout) {
+      apis.flush_layout(full_restyle_ || style_dirty_roots_.empty(), style_dirty_roots_);
+      style_flushed_ = true;
+    }
+  }
   // Scoped-restyle tracking (see StyleEngine::RestyleAffected).  An
   // attribute mutation whose attribute can only affect the CASCADE (class,
   // style, id, ...) records its element in |style_dirty_roots_|; every other
@@ -1263,6 +1271,7 @@ struct Impl
   {
     dom_dirty_ = true;
     style_dirty_ = true;
+    style_flushed_ = false;
     full_restyle_ = true;
     ++dom_mutation_version_;
     RefreshLiveCollections(mutated);
@@ -1284,6 +1293,7 @@ struct Impl
     }
     dom_dirty_ = true;
     style_dirty_ = true;
+    style_flushed_ = false;
     ++dom_mutation_version_;
     if (element != nullptr) {
       style_dirty_roots_.push_back(element);
@@ -1337,9 +1347,11 @@ struct Impl
   {
     DomBinder::StyleDirtyScope out;
     out.dirty = style_dirty_;
+    out.already_applied = style_flushed_;
     out.full_restyle = full_restyle_;
     out.roots = std::move(style_dirty_roots_);
     style_dirty_ = false;
+    style_flushed_ = false;
     full_restyle_ = false;
     style_dirty_roots_.clear();
     return out;

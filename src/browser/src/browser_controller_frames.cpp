@@ -421,6 +421,8 @@ bool BrowserController::ReflectScriptStyleMutations(Tab& tab)
   // always part of a dirty batch.  The pump only re-reads the title when its
   // own timers ran scripts, so event dispatches must do it here.
   RefreshTabTitle(tab);
+  if (scope.already_applied)
+    return true;
   if (scope.full_restyle || scope.roots.empty()) {
     tab.page->ReapplyStyles();
   } else {

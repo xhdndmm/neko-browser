@@ -3523,6 +3523,42 @@ TEST_F(DomBinderTest, HistoryUsesItsInterfacePrototype)
                "    && illegal; })()"));
 }
 
+TEST_F(DomBinderTest, LayoutReadsFlushOncePerStyleBatchAndKeepBrowserNotifications)
+{
+  PageApis apis;
+  std::vector<std::string> batches;
+  apis.flush_layout = [&](bool full, const std::vector<const dom::Element*>& roots) {
+    batches.push_back(full || roots.empty() ? "full" : "scoped");
+  };
+  apis.computed_style = [](const dom::Element*) {
+    return std::map<std::string, std::string>{{"display", "block"}};
+  };
+  apis.element_geometry = [](const dom::Element&) { return ElementGeometry{}; };
+  DomBinder binder(*document_, apis);
+  ASSERT_TRUE(binder
+                  .Evaluate(R"JS(
+    const target=document.getElementById('first');
+    target.style.width='22px';
+    target.style.height='23px';
+    target.offsetWidth;
+    target.getBoundingClientRect();
+    getComputedStyle(target).display;
+    target.append('more');
+    getComputedStyle(target).display;
+    target.clientHeight;
+  )JS")
+                  .has_value());
+  EXPECT_EQ(batches, (std::vector<std::string>{"scoped", "full"}));
+  EXPECT_TRUE(binder.TakeDomDirty());
+  const auto batch = binder.TakeStyleDirtyScope();
+  EXPECT_TRUE(batch.dirty);
+  EXPECT_TRUE(batch.already_applied);
+  ASSERT_TRUE(binder.Evaluate("target.className='next'").has_value());
+  const auto later = binder.TakeStyleDirtyScope();
+  EXPECT_TRUE(later.dirty);
+  EXPECT_FALSE(later.already_applied);
+}
+
 TEST_F(DomBinderTest, WindowGetComputedStyleWired)
 {
   // A binder with a computed_style callback returns a style object with

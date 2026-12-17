@@ -150,6 +150,38 @@ std::shared_ptr<javascript::DomBinder> RunScripts(renderer::Page& page,
       timings);
 }
 
+TEST(PageScriptsTest, StyleAndGeometryReadsObserveEarlierWritesInTheSameScript)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(0);
+  base::ThreadPool pool(2);
+  auto binder = RunScripts(page,
+                           R"HTML(
+    <html><head><style>.collapsed #box { display: none; }</style></head>
+    <body><main id="wrap"><div id="box" style="width:30px;height:20px"></div></main>
+    <script>
+      const wrap=document.getElementById('wrap'), box=document.getElementById('box');
+      const sizes = [box.offsetWidth];
+      box.style.width='91px';
+      sizes.push(box.offsetWidth, box.getBoundingClientRect().width);
+      wrap.className='collapsed';
+      sizes.push(getComputedStyle(box).display, box.clientWidth);
+      wrap.className='';
+      const child=document.createElement('div');
+      child.style.width='42px'; child.style.height='17px'; wrap.append(child);
+      sizes.push(child.offsetWidth,child.clientHeight,box.offsetWidth);
+      child.remove();
+      sizes.push(child.offsetWidth);
+    </script></body></html>
+  )HTML",
+                           recorder,
+                           pool);
+  ASSERT_NE(binder, nullptr);
+  const auto values = binder->Evaluate("sizes.join('|')");
+  ASSERT_TRUE(values.has_value());
+  EXPECT_EQ(values.value().ToString().value(), "30|91|91|none|0|42|17|91|0");
+}
+
 TEST(PageScriptsTest, RelativeRoutesAndResourcesFollowTheLatestDocumentUrl)
 {
   renderer::Page page;

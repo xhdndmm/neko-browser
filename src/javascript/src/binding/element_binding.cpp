@@ -1423,6 +1423,7 @@ JSValue ElementScrollIntoView(JSContext* ctx, JSValueConst this_val, int argc, J
   if (impl == nullptr || !impl->apis.scroll_to || !impl->apis.element_geometry) {
     return JS_UNDEFINED;
   }
+  impl->EnsureLayoutForRead();
   const auto geometry = impl->apis.element_geometry(*element);
   if (geometry.has_value()) {
     impl->apis.scroll_to(0.0, static_cast<double>(geometry->y));

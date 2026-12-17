@@ -200,6 +200,13 @@ element"）：页面通过 DOM API 插入的脚本现在会真正执行，而不
 globalThis` 全局互通/事件处理属性/CustomEvent/innerText/matchMedia/
 performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 
+### 脚本内的样式和布局读取（Partial）
+
+脚本写入后，在首次读取样式、元素几何或交叉观察目标之前，通过 `PageApis::flush_layout`
+同步执行本批所需的级联和布局。只有属性变化时沿用局部重算，结构或文本变化走完整重算。
+回调运行在拥有文档的脚本线程，借用的根节点仅在回调内有效，不执行用户脚本。
+连续读取不会重复触发，浏览器仍消费变更标志以更新标题、帧和图片。
+
 ### 结构化克隆（Partial）
 
 [`structuredClone`](https://html.spec.whatwg.org/multipage/structured-data.html#structuredserializeinternal)
