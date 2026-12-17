@@ -1411,10 +1411,10 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   JSValue image_ctor = JS_NewCFunction2(ctx, ImageConstructor, "Image", 2, JS_CFUNC_constructor, 0);
   JS_SetPropertyStr(ctx, window, "Image", JS_DupValue(ctx, image_ctor)); // steals
   JS_SetPropertyStr(ctx, global, "Image", image_ctor);                   // steals
+  InstallUrlSearchParamsGlobal(ctx, global);
   InstallUrlGlobal(ctx, global);
   JSValue url_constructor = JS_GetPropertyStr(ctx, global, "URL");
   JS_SetPropertyStr(ctx, window, "URL", url_constructor);
-  InstallUrlSearchParamsGlobal(ctx, global);
   InstallFormDataGlobal(ctx, global);
   InstallHeadersGlobal(ctx, global);
   if (apis.idb_current_version) {

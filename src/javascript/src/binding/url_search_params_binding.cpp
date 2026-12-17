@@ -3,6 +3,7 @@
 
 #include "binding_internal.h"
 #include "iterable.h"
+#include "url_search_params_internal.h"
 
 #include <algorithm>
 #include <quickjs.h>
@@ -18,6 +19,9 @@ namespace {
 struct UrlSearchParamsWrapper
 {
   StringPairs entries;
+  std::optional<url::Url> associated_url;
+  // Preserve original query bytes (e.g. %20 vs +) until the first mutation.
+  bool changed = false;
 };
 
 JSClassID g_url_search_params_class_id = 0;
@@ -173,6 +177,7 @@ JSValue Match(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* arg
   if (!remove)
     return JS_NewBool(ctx, std::any_of(entries.begin(), entries.end(), matches));
   std::erase_if(entries, matches);
+  wrapper->changed = true;
   return JS_UNDEFINED;
 }
 
@@ -198,6 +203,7 @@ JSValue Append(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* ar
   if (!value)
     return JS_EXCEPTION;
   wrapper->entries.emplace_back(std::move(*key), std::move(*value));
+  wrapper->changed = true;
   return JS_UNDEFINED;
 }
 
@@ -221,6 +227,7 @@ JSValue Set(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
     first->second = std::move(*value);
     entries.erase(std::remove_if(std::next(first), entries.end(), matches), entries.end());
   }
+  wrapper->changed = true;
   return JS_UNDEFINED;
 }
 
@@ -252,6 +259,7 @@ JSValue Sort(JSContext* ctx, JSValueConst this_val, int, JSValueConst*)
       wrapper->entries.begin(), wrapper->entries.end(), [](const auto& lhs, const auto& rhs) {
         return Utf16Less(lhs.first, rhs.first);
       });
+  wrapper->changed = true;
   return JS_UNDEFINED;
 }
 
@@ -290,6 +298,33 @@ JSValue Size(JSContext* ctx, JSValueConst this_val)
 }
 
 } // namespace
+
+JSValue MakeUrlQueryObject(JSContext* ctx, url::Url value)
+{
+  auto wrapper = std::make_unique<UrlSearchParamsWrapper>();
+  Parse(value.query(), *wrapper);
+  wrapper->associated_url.emplace(std::move(value));
+  LocalValue proto(ctx, JS_GetClassProto(ctx, g_url_search_params_class_id));
+  return NewInstance(ctx, wrapper.release(), proto.get());
+}
+
+url::Url& AssociatedUrl(JSValueConst params)
+{
+  auto& wrapper = *Unwrap(params);
+  auto& value = wrapper.associated_url.value();
+  if (wrapper.changed) {
+    value.SetComponent(url::Url::Component::kSearch, Serialize(wrapper));
+    wrapper.changed = false;
+  }
+  return value;
+}
+
+void ResetUrlQueryObject(JSValueConst params)
+{
+  auto& wrapper = *Unwrap(params);
+  Parse(wrapper.associated_url.value().query(), wrapper);
+  wrapper.changed = false;
+}
 
 void EnsureUrlSearchParamsClassRegistered(JSRuntime* rt)
 {

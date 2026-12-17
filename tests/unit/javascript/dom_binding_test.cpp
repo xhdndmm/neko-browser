@@ -533,9 +533,7 @@ TEST_F(DomBinderTest, UrlConstructsParsedValuesAndExposesPrototype)
 // components through the prototype accessor descriptors and invoke the getters
 // with the instance as receiver, as in
 // `Object.getOwnPropertyDescriptor(URL.prototype, 'hostname').get.call(url)`.
-// The binding stores components as own data properties, so the prototype must
-// still expose real getters, otherwise those libraries observe `undefined` for
-// every component and mis-detect the page domain.
+// Keep the native prototype getters usable with the original URL receiver.
 TEST_F(DomBinderTest, UrlComponentsAreReadableThroughPrototypeGetterDescriptors)
 {
   EXPECT_TRUE(EvalBool("(function(){"
@@ -555,6 +553,91 @@ TEST_F(DomBinderTest, UrlComponentsAreReadableThroughPrototypeGetterDescriptors)
                        "   && typeof descriptors['username'].get === 'function'"
                        "   && typeof descriptors['password'].get === 'function'"
                        "   && typeof descriptors['hostname'].set === 'function'; })()"));
+}
+
+TEST_F(DomBinderTest, UrlSearchParamsStayLinkedAcrossSearchAndHrefAssignments)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const url = new URL('https://example.test/a?q=hello%20~#part');
+    const params = url.searchParams;
+    const result = [params === url.searchParams, params.get('q'), url.href];
+    params.sort();
+    result.push(url.search);
+    url.search = '?a=1&a=2&x=a b#c';
+    result.push(params.getAll('a').join(','), params.get('x'), url.href);
+    url.href = 'http://other.test:80/next?new=ok#end';
+    result.push(params === url.searchParams, String(params), url.origin);
+    params.delete('new');
+    result.push(String(url), url.search, url.hash);
+    return result.join('|');
+  })())JS"),
+            "true|hello ~|https://example.test/a?q=hello%20~#part|?q=hello+%7E|"
+            "1,2|a b#c|https://example.test/a?a=1&a=2&x=a%20b%23c#part|"
+            "true|new=ok|http://other.test|http://other.test/next#end||#end");
+}
+
+TEST_F(DomBinderTest, UrlComponentAccessorsUpdateOneParsedRecord)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const u = new URL('http://example.test:80/a?q=1');
+    const out = [u.port, u.host, Object.hasOwn(u, 'href')];
+    u.protocol = 'https:';
+    u.username = 'a:b'; u.password = 'c@d';
+    u.host = 'EXAMPLE.org:8443';
+    u.hostname = 'api.example.org';
+    u.pathname = 'one/../two ?#🐱';
+    u.hash = 'a b#c';
+    out.push(u.origin, u.href);
+    u.port = '443';
+    u.host = 'bad host';
+    u.port = '99999';
+    out.push(u.host, u.port, u.pathname, u.hash, JSON.parse(JSON.stringify(u)) === u.href);
+    u.search = '?'; u.hash = '#';
+    out.push(u.search, u.hash, u.href.endsWith('?#'));
+    return out.join('|');
+  })())JS"),
+            "|example.test|false|https://api.example.org:8443|"
+            "https://a%3Ab:c%40d@api.example.org:8443/two%20%3F%23%F0%9F%90%B1?q=1#a%20b#c|"
+            "api.example.org||/two%20%3F%23%F0%9F%90%B1|#a%20b#c|true|||true");
+}
+
+TEST_F(DomBinderTest, UrlParsingValidatesBaseAndRetainsStateOnFailure)
+{
+  EXPECT_TRUE(EvalBool(R"JS((() => {
+    const url = new URL('https://[::1]:8000/?a=ok');
+    const params = url.searchParams;
+    let errors = 0;
+    for (const act of [() => { url.href = '/bad'; },
+      () => new URL('https://valid.test/', 'bad-base'),
+      () => Object.getOwnPropertyDescriptor(URL.prototype, 'href').get.call({href:'x'})]) {
+      try { act(); } catch (e) { if (e instanceof TypeError) ++errors; }
+    }
+    return errors === 3 && url.hostname === '[::1]' && url.host === '[::1]:8000' &&
+      url.searchParams === params && params.get('a') === 'ok' &&
+      !URL.canParse('bad') && URL.parse('bad') === null &&
+      URL.canParse('next', url) && URL.parse('next', url).href === 'https://[::1]:8000/next' &&
+      new URL('https://a.test/??q=1').searchParams.has('?q') &&
+      new URL('https://a.test/#x?y').search === '';
+  })())JS"));
+}
+
+TEST_F(DomBinderTest, UrlQueryObjectRetainsItsListAndLiveIterators)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    class SiteURL extends URL {}
+    let url = new SiteURL('https://example.test/?a=1&b=2');
+    const list = url.searchParams;
+    const keys = list.keys(), first = keys.next().value;
+    url.search = '?a=one&c=three';
+    const result = [url instanceof SiteURL, list instanceof URLSearchParams,
+      first, keys.next().value, list.get('a')];
+    url = null;
+    list.set('a', 'after');
+    const cycle = new URL('https://example.test');
+    cycle.searchParams.link = cycle;
+    return [...result, list.toString()].join('|');
+  })())JS"),
+            "true|true|a|c|one|a=after&c=three");
 }
 
 TEST_F(DomBinderTest, UrlAcceptsLocationAsItsBase)

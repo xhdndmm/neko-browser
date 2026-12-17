@@ -476,6 +476,179 @@ std::string EncodeComponent(std::string_view input, bool form)
 
 } // namespace
 
+namespace {
+
+// URL §§1.3, 4.4. Component assignments use a parser state override: a
+// delimiter in the value cannot turn part of it into a different field.
+std::string EncodeWeb(std::string_view input, Url::Component part, bool special)
+{
+  using Part = Url::Component;
+  std::string_view extra;
+  switch (part) {
+  case Part::kUsername:
+  case Part::kPassword:
+    extra = " \"#<>?^`{}/:;=@[\\]|";
+    break;
+  case Part::kPathname:
+    extra = " \"#<>?^`{}";
+    break;
+  case Part::kSearch:
+    extra = special ? " \"#<>'" : " \"#<>";
+    break;
+  case Part::kHash:
+    extra = " \"<>`";
+    break;
+  default:
+    break;
+  }
+  std::string encoded;
+  encoded.reserve(input.size());
+  for (const char ch : input) {
+    const auto byte = static_cast<unsigned char>(ch);
+    if (byte < 0x20 || byte > 0x7E || extra.find(ch) != std::string_view::npos) {
+      encoded += '%';
+      encoded += kHexDigits[byte >> 4];
+      encoded += kHexDigits[byte & 15];
+    } else {
+      encoded += ch;
+    }
+  }
+  return encoded;
+}
+
+} // namespace
+
+void Url::NormalizeWebComponents()
+{
+  if (port_ && *port_ == DefaultPortForScheme(scheme_) && IsSpecialScheme(scheme_))
+    port_.reset();
+  username_ = EncodeWeb(username_, Component::kUsername, false);
+  password_ = EncodeWeb(password_, Component::kPassword, false);
+  if (has_authority_)
+    path_ = EncodeWeb(path_, Component::kPathname, false);
+  query_ = EncodeWeb(query_, Component::kSearch, IsSpecialScheme(scheme_));
+  fragment_ = EncodeWeb(fragment_, Component::kHash, false);
+}
+
+std::string Url::GetComponent(Component part) const
+{
+  const bool port_visible =
+      port_ && (!IsSpecialScheme(scheme_) || *port_ != DefaultPortForScheme(scheme_));
+  switch (part) {
+  case Component::kHref:
+    return Serialize(true);
+  case Component::kOrigin:
+    return Origin();
+  case Component::kProtocol:
+    return scheme_ + ":";
+  case Component::kUsername:
+    return username_;
+  case Component::kPassword:
+    return password_;
+  case Component::kHost:
+    return SerializeHost(host_) + (port_visible ? ":" + std::to_string(*port_) : "");
+  case Component::kHostname:
+    return SerializeHost(host_);
+  case Component::kPort:
+    return port_visible ? std::to_string(*port_) : "";
+  case Component::kPathname:
+    return path_;
+  case Component::kSearch:
+    return query_.empty() ? "" : "?" + query_;
+  case Component::kHash:
+    return fragment_.empty() ? "" : "#" + fragment_;
+  }
+  return {};
+}
+
+bool Url::SetComponent(Component part, std::string_view value)
+{
+  const bool special = IsSpecialScheme(scheme_);
+  switch (part) {
+  case Component::kHref: {
+    auto parsed = Parse(value);
+    if (!parsed)
+      return false;
+    *this = std::move(parsed).value();
+    NormalizeWebComponents();
+    return true;
+  }
+  case Component::kOrigin:
+    return false;
+  case Component::kProtocol: {
+    const auto scheme = value.substr(0, value.find(':'));
+    if (scheme.empty() || !IsAsciiAlpha(scheme.front()) ||
+        !std::all_of(scheme.begin(), scheme.end(), [](char c) { return IsSchemeChar(c, false); }))
+      return false;
+    const auto lower = base::ToLower(scheme);
+    if (IsSpecialScheme(lower) != special || lower == "file" || scheme_ == "file")
+      return false;
+    scheme_ = lower;
+    if (special && port_ && *port_ == DefaultPortForScheme(scheme_))
+      port_.reset();
+    return true;
+  }
+  case Component::kUsername:
+  case Component::kPassword:
+    if (host_.empty() || scheme_ == "file")
+      return false;
+    (part == Component::kUsername ? username_ : password_) = EncodeWeb(value, part, special);
+    return true;
+  case Component::kHost:
+  case Component::kHostname: {
+    if (!has_authority_ || value.find_first_of("@/?#\\") != std::string_view::npos)
+      return false;
+    Url parsed;
+    if (!ParseAuthority(value, parsed) || parsed.host_.empty() ||
+        (part == Component::kHostname && (parsed.port_ || value.ends_with(':'))))
+      return false;
+    host_ = std::move(parsed.host_);
+    // A host with no port leaves an existing non-default port in place.
+    if (parsed.port_) {
+      port_ = parsed.port_;
+      if (special && *port_ == DefaultPortForScheme(scheme_))
+        port_.reset();
+    }
+    return true;
+  }
+  case Component::kPort: {
+    if (host_.empty() || scheme_ == "file")
+      return false;
+    std::optional<std::uint16_t> number;
+    if (!value.empty() && !ParsePort(value, number))
+      return false;
+    if (special && number && *number == DefaultPortForScheme(scheme_))
+      number.reset();
+    port_ = number;
+    return true;
+  }
+  case Component::kPathname: {
+    if (!has_authority_)
+      return false;
+    auto path = EncodeWeb(value, part, special);
+    if (special)
+      std::replace(path.begin(), path.end(), '\\', '/');
+    if (!path.starts_with('/'))
+      path.insert(path.begin(), '/');
+    path_ = RemoveDotSegments(path);
+    return true;
+  }
+  case Component::kSearch:
+    has_query_ = !value.empty();
+    if (value.starts_with('?'))
+      value.remove_prefix(1);
+    query_ = EncodeWeb(value, part, special);
+    return true;
+  case Component::kHash:
+    has_fragment_ = !value.empty();
+    if (value.starts_with('#'))
+      value.remove_prefix(1);
+    fragment_ = EncodeWeb(value, part, special);
+    return true;
+  }
+  return false;
+}
+
 std::string PercentEncode(std::string_view input)
 {
   return EncodeComponent(input, false);

@@ -84,6 +84,28 @@ public:
   // Default ports are omitted, matching browser origin serialization.
   std::string Origin() const;
 
+  // URL Standard §6.1. Web-facing accessors use an encoded representation
+  // and omit default ports. Native fetch URLs keep their existing byte
+  // representation until explicitly normalized for script access.
+  enum class Component
+  {
+    kHref,
+    kOrigin,
+    kProtocol,
+    kUsername,
+    kPassword,
+    kHost,
+    kHostname,
+    kPort,
+    kPathname,
+    kSearch,
+    kHash
+  };
+  void NormalizeWebComponents();
+  std::string GetComponent(Component part) const;
+  // Invalid assignments leave the record unchanged.
+  bool SetComponent(Component part, std::string_view value);
+
 private:
   Url() = default;
 

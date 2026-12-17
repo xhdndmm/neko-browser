@@ -23,6 +23,15 @@ URL 是浏览器一切网络活动的地基。解析、规范化、相对解析�
   转换字节，保留字段开头的 U+FEFF。
 - `Origin()`：scheme://host[:非默认端口]
 
+## 页面 URL 组件（Partial）
+
+`NormalizeWebComponents` 在页面向脚本公开解析结果前应用组件编码，省略默认端口。
+`GetComponent` 和 `SetComponent` 共享 [URL §6.1](https://url.spec.whatwg.org/#api) 的字段
+语义，覆盖 HTTP(S) 常用组件。写入路径、查询、片段或用户信息时按字段分别编码分隔符。
+将 `host` 改为不带端口的主机名会保留原端口。无效组件写入返回 false，保留原记录。
+原生网络接口继续按请求目标规则编码。原生解析器对原始控制字符的处理比 WHATWG
+的输入预处理更严格，端口和主机名赋值也只接受能完整解析的输入。
+
 ## 未实现（Phase 1 范围外）
 
 - IDNA（非 ASCII 域名）

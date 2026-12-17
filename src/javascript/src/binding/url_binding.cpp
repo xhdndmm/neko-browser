@@ -1,154 +1,207 @@
 #include "neko/url/url.h"
 
 #include "binding_internal.h"
+#include "iterable.h"
+#include "url_search_params_internal.h"
 
-#include <iterator>
-#include <quickjs.h>
+#include <array>
+#include <mutex>
+#include <optional>
 #include <string>
 
 namespace neko::javascript {
-
 namespace {
 
-JSValue StringProperty(JSContext* ctx, std::string_view value)
+using Part = url::Url::Component;
+using ComponentName = std::pair<const char*, Part>;
+
+constexpr std::array<ComponentName, 11> kComponents = {{
+    {"href", Part::kHref},
+    {"origin", Part::kOrigin},
+    {"protocol", Part::kProtocol},
+    {"username", Part::kUsername},
+    {"password", Part::kPassword},
+    {"host", Part::kHost},
+    {"hostname", Part::kHostname},
+    {"port", Part::kPort},
+    {"pathname", Part::kPathname},
+    {"search", Part::kSearch},
+    {"hash", Part::kHash},
+}};
+
+JSClassID g_url_class_id = 0;
+std::mutex g_url_class_mutex;
+
+struct UrlWrapper
 {
+  JSValue params;
+};
+
+void Finalize(JSRuntime* rt, JSValue object)
+{
+  if (auto* wrapper = static_cast<UrlWrapper*>(JS_GetOpaque(object, g_url_class_id))) {
+    JS_FreeValueRT(rt, wrapper->params);
+    delete wrapper;
+  }
+}
+
+void Mark(JSRuntime* rt, JSValueConst object, JS_MarkFunc* mark)
+{
+  if (auto* wrapper = static_cast<UrlWrapper*>(JS_GetOpaque(object, g_url_class_id)))
+    JS_MarkValue(rt, wrapper->params, mark);
+}
+
+UrlWrapper* Unwrap(JSContext* ctx, JSValueConst object)
+{
+  return static_cast<UrlWrapper*>(JS_GetOpaque2(ctx, object, g_url_class_id));
+}
+
+JSValue Read(JSContext* ctx, JSValueConst receiver, Part part)
+{
+  auto* wrapper = Unwrap(ctx, receiver);
+  if (!wrapper)
+    return JS_EXCEPTION;
+  const auto value = AssociatedUrl(wrapper->params).GetComponent(part);
   return JS_NewStringLen(ctx, value.data(), value.size());
 }
 
-// The standard URL component surface.  Each instance stores its components as
-// own data properties (the binding keeps that representation so existing reads
-// and writes behave as before), and the prototype mirrors them with real
-// getters: hardened libraries read
-// `Object.getOwnPropertyDescriptors(URL.prototype)` and call the getters with
-// the URL instance as receiver instead of touching instance properties, so a
-// prototype without accessors makes them see every component as undefined
-// (Transcend's airgap.js mis-detected the page domain this way on mozilla.org).
-constexpr const char* kUrlComponentNames[] = {"href",
-                                              "origin",
-                                              "protocol",
-                                              "username",
-                                              "password",
-                                              "host",
-                                              "hostname",
-                                              "port",
-                                              "pathname",
-                                              "search",
-                                              "hash"};
-
-JSValue UrlComponentGetter(JSContext* ctx, JSValueConst this_val, int magic)
+JSValue UrlComponentGetter(JSContext* ctx, JSValueConst receiver, int magic)
 {
-  JSAtom atom = JS_NewAtom(ctx, kUrlComponentNames[magic]);
-  if (atom == JS_ATOM_NULL)
-    return JS_EXCEPTION;
-  JSPropertyDescriptor desc = {};
-  const int found = JS_GetOwnProperty(ctx, &desc, this_val, atom);
-  JS_FreeAtom(ctx, atom);
-  if (found < 0)
-    return JS_EXCEPTION;
-  if (found == 0)
-    return JS_ThrowTypeError(ctx, "URL component getter called on a non-URL object");
-  JS_FreeValue(ctx, desc.getter);
-  JS_FreeValue(ctx, desc.setter);
-  return desc.value;
+  return Read(ctx, receiver, kComponents[static_cast<std::size_t>(magic)].second);
 }
 
-JSValue UrlComponentSetter(JSContext* ctx, JSValueConst this_val, JSValueConst value, int magic)
+JSValue UrlComponentSetter(JSContext* ctx, JSValueConst receiver, JSValueConst value, int magic)
 {
-  // Keeps the historical data-property semantics: the component is updated in
-  // place and `href` is not re-serialized (a pre-existing approximation, not
-  // made worse by exposing the accessors).
-  JSAtom atom = JS_NewAtom(ctx, kUrlComponentNames[magic]);
-  if (atom == JS_ATOM_NULL)
+  auto* wrapper = Unwrap(ctx, receiver);
+  if (!wrapper)
     return JS_EXCEPTION;
-  const int rc =
-      JS_DefinePropertyValue(ctx, this_val, atom, JS_DupValue(ctx, value), JS_PROP_C_W_E);
-  JS_FreeAtom(ctx, atom);
-  return rc < 0 ? JS_EXCEPTION : JS_UNDEFINED;
+  auto text = ToUsvString(ctx, value);
+  if (!text)
+    return JS_EXCEPTION;
+  const auto part = kComponents[static_cast<std::size_t>(magic)].second;
+  if (!AssociatedUrl(wrapper->params).SetComponent(part, *text)) {
+    if (part == Part::kHref)
+      return JS_ThrowTypeError(ctx, "invalid URL");
+    return JS_UNDEFINED;
+  }
+  if (part == Part::kSearch || part == Part::kHref)
+    ResetUrlQueryObject(wrapper->params);
+  return JS_UNDEFINED;
 }
 
-JSValue Constructor(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+JSValue SearchParams(JSContext* ctx, JSValueConst receiver)
 {
-  if (argc < 1) {
-    return JS_ThrowTypeError(ctx, "URL constructor requires an input");
-  }
+  auto* wrapper = Unwrap(ctx, receiver);
+  return wrapper ? JS_DupValue(ctx, wrapper->params) : JS_EXCEPTION;
+}
 
-  const char* input_text = JS_ToCString(ctx, argv[0]);
-  if (input_text == nullptr)
+JSValue ToString(JSContext* ctx, JSValueConst receiver, int, JSValueConst*)
+{
+  return Read(ctx, receiver, Part::kHref);
+}
+
+std::optional<url::Url> ParseInput(JSContext* ctx, int argc, JSValueConst* argv)
+{
+  if (argc == 0) {
+    JS_ThrowTypeError(ctx, "URL requires an input");
+    return std::nullopt;
+  }
+  auto input = ToUsvString(ctx, argv[0]);
+  if (!input)
+    return std::nullopt;
+  std::optional<url::Url> base;
+  // Even an absolute input cannot bypass validation of an explicit base.
+  if (argc > 1 && !JS_IsUndefined(argv[1])) {
+    auto text = ToUsvString(ctx, argv[1]);
+    if (!text)
+      return std::nullopt;
+    auto parsed = url::Url::Parse(*text);
+    if (!parsed)
+      return std::nullopt;
+    base.emplace(std::move(parsed).value());
+  }
+  auto parsed = base ? url::Url::Parse(*input, *base) : url::Url::Parse(*input);
+  if (!parsed)
+    return std::nullopt;
+  parsed.value().NormalizeWebComponents();
+  return std::move(parsed).value();
+}
+
+JSValue MakeUrl(JSContext* ctx, JSValueConst prototype, url::Url value)
+{
+  LocalValue params(ctx, MakeUrlQueryObject(ctx, std::move(value)));
+  if (params.failed())
     return JS_EXCEPTION;
-  const std::string input(input_text);
-  JS_FreeCString(ctx, input_text);
-
-  base::Result<url::Url> parsed = url::Url::Parse(input);
-  if (!parsed.has_value() && argc >= 2 && !JS_IsUndefined(argv[1])) {
-    const char* base_text = JS_ToCString(ctx, argv[1]);
-    if (base_text == nullptr)
-      return JS_EXCEPTION;
-    const auto base = url::Url::Parse(base_text);
-    JS_FreeCString(ctx, base_text);
-    if (base.has_value())
-      parsed = url::Url::Parse(input, base.value());
-  }
-  if (!parsed.has_value()) {
-    return JS_ThrowTypeError(ctx, "invalid URL");
-  }
-
-  const url::Url& value = parsed.value();
-  JSValue global = JS_GetGlobalObject(ctx);
-  JSValue prototype = JS_GetPropertyStr(ctx, global, "URL");
-  JS_FreeValue(ctx, global);
-  JSValue object_prototype = JS_GetPropertyStr(ctx, prototype, "prototype");
-  JS_FreeValue(ctx, prototype);
-  JSValue object = JS_NewObjectProto(ctx, object_prototype);
-  JS_FreeValue(ctx, object_prototype);
-
-  const std::string href = value.Serialize(true);
-  const std::string protocol = value.scheme() + ":";
-  const std::string host =
-      value.host() + (value.port().has_value() ? ":" + std::to_string(*value.port()) : "");
-  const std::string search = value.has_query() ? "?" + value.query() : "";
-  const std::string hash = value.has_fragment() ? "#" + value.fragment() : "";
-  JS_SetPropertyStr(ctx, object, "href", StringProperty(ctx, href));
-  JS_SetPropertyStr(ctx, object, "origin", StringProperty(ctx, value.Origin()));
-  JS_SetPropertyStr(ctx, object, "protocol", StringProperty(ctx, protocol));
-  JS_SetPropertyStr(ctx, object, "username", StringProperty(ctx, value.username()));
-  JS_SetPropertyStr(ctx, object, "password", StringProperty(ctx, value.password()));
-  JS_SetPropertyStr(ctx, object, "host", StringProperty(ctx, host));
-  JS_SetPropertyStr(ctx, object, "hostname", StringProperty(ctx, value.host()));
-  JS_SetPropertyStr(
-      ctx,
-      object,
-      "port",
-      StringProperty(ctx, value.port().has_value() ? std::to_string(*value.port()) : ""));
-  JS_SetPropertyStr(ctx, object, "pathname", StringProperty(ctx, value.path()));
-  JS_SetPropertyStr(ctx, object, "search", StringProperty(ctx, search));
-  JS_SetPropertyStr(ctx, object, "hash", StringProperty(ctx, hash));
+  JSValue object = JS_NewObjectProtoClass(ctx, prototype, g_url_class_id);
+  if (!JS_IsException(object))
+    JS_SetOpaque(object, new UrlWrapper{params.release()});
   return object;
 }
 
-JSValue ToString(JSContext* ctx, JSValueConst this_value, int, JSValueConst*)
+JSValue Constructor(JSContext* ctx, JSValueConst target, int argc, JSValueConst* argv)
 {
-  return JS_GetPropertyStr(ctx, this_value, "href");
+  auto value = ParseInput(ctx, argc, argv);
+  if (!value)
+    return JS_HasException(ctx) ? JS_EXCEPTION : JS_ThrowTypeError(ctx, "invalid URL");
+  LocalValue proto(ctx, JS_GetPropertyStr(ctx, target, "prototype"));
+  if (proto.failed())
+    return JS_EXCEPTION;
+  if (!JS_IsObject(proto.get())) {
+    LocalValue fallback(ctx, JS_GetClassProto(ctx, g_url_class_id));
+    return MakeUrl(ctx, fallback.get(), std::move(*value));
+  }
+  return MakeUrl(ctx, proto.get(), std::move(*value));
+}
+
+JSValue Parse(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+{
+  auto value = ParseInput(ctx, argc, argv);
+  if (!value)
+    return JS_HasException(ctx) ? JS_EXCEPTION : JS_NULL;
+  LocalValue proto(ctx, JS_GetClassProto(ctx, g_url_class_id));
+  return MakeUrl(ctx, proto.get(), std::move(*value));
+}
+
+JSValue CanParse(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+{
+  const bool valid = ParseInput(ctx, argc, argv).has_value();
+  return JS_HasException(ctx) ? JS_EXCEPTION : JS_NewBool(ctx, valid);
 }
 
 } // namespace
 
 void InstallUrlGlobal(JSContext* ctx, JSValue global)
 {
+  JSRuntime* rt = JS_GetRuntime(ctx);
+  {
+    std::lock_guard lock(g_url_class_mutex);
+    EnsureNativeClassId(rt, g_url_class_id);
+    if (!JS_IsRegisteredClass(rt, g_url_class_id)) {
+      JSClassDef definition{};
+      definition.class_name = "URL";
+      definition.finalizer = Finalize;
+      definition.gc_mark = Mark;
+      JS_NewClass(rt, g_url_class_id, &definition);
+    }
+  }
   JSValue prototype = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, prototype, "toString", JS_NewCFunction(ctx, ToString, "toString", 0));
   JS_SetPropertyStr(ctx, prototype, "toJSON", JS_NewCFunction(ctx, ToString, "toJSON", 0));
-  for (std::size_t i = 0; i < std::size(kUrlComponentNames); ++i) {
+  for (std::size_t i = 0; i < kComponents.size(); ++i) {
     const int magic = static_cast<int>(i);
+    const auto [name, part] = kComponents[i];
     DefineAccessor(ctx,
                    prototype,
-                   kUrlComponentNames[i],
-                   MakeGetterMagic(ctx, kUrlComponentNames[i], UrlComponentGetter, magic),
-                   MakeSetterMagic(ctx, kUrlComponentNames[i], UrlComponentSetter, magic));
+                   name,
+                   MakeGetterMagic(ctx, name, UrlComponentGetter, magic),
+                   part == Part::kOrigin ? JS_UNDEFINED
+                                         : MakeSetterMagic(ctx, name, UrlComponentSetter, magic));
   }
-
+  DefineGetter(ctx, prototype, "searchParams", MakeGetter(ctx, "searchParams", SearchParams));
   JSValue constructor = JS_NewCFunction2(ctx, Constructor, "URL", 1, JS_CFUNC_constructor, 0);
   JS_SetConstructor(ctx, constructor, prototype);
-  JS_SetPropertyStr(ctx, prototype, "constructor", JS_DupValue(ctx, constructor));
+  JS_SetPropertyStr(ctx, constructor, "parse", JS_NewCFunction(ctx, Parse, "parse", 1));
+  JS_SetPropertyStr(ctx, constructor, "canParse", JS_NewCFunction(ctx, CanParse, "canParse", 1));
   JS_SetPropertyStr(ctx,
                     constructor,
                     "createObjectURL",
@@ -158,7 +211,7 @@ void InstallUrlGlobal(JSContext* ctx, JSValue global)
                     "revokeObjectURL",
                     JS_NewCFunction(ctx, UrlRevokeObjectUrl, "revokeObjectURL", 1));
   JS_SetPropertyStr(ctx, global, "URL", constructor);
-  JS_FreeValue(ctx, prototype);
+  JS_SetClassProto(ctx, g_url_class_id, prototype);
 }
 
 } // namespace neko::javascript

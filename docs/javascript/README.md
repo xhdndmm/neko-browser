@@ -200,7 +200,17 @@ element"）：页面通过 DOM API 插入的脚本现在会真正执行，而不
 globalThis` 全局互通/事件处理属性/CustomEvent/innerText/matchMedia/
 performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 
-### URLSearchParams（Partial）
+### URL 和 URLSearchParams（Partial）
+
+`new URL(input, base)`、`URL.parse` 和 `URL.canParse` 使用浏览器自己的 URL 解析器。
+原型上的组件访问器按 [URL §6.1](https://url.spec.whatwg.org/#api) 读取和修改同一条记录。
+`origin` 只读。写入无效 `href` 会抛出 TypeError 并保留原记录。组件编码和支持范围见
+[URL 设计](../design/url.md)。
+
+`url.searchParams` 始终返回同一对象。改写 `href` 或 `search` 会更新列表，反向修改
+列表后会在下一次读取 URL 时序列化。只读访问保留原始查询字节。URL 向 QuickJS GC
+标记参数对象，解析记录由参数对象拥有，页面单独持有列表时也不会访问已释放的 URL。
+测试入口为 `DomBinderTest.Url*`。
 
 按 [URL §6.2](https://url.spec.whatwg.org/#interface-urlsearchparams) 支持字符串、
 可迭代二元组和自有可枚举字符串键记录。重复键保留顺序，`delete` 和 `has`

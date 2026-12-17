@@ -63,6 +63,28 @@ TEST(UrlTest, EmptyPortIsNormalizedAway)
   EXPECT_EQ(r.value().Serialize(), "https://example.com/path");
 }
 
+TEST(UrlTest, ComponentWritesKeepDelimitersInTheirOwnFields)
+{
+  auto parsed = Url::Parse("https://example.test:8443/path");
+  ASSERT_TRUE(parsed.has_value());
+  auto& value = parsed.value();
+  using Part = Url::Component;
+  EXPECT_TRUE(value.SetComponent(Part::kHost, "new.test"));
+  EXPECT_EQ(value.GetComponent(Part::kHost), "new.test:8443");
+  EXPECT_TRUE(value.SetComponent(Part::kPort, "443"));
+  EXPECT_EQ(value.GetComponent(Part::kPort), "");
+  EXPECT_FALSE(value.SetComponent(Part::kHostname, "a.test:22"));
+  EXPECT_FALSE(value.SetComponent(Part::kHost, "user@other.test"));
+  EXPECT_FALSE(value.SetComponent(Part::kProtocol, "data:"));
+  EXPECT_TRUE(value.SetComponent(Part::kPathname, "a/../b #?"));
+  EXPECT_TRUE(value.SetComponent(Part::kSearch, "??é#'"));
+  EXPECT_TRUE(value.SetComponent(Part::kHash, "#a ?b#c"));
+  EXPECT_EQ(value.Serialize(true), "https://new.test/b%20%23%3F??%C3%A9%23%27#a%20?b#c");
+  EXPECT_EQ(value.Serialize(), "https://new.test/b%20%23%3F??%C3%A9%23%27");
+  EXPECT_FALSE(value.SetComponent(Part::kHref, "relative"));
+  EXPECT_EQ(value.GetComponent(Part::kOrigin), "https://new.test");
+}
+
 TEST(UrlTest, ParseQueryAndFragment)
 {
   const auto r = Url::Parse("https://example.com/a/b?x=1#section");
