@@ -2308,6 +2308,13 @@ void StyleEngine::ComputeElement(dom::Element& element,
       it = winners.erase(it);
       continue;
     }
+    if (it->first == "box-sizing") {
+      // Resets commonly put border-box on html and explicitly inherit it
+      // on descendants. Without that keyword the property is non-inherited.
+      out.box_sizing = action == 1 ? inherited.box_sizing : BoxSizing::kContentBox;
+      it = winners.erase(it);
+      continue;
+    }
     if (it->first == "display") {
       // `display` is inherited (CSS Display 3 section 2.1), but the UA
       // stylesheet outranks inheritance, so only an explicit `inherit` /

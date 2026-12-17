@@ -4,6 +4,10 @@
 
 ## 已实现
 
+- `box-sizing: inherit` 逐层沿用父元素的计算值，支持根元素设置
+  `border-box` 后用通配选择器显式继承。`unset` 和 `initial` 仍回到
+  `content-box`。覆盖见 `StyleTest.BoxSizingInheritsOnlyWhenRequested`。
+
 - tokenizer（ident/at-keyword/hash/数字/尺寸/百分比/字符串/标点/注释）
 - parser 支持样式表（限定规则和 @media 嵌套）、声明块和 !important。
   按 [CSS Syntax 的声明解析步骤](https://drafts.csswg.org/css-syntax-3/#consume-declaration)

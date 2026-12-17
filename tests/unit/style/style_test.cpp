@@ -1217,6 +1217,24 @@ TEST(StyleTest, BoxSizingFromStylesheet)
   EXPECT_EQ(Style(engine, *doc, "#x").box_sizing, BoxSizing::kBorderBox);
 }
 
+TEST(StyleTest, BoxSizingInheritsOnlyWhenRequested)
+{
+  auto doc = MakeDoc(R"HTML(
+    <style>
+      html { box-sizing: border-box }
+      *, *:before, *:after { box-sizing: inherit }
+    </style>
+    <main><div><img id="avatar"></div>
+      <div style="box-sizing:unset"><span id="content"></span></div>
+      <div id="initial" style="box-sizing:initial"></div>
+    </main>)HTML");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+  EXPECT_EQ(Style(engine, *doc, "#avatar").box_sizing, BoxSizing::kBorderBox);
+  EXPECT_EQ(Style(engine, *doc, "#content").box_sizing, BoxSizing::kContentBox);
+  EXPECT_EQ(Style(engine, *doc, "#initial").box_sizing, BoxSizing::kContentBox);
+}
+
 // <pre> is defined by its whitespace handling: the UA stylesheet has to say
 // `white-space: pre`.  The property itself was implemented and the declaration was
 // simply missing, so every <pre> collapsed its newlines and indentation -- the
