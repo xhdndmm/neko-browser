@@ -812,17 +812,10 @@ struct XhrWrapper
   JSValue on_abort = JS_UNDEFINED;
   // addEventListener("load"|"error"|"readystatechange"|"abort", fn) entries.
   std::vector<std::pair<std::string, JSValue>> listeners;
-  // Deferred (async) completion: send() already fetched the response into the
-  // pending_* payload, but the DONE transition and the readystatechange/
-  // load|error events wait for the next Impl::RunPendingTimers pump so
-  // handlers assigned after send() observe them (browser task semantics).
+  // A completion already in the pump's snapshot must not publish to an XHR
+  // reopened by another callback in the same turn.
+  std::uint64_t generation = 0;
   bool pending_delivery = false;
-  bool pending_network_error = false;
-  int pending_status = 0;
-  std::string pending_status_text;
-  std::string pending_response_text;
-  std::string pending_response_url;
-  std::vector<std::pair<std::string, std::string>> pending_response_headers;
 };
 
 void EnsureXhrClassRegistered(JSRuntime* rt);
@@ -1047,7 +1040,7 @@ struct Impl
   // without this set that timer would still fire -- and, since a deferred timer
   // is put back into |timers|, a cancelled one would even be resurrected.
   // Cleared at the start of every turn.
-  std::unordered_set<int> cleared_timer_ids;
+  std::unordered_set<int64_t> cleared_timer_ids;
   int64_t next_raf_id = 1;
 
   // Async XMLHttpRequest completions queued by send() (the transport itself
@@ -1059,7 +1052,8 @@ struct Impl
   {
     XhrWrapper* wrapper = nullptr;
     JSValue self = JS_UNDEFINED;
-    bool network_error = false;
+    std::uint64_t generation = 0;
+    std::optional<FetchResponse> response; // absent for network errors
   };
   std::vector<PendingXhrCompletion> pending_xhr_completions;
 

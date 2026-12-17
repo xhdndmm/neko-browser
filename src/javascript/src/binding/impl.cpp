@@ -2212,6 +2212,8 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
       ++it;
     }
   }
+  // The other task queues can also cancel a timer in the due snapshot.
+  cleared_timer_ids.clear();
   const auto ports_start = std::chrono::steady_clock::now();
   const int ports = RunPendingMessagePortTasks(*this);
   const auto sockets_start = std::chrono::steady_clock::now();
@@ -2227,7 +2229,6 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
     breakdown->xhr += static_cast<std::size_t>(xhr);
   }
   int ran = ports + sockets + xhr;
-  cleared_timer_ids.clear();
   const auto turn_begin = std::chrono::steady_clock::now();
   // Budgeted microtask drain for the interactive pump: the exhaustive checkpoint
   // is kept when no turn budget is set (the load path must see a final

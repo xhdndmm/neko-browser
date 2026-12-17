@@ -204,6 +204,14 @@ element"）：页面通过 DOM API 插入的脚本现在会真正执行，而不
 globalThis` 全局互通/事件处理属性/CustomEvent/innerText/matchMedia/
 performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 
+### XHR 完成任务（Partial）
+
+`send()` 仍同步获取数据。异步模式下，事件循环持有每次请求自己的响应及 XHR 引用，
+按请求代次检查后发布，重新 `open()` 或 `abort()` 不会让旧任务交付新数据。
+每次异步完成后进行 [HTML 微任务检查](https://html.spec.whatwg.org/multipage/webappapis.html#perform-a-microtask-checkpoint)，
+回调可以取消本轮已到期的定时器。交互模式仍遵守脚本执行预算。
+测试见 `FetchTest.Xhr*`。
+
 ### 脚本内的样式和布局读取（Partial）
 
 脚本写入后，在首次读取样式、元素几何或交叉观察目标之前，通过 `PageApis::flush_layout`

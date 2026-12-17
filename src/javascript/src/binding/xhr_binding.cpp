@@ -90,6 +90,7 @@ XhrWrapper* XhrOf(JSContext* /*ctx*/, JSValueConst this_val)
 // later against the new state.
 void CancelPendingXhrDelivery(Impl& impl, XhrWrapper* w)
 {
+  ++w->generation;
   if (!w->pending_delivery) {
     return;
   }
@@ -175,12 +176,10 @@ JSValue XhrOpen(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
   if (!ok) {
     return JS_EXCEPTION;
   }
-  if (argc >= 3 && !JS_IsUndefined(argv[2]) && !JS_IsNull(argv[2])) {
-    w->async_requested = JS_ToBool(ctx, argv[2]) > 0;
-  }
   const auto url = w->impl->ResolveResourceUrl(raw_url);
   if (url.empty())
     return JS_ThrowSyntaxError(ctx, "invalid request URL");
+  w->async_requested = argc < 3 || JS_ToBool(ctx, argv[2]) > 0;
   w->method = method;
   w->url = url;
   w->request_headers.clear();
@@ -188,6 +187,7 @@ JSValue XhrOpen(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
   w->status_text.clear();
   w->response_text.clear();
   w->response_headers.clear();
+  w->response_url.clear();
   // open() aborts an in-flight request (DOM Standard §5.2 open() step 7).
   CancelPendingXhrDelivery(*w->impl, w);
   w->ready_state = 1; // OPENED
@@ -216,6 +216,24 @@ JSValue XhrSetRequestHeader(JSContext* ctx, JSValueConst this_val, int argc, JSV
   }
   w->request_headers.emplace_back(name, value);
   return JS_UNDEFINED;
+}
+
+// open() has already cleared the old response. Keep the network-error state
+// empty and publish a successful payload as a unit before notifying handlers.
+void CompleteXhr(JSContext* ctx, XhrWrapper& xhr, JSValueConst self, FetchResponse* response)
+{
+  const auto generation = xhr.generation;
+  xhr.ready_state = 4;
+  if (response) {
+    xhr.status = response->status;
+    xhr.status_text = std::move(response->status_text);
+    xhr.response_text = std::move(response->body);
+    xhr.response_url = response->final_url.empty() ? xhr.url : std::move(response->final_url);
+    xhr.response_headers = std::move(response->headers);
+  }
+  FireXhrEvent(ctx, &xhr, self, "readystatechange");
+  if (generation == xhr.generation)
+    FireXhrEvent(ctx, &xhr, self, response ? "load" : "error");
 }
 
 JSValue XhrSend(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
@@ -285,36 +303,13 @@ JSValue XhrSend(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
     // The transport itself stays synchronous -- the response is fetched
     // here, blocking -- which is a documented approximation.
     w->pending_delivery = true;
-    w->pending_network_error = !response.has_value();
-    if (response.has_value()) {
-      w->pending_status = response.value().status;
-      w->pending_status_text = response.value().status_text;
-      w->pending_response_text = response.value().body;
-      w->pending_response_url =
-          response.value().final_url.empty() ? w->url : response.value().final_url;
-      w->pending_response_headers = response.value().headers;
-    }
-    w->impl->pending_xhr_completions.push_back(
-        Impl::PendingXhrCompletion{w, JS_DupValue(ctx, this_val), w->pending_network_error});
+    Impl::PendingXhrCompletion task{w, JS_DupValue(ctx, this_val), w->generation, std::nullopt};
+    if (response)
+      task.response.emplace(std::move(response.value()));
+    w->impl->pending_xhr_completions.push_back(std::move(task));
     return JS_UNDEFINED;
   }
-  // Synchronous mode (open(..., false)): block and complete inside send(),
-  // exactly like before.
-  w->ready_state = 4; // DONE
-  if (!response.has_value()) {
-    // Network error: status stays 0, body empty; fire readystatechange then
-    // error (DOM Standard §5.1 "the error steps").
-    FireXhrEvent(ctx, w, this_val, "readystatechange");
-    FireXhrEvent(ctx, w, this_val, "error");
-    return JS_UNDEFINED;
-  }
-  w->status = response.value().status;
-  w->status_text = response.value().status_text;
-  w->response_text = response.value().body;
-  w->response_url = response.value().final_url.empty() ? w->url : response.value().final_url;
-  w->response_headers = response.value().headers;
-  FireXhrEvent(ctx, w, this_val, "readystatechange");
-  FireXhrEvent(ctx, w, this_val, "load");
+  CompleteXhr(ctx, *w, this_val, response ? &response.value() : nullptr);
   return JS_UNDEFINED;
 }
 
@@ -333,6 +328,7 @@ JSValue XhrAbort(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueCon
     w->status_text.clear();
     w->response_text.clear();
     w->response_headers.clear();
+    w->response_url.clear();
     FireXhrEvent(ctx, w, this_val, "readystatechange");
     FireXhrEvent(ctx, w, this_val, "abort");
   }
@@ -623,32 +619,21 @@ int PumpXhrCompletions(Impl& impl)
   std::vector<Impl::PendingXhrCompletion> pending;
   pending.swap(impl.pending_xhr_completions);
   int delivered = 0;
+  const auto start = std::chrono::steady_clock::now();
   for (Impl::PendingXhrCompletion& entry : pending) {
     XhrWrapper* w = entry.wrapper;
-    if (w == nullptr || !w->pending_delivery) {
-      JS_FreeValue(impl.ctx, entry.self);
-      continue;
+    if (w && w->pending_delivery && entry.generation == w->generation) {
+      w->pending_delivery = false;
+      CompleteXhr(impl.ctx, *w, entry.self, entry.response ? &*entry.response : nullptr);
+      // As with timers and message ports, promise jobs run between tasks,
+      // including turns that have no due timers or animation frames.
+      if (impl.turn_budget_ms > 0)
+        impl.engine.RunPendingJobsUntil(start + std::chrono::milliseconds(impl.turn_budget_ms));
+      else
+        impl.engine.RunPendingJobs();
+      ++delivered;
     }
-    w->pending_delivery = false;
-    w->ready_state = 4; // DONE
-    if (!entry.network_error) {
-      w->status = w->pending_status;
-      w->status_text = std::move(w->pending_status_text);
-      w->response_text = std::move(w->pending_response_text);
-      w->response_url = std::move(w->pending_response_url);
-      w->response_headers = std::move(w->pending_response_headers);
-    } else {
-      // Network error: status stays 0, body empty (DOM Standard §5.1 "the
-      // error steps").
-      w->status = 0;
-      w->status_text.clear();
-      w->response_text.clear();
-      w->response_headers.clear();
-    }
-    FireXhrEvent(impl.ctx, w, entry.self, "readystatechange");
-    FireXhrEvent(impl.ctx, w, entry.self, entry.network_error ? "error" : "load");
     JS_FreeValue(impl.ctx, entry.self);
-    ++delivered;
   }
   return delivered;
 }
