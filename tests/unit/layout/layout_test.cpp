@@ -1665,6 +1665,31 @@ TEST(LayoutTest, BlockChildSpecifiedWidthWidensTheShrinkToFitParent)
   EXPECT_FLOAT_EQ(u->width, 130.0f);
 }
 
+TEST(LayoutTest, NestedInlineSplitsAroundInFlowBlocksInSourceOrder)
+{
+  Page page = Build("<body style='margin:0'><span style='font-size:12px'>before"
+                    "<em><div id=first style='height:32px'>row</div>"
+                    "<div id=hidden style='display:none'>hidden</div>"
+                    "<p id=second style='margin:0;height:20px'>details</p></em>"
+                    "after</span></body>");
+  const auto* body = FindBox(*page.root, "body", *page.doc);
+  const auto* first = FindBox(*page.root, "#first", *page.doc);
+  const auto* second = FindBox(*page.root, "#second", *page.doc);
+  ASSERT_NE(body, nullptr);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(FindBox(*page.root, "#hidden", *page.doc), nullptr);
+  ASSERT_EQ(body->lines.size(), 2u);
+  ASSERT_EQ(body->lines[0].runs.size(), 1u);
+  ASSERT_EQ(body->lines[1].runs.size(), 1u);
+  EXPECT_EQ(body->lines[0].runs[0].text, "before");
+  EXPECT_EQ(body->lines[1].runs[0].text, "after");
+  EXPECT_FLOAT_EQ(body->lines[1].runs[0].font_size, 12);
+  EXPECT_LT(body->lines[0].runs[0].y, first->y);
+  EXPECT_FLOAT_EQ(first->y + first->height, second->y);
+  EXPECT_GE(body->lines[1].runs[0].y, second->y + second->height);
+}
+
 TEST(LayoutTest, InlineBlockHoldsBlockChildren)
 {
   // The inline-block's content is a block formatting context; a block child

@@ -56,6 +56,10 @@
   不重建布局树（真实页面逐张懒加载封面时，每张一次全量重排把滚动拖死）；
   固有尺寸盒（缺一个轴）仍重建布局
 - inline layout（词级换行 → 行盒 → 文本游程，inline 元素样式作用于文本）
+  普通行内元素中的流内块按 [CSS 2.2 §9.2.1.1](https://www.w3.org/TR/CSS22/visuren.html#anonymous-block-level)
+  拆分外层行。布局收集时用游标栈访问嵌套的行内元素，按 DOM 顺序交错排布
+  文字和块级子元素。原子行内盒保留独立的内部布局。元素、样式均为本次
+  布局期间的非拥有引用。跨分片的行内边框装饰尚未完整实现。
 - **text-align**（CSS Text 3 §5）：`left`（默认）/`center`/`right` 在行内把内容
   移到可用宽度内的对应位置；`justify` 已解析但未实现（词间不分散）；UA 样式
   `caption { text-align: center }` 使表格标题居中

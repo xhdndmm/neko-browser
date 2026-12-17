@@ -589,6 +589,30 @@ TEST(PageTest, RepeatedGeometryQueriesDoNotRelayout)
   EXPECT_FLOAT_EQ(after->width, 80.0f);
 }
 
+TEST(PageTest, LinksInBlockChildrenOfInlineWrappersRemainHitTestable)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml("<body style='margin:0;text-align:center'><span>"
+                            "<div><a href='a' id=a style='display:inline-block'>About</a></div>"
+                            "<p style='margin:16px 0'><a href='b' id=b>Terms</a></p>"
+                            "</span></body>")
+                  .has_value());
+  page.Layout(640, 200);
+  const auto* a = dom::QuerySelector(*page.document(), "#a");
+  const auto* b = dom::QuerySelector(*page.document(), "#b");
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  const auto first = page.ElementBoxGeometry(*a);
+  const auto second = page.ElementBoxGeometry(*b);
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(second);
+  EXPECT_FLOAT_EQ(first->x + first->width / 2, 320);
+  EXPECT_FLOAT_EQ(second->x + second->width / 2, 320);
+  EXPECT_GE(second->y, first->y + first->height + 16);
+  EXPECT_EQ(page.ElementAt(320, first->y + first->height / 2), a);
+  EXPECT_EQ(page.ElementAt(320, second->y + second->height / 2), b);
+}
+
 // pointer-events: none (CSS UI 4 §6.6): decorative overlays must be
 // transparent to hit testing so clicks reach the real control underneath.
 // baidu.com's chat-input wrapper layers (box-shadow/border/anime) cover the

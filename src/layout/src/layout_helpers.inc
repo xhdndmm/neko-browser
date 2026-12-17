@@ -437,9 +437,6 @@ void ComputeReplacedSize(const style::ComputedStyle& style,
                          float& out_h,
                          const LayoutBox* edges);
 
-// CollectInline is implemented as a Builder method (see BuildLayoutTree) so it
-// can lay out nested inline-blocks on demand; see the Builder struct below.
-
 // Defined below; used by LayoutLines when placing an inline-block's inner box.
 void TranslateBox(LayoutBox& box, float dx, float dy);
 
