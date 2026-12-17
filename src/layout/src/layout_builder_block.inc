@@ -193,7 +193,8 @@ std::unique_ptr<LayoutBox> BuildFloat(dom::Element& element,
                         containing_width,
                         /*containing_height=*/0,
                         replaced_w,
-                        replaced_h);
+                        replaced_h,
+                        box.get());
   }
 
   const float border_padding_w =
@@ -378,20 +379,39 @@ void CollectInline(dom::Node& node,
   }
   if (IsReplacedElement(child_element.tag_name())) {
     const image::Image* img = images != nullptr ? images->Find(child_element) : nullptr;
+    // Undecorated images use the compact line fragment. A decorated
+    // replaced element also needs a border box for paint and geometry.
+    std::unique_ptr<LayoutBox> box;
+    const auto nonzero = [](const style::SizeSpec& spec) {
+      return spec.value != 0 || spec.is_calc || spec.is_extremum;
+    };
+    if (child_style.border_style != style::BorderStyle::kNone || child_style.background_color ||
+        !child_style.box_shadows.empty() || nonzero(child_style.padding_left) ||
+        nonzero(child_style.padding_right) || nonzero(child_style.padding_top) ||
+        nonzero(child_style.padding_bottom) || nonzero(child_style.margin_left) ||
+        nonzero(child_style.margin_right) || nonzero(child_style.margin_top) ||
+        nonzero(child_style.margin_bottom)) {
+      box = CreateElementBox(child_element);
+      ResolveBoxEdges(*box, containing_width);
+    }
     float w = 0;
     float h = 0;
-    ComputeReplacedSize(child_style, child_element, img, containing_width, percent_base_height, w, h);
-    // A replaced image/media/canvas/svg element's baseline is its bottom
-    // edge.
-    items.push_back(InlineItem{{},
-                               &child_style,
-                               &child_element,
-                               /*line_break=*/false,
-                               /*atomic=*/true,
-                               img,
-                               w,
-                               h,
-                               /*baseline_offset=*/h});
+    ComputeReplacedSize(
+        child_style, child_element, img, containing_width, percent_base_height, w, h, box.get());
+    if (box) {
+      box->x = box->margin_left;
+      box->y = box->margin_top;
+      box->width =
+          w + box->border_left + box->border_right + box->padding_left + box->padding_right;
+      box->height =
+          h + box->border_top + box->border_bottom + box->padding_top + box->padding_bottom;
+      box->image = img;
+      w = box->width + box->margin_left + box->margin_right;
+      h = box->height + box->margin_top + box->margin_bottom;
+    }
+    // The baseline is the bottom margin edge (CSS 2.2 §10.8).
+    items.push_back(
+        InlineItem{{}, &child_style, &child_element, false, true, img, w, h, h, std::move(box)});
     return;
   }
   // Form controls render as atomic inline boxes with value/placeholder.
@@ -899,7 +919,8 @@ std::unique_ptr<LayoutBox> BuildBlock(dom::Element& element,
                         containing_width,
                         percent_base_h,
                         replaced_w,
-                        replaced_h);
+                        replaced_h,
+                        box.get());
   }
 
   // Width: explicit (px or %) or fill the containing block.
@@ -1140,7 +1161,7 @@ std::unique_ptr<LayoutBox> BuildAbsolute(dom::Element& element,
     const image::Image* img = images != nullptr ? images->Find(element) : nullptr;
     float replaced_w = 0;
     float replaced_h = 0;
-    ComputeReplacedSize(box->style, element, img, cb_w, cb_h, replaced_w, replaced_h);
+    ComputeReplacedSize(box->style, element, img, cb_w, cb_h, replaced_w, replaced_h, box.get());
     content_width = replaced_w;
     box->image = img;
   } else if (!box->style.left_auto && !box->style.right_auto) {
@@ -1166,7 +1187,7 @@ std::unique_ptr<LayoutBox> BuildAbsolute(dom::Element& element,
     const image::Image* img = images != nullptr ? images->Find(element) : nullptr;
     float replaced_w = 0;
     float replaced_h = 0;
-    ComputeReplacedSize(box->style, element, img, cb_w, cb_h, replaced_w, replaced_h);
+    ComputeReplacedSize(box->style, element, img, cb_w, cb_h, replaced_w, replaced_h, box.get());
     content_height = replaced_h;
     box->image = img;
   } else {

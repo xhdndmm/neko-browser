@@ -1279,6 +1279,45 @@ TEST(PageTest, VideoPlayPauseSeekAndDuration)
   EXPECT_TRUE(page.IsVideoPlaying(*video));
 }
 
+TEST(PageTest, PaddedInlineImageReservesItsBorderBoxAndPaintsOnlyInsidePadding)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml("<body style='margin:0;text-align:center'>"
+                            "<img width=40 height=20 style='vertical-align:top;padding:8px 4px;"
+                            "margin:3px 2px;border:2px solid #0044cc;background:#cccccc'>"
+                            "<div id=next>below</div></body>")
+                  .has_value());
+  dom::Element* img = dom::QuerySelector(*page.document(), "img");
+  dom::Element* next = dom::QuerySelector(*page.document(), "#next");
+  ASSERT_NE(img, nullptr);
+  ASSERT_NE(next, nullptr);
+  page.Layout(100, 100);
+  const auto bounds = page.ElementBoxGeometry(*img);
+  ASSERT_TRUE(bounds);
+  EXPECT_FLOAT_EQ(bounds->x, 24);
+  EXPECT_FLOAT_EQ(bounds->y, 3);
+  EXPECT_FLOAT_EQ(bounds->width, 52);
+  EXPECT_FLOAT_EQ(bounds->height, 40);
+  EXPECT_FLOAT_EQ(bounds->client_height, 36);
+  const auto following = page.ElementBoxGeometry(*next);
+  ASSERT_TRUE(following);
+  EXPECT_FLOAT_EQ(following->y, 46);
+
+  page.SetElementImage(*img, SolidImage(4, 2, 192, 64, 0));
+  const auto frame = page.Rasterize(100, 100);
+  auto red = [&](int x, int y) {
+    return frame.pixels()[static_cast<std::size_t>(100 * y + x) * 4];
+  };
+  EXPECT_EQ(red(50, 1), 255);
+  EXPECT_EQ(red(50, 3), 0);
+  EXPECT_EQ(red(50, 8), 204);
+  EXPECT_EQ(red(50, 13), 192);
+  EXPECT_EQ(red(50, 32), 192);
+  EXPECT_EQ(red(50, 33), 204);
+  EXPECT_EQ(red(28, 18), 204);
+  EXPECT_EQ(red(31, 18), 192);
+}
+
 TEST(PageTest, RendersElementImageAtIntrinsicSize)
 {
   Page page;

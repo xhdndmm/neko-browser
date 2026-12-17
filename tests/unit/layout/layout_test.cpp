@@ -1083,6 +1083,8 @@ TEST(LayoutTest, ResponsiveImagesRespectSizeLimitsAndIntrinsicRatio)
     <div id="tall"><img style="max-height:60px"></div>
     <div id="fixed"><img style="width:250px;height:75px"></div>
     <div id="small"><img style="width:64px"></div>
+    <div id="padded"><img style="width:100%;box-sizing:border-box;padding:10px"></div>
+    <div id="bounded"><img style="box-sizing:border-box;padding:10px"></div>
     <div id="min"><img style="min-width:180px"></div>)HTML")
                  .Parse();
   style::StyleEngine styles;
@@ -1102,6 +1104,9 @@ TEST(LayoutTest, ResponsiveImagesRespectSizeLimitsAndIntrinsicRatio)
   check("#tall", 120, 60);
   check("#fixed", 160, 75);
   check("#small", 64, 32);
+  // The 160px border box contains a 140x70 image plus padding.
+  check("#padded", 160, 90);
+  check("#bounded", 160, 90);
   check("#min", 180, 90);
   const auto* block = FindBox(*root, "#block img", *doc);
   ASSERT_NE(block, nullptr);

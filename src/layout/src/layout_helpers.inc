@@ -426,14 +426,16 @@ void CollectText(std::string_view text,
 // Percentages resolve against |containing_width| / |containing_height|; a
 // percentage height with an indefinite base (|containing_height| <= 0) is
 // treated as auto (CSS 2.2 §10.5), and the intrinsic ratio then carries it.
-// Defined after ParseNonNegativeInt; declared here for CollectInline.
+// |edges| supplies the resolved border and padding of a decorated box.
+// Plain inline images do not allocate a separate box.
 void ComputeReplacedSize(const style::ComputedStyle& style,
                          const dom::Element& element,
                          const image::Image* img,
                          float containing_width,
                          float containing_height,
                          float& out_w,
-                         float& out_h);
+                         float& out_h,
+                         const LayoutBox* edges);
 
 // CollectInline is implemented as a Builder method (see BuildLayoutTree) so it
 // can lay out nested inline-blocks on demand; see the Builder struct below.
@@ -1639,7 +1641,8 @@ void ComputeReplacedSize(const style::ComputedStyle& style,
                          float containing_width,
                          float containing_height,
                          float& out_w,
-                         float& out_h)
+                         float& out_h,
+                         const LayoutBox* edges)
 {
   // Intrinsic size: the decoded frame when available; <video>/<canvas>/<svg>
   // without one fall back to the CSS default replaced size 300x150 (an svg's
@@ -1663,20 +1666,38 @@ void ComputeReplacedSize(const style::ComputedStyle& style,
   // rendered picture stretched).  A percentage HEIGHT against an INDEFINITE
   // containing block height (|containing_height| <= 0) is auto per CSS 2.2
   // §10.5 -- it falls through and the ratio carries it.
+  const float extras_w = edges == nullptr ? 0
+                                          : edges->border_left + edges->border_right +
+                                                edges->padding_left + edges->padding_right;
+  const float extras_h = edges == nullptr ? 0
+                                          : edges->border_top + edges->border_bottom +
+                                                edges->padding_top + edges->padding_bottom;
+  const auto content_width = [&](const style::SizeSpec& width) {
+    return SpecToContent(width, containing_width, extras_w, style.box_sizing);
+  };
   std::optional<float> spec_w;
   std::optional<float> spec_h;
   if (style.width.has_value()) {
-    spec_w = ResolveSize(style.width.value(), containing_width);
+    spec_w = content_width(*style.width);
   } else if (const std::optional<std::int64_t> attr = ParseNonNegativeInt(element, "width")) {
     spec_w = static_cast<float>(attr.value());
+    if (style.box_sizing == style::BoxSizing::kBorderBox) {
+      spec_w = std::max(0.0f, *spec_w - extras_w);
+    }
   }
   if (style.height.has_value()) {
     const style::SizeSpec& height = style.height.value();
     if (!height.percent || containing_height > 0) {
-      spec_h = ResolveSize(height, height.percent ? containing_height : containing_width);
+      spec_h = SpecToContent(height,
+                             height.percent ? containing_height : containing_width,
+                             extras_h,
+                             style.box_sizing);
     }
   } else if (const std::optional<std::int64_t> attr = ParseNonNegativeInt(element, "height")) {
     spec_h = static_cast<float>(attr.value());
+    if (style.box_sizing == style::BoxSizing::kBorderBox) {
+      spec_h = std::max(0.0f, *spec_h - extras_h);
+    }
   }
 
   // CSS 2.2 §§10.4, 10.7. Apply the constraints before deriving an auto
@@ -1684,21 +1705,15 @@ void ComputeReplacedSize(const style::ComputedStyle& style,
   // unconstrained and distorts block images. Minimums take precedence.
   const auto clamp_width = [&](float width) {
     if (style.max_width) {
-      width = std::min(width, ResolveSize(*style.max_width, containing_width));
+      width = std::min(width, content_width(*style.max_width));
     }
     if (style.min_width) {
-      width = std::max(width, ResolveSize(*style.min_width, containing_width));
+      width = std::max(width, content_width(*style.min_width));
     }
     return std::max(0.0f, width);
   };
   const auto clamp_height = [&](float height) {
-    if (style.max_height && (!style.max_height->percent || containing_height > 0)) {
-      height = std::min(height, ResolveSize(*style.max_height, containing_height));
-    }
-    if (style.min_height && (!style.min_height->percent || containing_height > 0)) {
-      height = std::max(height, ResolveSize(*style.min_height, containing_height));
-    }
-    return std::max(0.0f, height);
+    return ClampContentHeight(height, style, extras_h, containing_height);
   };
   // SVG 2 §8.12 and CSS 2.2 §10.3.2: a viewBox supplies a ratio, not
   // pixel dimensions. With both axes auto, use the available content
@@ -1711,8 +1726,7 @@ void ComputeReplacedSize(const style::ComputedStyle& style,
       ratio = view->width / view->height;
       intrinsic_w = std::max(0.0f,
                              containing_width - ResolveSize(style.margin_left, containing_width) -
-                                 ResolveSize(style.margin_right, containing_width) -
-                                 HorizontalBoxExtras(style));
+                                 ResolveSize(style.margin_right, containing_width) - extras_w);
     }
   }
   out_w = clamp_width(spec_w.value_or(intrinsic_w));

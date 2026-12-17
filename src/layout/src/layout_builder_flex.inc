@@ -22,8 +22,14 @@
       float replaced_h = 0;
       if (replaced_media) {
         replaced_image = images != nullptr ? images->Find(element) : nullptr;
-        ComputeReplacedSize(
-            box->style, element, replaced_image, containing_width, cb_h, replaced_w, replaced_h);
+        ComputeReplacedSize(box->style,
+                            element,
+                            replaced_image,
+                            containing_width,
+                            cb_h,
+                            replaced_w,
+                            replaced_h,
+                            box.get());
       }
 
       const float border_padding_w =
@@ -415,7 +421,8 @@
                               avail_width,
                               /*containing_height=*/0,
                               replaced_w,
-                              replaced_h);
+                              replaced_h,
+                              &edges);
           item.base_main = row ? replaced_w : replaced_h;
         } else if (row) {
           item.base_main = MeasureContent(child_el, styles, registry).max;
