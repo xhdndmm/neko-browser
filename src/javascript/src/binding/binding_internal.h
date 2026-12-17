@@ -231,6 +231,7 @@ base::Result<void> CheckCorsAccess(const std::string& page_url,
 // ---------------------------------------------------------------------------
 // CSSStyleDeclaration wrappers are distinct from node wrappers.
 JSValue ElementGetStyle(JSContext* ctx, JSValueConst this_val);
+JSValue ElementSetStyle(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 
 // ---------------------------------------------------------------------------
 // Accessor/method registration helpers.

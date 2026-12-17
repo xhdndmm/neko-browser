@@ -41,7 +41,7 @@ interface ElementBindingElementProto {
   [Getter=ElementGetInnerHTML, Setter=ElementSetInnerHTML] attribute any innerHTML;
   [Getter=ElementGetOuterHTML] readonly attribute any outerHTML;
   [Getter=NodeGetTextContent] readonly attribute any innerText;
-  [Getter=ElementGetStyle] readonly attribute any style;
+  [Getter=ElementGetStyle, Setter=ElementSetStyle] attribute any style;
   [Getter=ElementGetClassList] readonly attribute any classList;
   [Getter=ElementGetDataset] readonly attribute any dataset;
   [Getter=ElementGetDir, Setter=ElementSetDir] attribute any dir;

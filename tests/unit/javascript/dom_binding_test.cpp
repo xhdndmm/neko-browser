@@ -2389,6 +2389,70 @@ TEST_F(DomBinderTest, NodeFilterExposesTraversalConstants)
                        "    && walker.nextNode() === child; })()"));
 }
 
+TEST_F(DomBinderTest, StyleDeclarationHandlesPriorityCustomPropertiesAndSingleValueWrites)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const el = document.getElementById('first');
+    const style = el.style;
+    style.cssText='color: red !IMPORTANT; color: blue; --Accent: A; --accent: b; width: 2px;';
+    const values=[style.color,style.getPropertyPriority('COLOR'),style.getPropertyValue('--Accent'),
+                  style.getPropertyValue('--accent')];
+    style.setProperty('--Accent','changed','IMPORTANT');
+    style.setProperty('width','5px','invalid');
+    style.color = 'brown; display: none';
+    style.setProperty('color','green !important');
+    style.setProperty('height: 9px; width','90px');
+    values.push(style.width,style.height,style.color,style.display,style.getPropertyPriority('--Accent'));
+    style.setProperty('width','', 'invalid');
+    style['background-color']='blue';
+    values.push(style.width,style.backgroundColor,style.removeProperty('--accent'),style.cssText);
+    style.backgroundColor = null;
+    values.push(style.backgroundColor,el.hasAttribute('style'));
+    return values.join('|');
+  })())JS"),
+            "red|important|A|b|2px||red||important||blue|b|color: red !important; --Accent: "
+            "changed !important; background-color: blue;||true");
+}
+
+TEST_F(DomBinderTest, StyleDeclarationEnumeratesLiveNamesAndReflectsCssText)
+{
+  EXPECT_EQ(
+      EvalString(R"JS((() => {
+    const e=document.getElementById('main');
+    const s=e.style;
+    e.style='color: blue; --Title: one; margin-left: 3px;';
+    const result=[s.length,s[0],s.item(1),s[2],s.item(3),typeof s[3],
+                  Object.keys(s).join(','),s.cssText];
+    e.setAttribute('style','opacity: 0.5');
+    result.push(s[0],s.length,s.cssText,typeof s[1]);
+    s.cssText='';
+    result.push(s.length,s.cssText,e.getAttribute('style') === '');
+    const view=getComputedStyle(e);
+    try { view.cssText='display: none'; } catch(e){result.push(e.name);}
+    return result.join('|');
+  })())JS"),
+      "3|color|--Title|margin-left||undefined|0,1,2|color: blue; --Title: one; margin-left: 3px;|"
+      "opacity|1|opacity: 0.5;|undefined|0||true|NoModificationAllowedError");
+}
+
+TEST_F(DomBinderTest, InvalidAndUnchangedInlineDeclarationsDoNotNotify)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const e=document.getElementById('first');
+    const o = new MutationObserver(() => {});
+    o.observe(e,{attributes:true, attributeOldValue:true});
+    e.style.setProperty('color','red','important');
+    e.style.setProperty('color','red','IMPORTANT');
+    e.style.setProperty('color','green','foo');
+    e.style.width = '5px;display:none';
+    e.style.removeProperty('absent');
+    e.style.color = 'red';
+    const records = o.takeRecords();
+    return [records.length,records[0].oldValue===null,records[1].oldValue,e.style.getPropertyPriority('color')].join('|');
+  })())JS"),
+            "2|true|color: red !important|");
+}
+
 TEST_F(DomBinderTest, StyleDeclaration)
 {
   EXPECT_TRUE(EvalBool("(function(){ var e = document.getElementById('first'); "

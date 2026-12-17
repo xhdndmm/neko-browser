@@ -73,10 +73,13 @@
   **textContent 近似**——真实 innerText 是渲染文本：隐藏元素剔除、
   空白归一化，本引擎暂未实现布局相关 innerText）、
   `style`（CSSStyleDeclaration）。
-- **CSSStyleDeclaration**：`setProperty/getPropertyValue/removeProperty` 以及
+- **CSSStyleDeclaration** 支持 `cssText`、`length`、`item()`、数字下标、
+  `setProperty/getPropertyValue/getPropertyPriority/removeProperty` 以及
   一组直接访问器（width/height/color/background-color/font-size/...），
   `element.style` 保留对象身份，读写内联 style 属性。`getComputedStyle` 每次返回
   一个独立的只读声明，写入会抛出 `NoModificationAllowedError`。
+  内联属性名保留 CSS 变量的大小写，支持 `important` 优先级，拒绝通过单值接口
+  传入多条声明。内联简写仍以原属性名枚举，尚未实现完整的 CSSOM 简写展开和语法校验。
 - **事件循环**：`setTimeout/setInterval/clearTimeout/clearInterval` +
   `DomBinder::RunPendingTimers()`（到期即执行，重复定时器按间隔累加避免漂移）；
   `addEventListener` 注册的监听器可通过 `dispatchEvent`（JS 侧，元素或

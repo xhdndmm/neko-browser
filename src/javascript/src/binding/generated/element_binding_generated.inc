@@ -159,7 +159,11 @@ void DefineGeneratedElementBindingElementProto(JSContext* ctx, Impl& impl)
       ctx, impl.element_proto, "outerHTML", MakeGetter(ctx, "outerHTML", ElementGetOuterHTML));
   DefineGetter(
       ctx, impl.element_proto, "innerText", MakeGetter(ctx, "innerText", NodeGetTextContent));
-  DefineGetter(ctx, impl.element_proto, "style", MakeGetter(ctx, "style", ElementGetStyle));
+  DefineAccessor(ctx,
+                 impl.element_proto,
+                 "style",
+                 MakeGetter(ctx, "style", ElementGetStyle),
+                 MakeSetter(ctx, "style", ElementSetStyle));
   DefineGetter(
       ctx, impl.element_proto, "classList", MakeGetter(ctx, "classList", ElementGetClassList));
   DefineGetter(ctx, impl.element_proto, "dataset", MakeGetter(ctx, "dataset", ElementGetDataset));

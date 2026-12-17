@@ -150,6 +150,34 @@ std::shared_ptr<javascript::DomBinder> RunScripts(renderer::Page& page,
       timings);
 }
 
+TEST(PageScriptsTest, InlinePriorityParticipatesInLiveCascade)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(0);
+  base::ThreadPool pool(2);
+  auto binder = RunScripts(page,
+                           R"HTML(
+    <html><head><style>#item { color: green !important; }</style></head><body>
+    <div id="item"></div><script>
+      const el = document.getElementById('item');
+      const computed = getComputedStyle(el);
+      el.style.color = 'red';
+      const values = [computed.color];
+      el.style.setProperty('color', 'red', 'important');
+      values.push(computed.color,el.style.getPropertyPriority('color'));
+      el.style.removeProperty('color');
+      values.push(computed.color,computed.getPropertyPriority('color'));
+    </script></body></html>
+  )HTML",
+                           recorder,
+                           pool);
+  ASSERT_NE(binder, nullptr);
+  const auto result = binder->Evaluate("values.join('|')");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "rgb(0, 128, 0)|rgb(255, 0, 0)|important|rgb(0, 128, 0)|");
+}
+
 TEST(PageScriptsTest, ComputedStyleSerializesCssValuesAndInheritedVariables)
 {
   renderer::Page page;
