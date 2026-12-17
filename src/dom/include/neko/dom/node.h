@@ -116,6 +116,10 @@ public:
   // style, layout, and paint traversals from script-created deep trees.
   static constexpr std::size_t kMaximumTreeDepth = 512;
 
+  // DOM host-including inclusive ancestor. Use for insertion checks, never
+  // for contains(), selector matching or ordinary DOM tree traversal.
+  bool IsHostIncludingInclusiveAncestorOf(const Node& node) const;
+
   // Returns whether |child|'s subtree would exceed the tree-depth budget when
   // inserted here. This does not require |child| to be detached, so callers
   // can validate a move before releasing its current owner.

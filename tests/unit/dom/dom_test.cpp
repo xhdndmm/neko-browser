@@ -99,6 +99,54 @@ TEST(DomTest, RejectsInvalidInsertionsWithoutMutatingTree)
   EXPECT_EQ(parent->child_count(), 1u);
 }
 
+TEST(DomTest, TemplateContentsRespectOwnershipWithoutBecomingDomChildren)
+{
+  auto root = std::make_unique<Element>("div");
+  auto host = std::make_unique<HTMLTemplateElement>();
+  auto* contents = host->content();
+  ASSERT_TRUE(root->AppendChild(std::move(host)));
+  ASSERT_TRUE(contents->AppendChild(std::make_unique<Element>("p")));
+  EXPECT_EQ(contents->parent(), nullptr);
+  EXPECT_EQ(root->first_child()->first_child(), nullptr);
+  EXPECT_FALSE(contents->CanAcceptChild(*root));
+  EXPECT_FALSE(contents->first_child()->CanAcceptChild(*root));
+  EXPECT_TRUE(contents->CanAcceptChild(Element("span")));
+}
+
+TEST(DomTest, TemplateContentsShareTheHostDepthBudget)
+{
+  Element root("div");
+  Node* parent = &root;
+  for (std::size_t depth = 1; depth < Node::kMaximumTreeDepth; ++depth) {
+    auto child = std::make_unique<Element>("div");
+    Node* raw = child.get();
+    ASSERT_TRUE(parent->AppendChild(std::move(child)));
+    parent = raw;
+  }
+  auto host = std::make_unique<HTMLTemplateElement>();
+  auto* contents = host->content();
+  ASSERT_TRUE(contents->AppendChild(std::make_unique<Text>("text")));
+  EXPECT_TRUE(parent->WouldExceedMaximumTreeDepth(*host));
+  auto child = contents->RemoveChild(contents->first_child());
+  ASSERT_TRUE(parent->AppendChild(std::move(host)));
+  EXPECT_TRUE(contents->WouldExceedMaximumTreeDepth(*child));
+  EXPECT_FALSE(contents->CanAcceptChild(*child));
+}
+
+TEST(DomTest, FragmentOnlyConsumesDepthForItsChildren)
+{
+  Element root("div");
+  Node* parent = &root;
+  for (std::size_t depth = 1; depth < Node::kMaximumTreeDepth; ++depth) {
+    ASSERT_TRUE(parent->AppendChild(std::make_unique<Element>("div")));
+    parent = parent->first_child();
+  }
+  auto fragment = std::make_unique<DocumentFragment>();
+  ASSERT_TRUE(fragment->AppendChild(std::make_unique<Text>("at the limit")));
+  EXPECT_TRUE(parent->AppendChild(std::move(fragment)));
+  EXPECT_EQ(parent->TextContent(), "at the limit");
+}
+
 TEST(DomTest, RejectsInsertionsBeyondMaximumTreeDepth)
 {
   auto root = std::make_unique<Element>("root");

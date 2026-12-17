@@ -672,8 +672,8 @@ ChildCountExcluding(const dom::Node& parent, dom::NodeType type, const dom::Node
 
 bool CheckPreInsertion(JSContext* ctx, dom::Node* parent, dom::Node* node, dom::Node* reference)
 {
-  if (node == parent || node->node_type() == dom::NodeType::kDocument ||
-      IsAncestorOf(node, parent)) {
+  if (node->node_type() == dom::NodeType::kDocument ||
+      node->IsHostIncludingInclusiveAncestorOf(*parent)) {
     ThrowDomException(ctx, "HierarchyRequestError", "Range.insertNode: invalid insertion target");
     return false;
   }

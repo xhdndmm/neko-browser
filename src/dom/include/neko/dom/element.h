@@ -280,10 +280,21 @@ class DocumentFragment : public Node
 public:
   DocumentFragment();
 
+  // Only a template owns a hosted fragment. The host outlives its content
+  // and is deliberately not a parent for DOM traversal or event dispatch.
+  const HTMLTemplateElement* host() const
+  {
+    return host_;
+  }
+
   std::string_view node_name() const override
   {
     return "#document-fragment";
   }
+
+private:
+  friend class HTMLTemplateElement;
+  const HTMLTemplateElement* host_ = nullptr;
 };
 
 // HTMLTemplateElement (WHATWG HTML 4.12.3): the element's parsed children and

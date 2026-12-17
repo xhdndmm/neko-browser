@@ -121,7 +121,7 @@ JSValue InsertNodeChecked(JSContext* ctx,
     return ThrowDomException(
         ctx, "HierarchyRequestError", where + ": cannot insert a Document node");
   }
-  if (IsAncestorOf(child, parent)) {
+  if (child->IsHostIncludingInclusiveAncestorOf(*parent)) {
     return ThrowDomException(ctx, "HierarchyRequestError", where + ": cannot insert an ancestor");
   }
   if (parent->WouldExceedMaximumTreeDepth(*child)) {
@@ -908,8 +908,9 @@ JSValue NodeReplaceChild(JSContext* ctx, JSValueConst this_val, int argc, JSValu
     return ThrowDomException(
         ctx, "NotFoundError", "replaceChild: oldChild is not a child of this node");
   }
-  if (new_child == parent || new_child->node_type() == dom::NodeType::kDocument ||
-      IsAncestorOf(new_child, parent)) {
+  if (new_child->node_type() == dom::NodeType::kDocument ||
+      new_child->IsHostIncludingInclusiveAncestorOf(*parent) ||
+      parent->WouldExceedMaximumTreeDepth(*new_child)) {
     return ThrowDomException(ctx, "HierarchyRequestError", "replaceChild: invalid newChild");
   }
   // Insert the new child before the old one, then remove the old one.

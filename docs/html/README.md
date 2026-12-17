@@ -42,6 +42,11 @@
   "in template"（13.4），其节点仍写入返回的 `DocumentFragment`（context 元素
   本身从不插入）。**未建模**：frameset-ok 标志——本解析器无 in frameset 模式，
   该步骤没有可观察差异（见 `OpenTemplate` 注释）。
+  模板独占其内容片段。片段以非拥有指针记录宿主，`parentNode` 仍为 `null`。
+  按 [DOM 插入有效性检查](https://dom.spec.whatwg.org/#concept-node-ensure-pre-insertion-validity)，
+  插入前沿父节点和宿主检查循环。深度上限为 512 层，片段和宿主共享一层，
+  移动片段时只有实际插入的子节点占用深度。测试见 `DomTest.TemplateContents*`
+  及 `DomBinderTest.TemplateContentRejectsHostMovesBeforeDetaching`。
 - **form element pointer（WHATWG 13.2.1 / 13.2.6.4.7，2026-10）**：in body 的
   `<form>` 在指针非空且栈上无 template 时是 parse error 并忽略；否则若默认
   作用域内有打开的 form，先把它移出开元素栈再插入新元素，且仅当栈上无

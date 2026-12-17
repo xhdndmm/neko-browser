@@ -5584,6 +5584,35 @@ TEST_F(DomBinderTest, BeforeAfterAndReplaceWithInsertAroundTheNode)
   EXPECT_EQ(EvalString("document.getElementById('s1').nextSibling.id"), "u1");
 }
 
+TEST_F(DomBinderTest, TemplateContentRejectsHostMovesBeforeDetaching)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const outer = document.createElement('section');
+    const template = document.createElement('template');
+    outer.appendChild(template);
+    template.innerHTML = '<div><i></i></div>';
+    const content = template.content;
+    const target = content.firstChild;
+    const errors = [];
+    for (const move of [
+      () => content.appendChild(template),
+      () => target.insertBefore(outer, target.firstChild),
+      () => target.replaceChild(template, target.firstChild),
+      () => {
+        const range = document.createRange();
+        range.setStart(target, 0);
+        range.insertNode(template);
+      }
+    ]) {
+      try { move(); } catch (e) { errors.push(e.name); }
+    }
+    return [errors.filter(e => e === 'HierarchyRequestError').length,
+      template.parentNode === outer, content.parentNode === null,
+      template.contains(target), target.firstChild.nodeName].join(',');
+  })())JS"),
+            "4,true,true,false,I");
+}
+
 TEST_F(DomBinderTest, ModernInsertionRejectsCycles)
 {
   // An ancestor must never be inserted into its own descendant.  appendChild
