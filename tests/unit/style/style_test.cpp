@@ -996,6 +996,32 @@ TEST(StyleTest, WidthHeightAndBackground)
   EXPECT_EQ(style.background_color.value(), (css::Color{255, 0, 0, 255}));
 }
 
+TEST(StyleTest, BackgroundPositionUsesSignedLengthsAndRespectsTheCascade)
+{
+  auto doc = MakeDoc(R"HTML(
+    <style>
+      div {font-size:12px;background:url(tile.png) 0 -17px repeat-x}
+      #x {background-position:calc(50% - 2px) -1.5em;background-repeat:no-repeat}
+      #y {background-position:top}
+      #z {background-position:120% -15%}
+    </style><body><div id="x"></div><div id="y"></div><div id="z"></div></body>
+  )HTML");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+  const auto& x = Style(engine, *doc, "#x");
+  EXPECT_FLOAT_EQ(x.background_position_x, 0.5F);
+  EXPECT_FLOAT_EQ(x.background_offset_x, -2.0F);
+  EXPECT_FLOAT_EQ(x.background_offset_y, -18.0F);
+  EXPECT_FALSE(x.background_repeat_x);
+  const auto& y = Style(engine, *doc, "#y");
+  EXPECT_FLOAT_EQ(y.background_position_x, 0.5F);
+  EXPECT_FLOAT_EQ(y.background_position_y, 0.0F);
+  EXPECT_FLOAT_EQ(y.background_offset_y, 0.0F);
+  const auto& z = Style(engine, *doc, "#z");
+  EXPECT_FLOAT_EQ(z.background_position_x, 1.2F);
+  EXPECT_FLOAT_EQ(z.background_position_y, -0.15F);
+}
+
 // background-repeat / background-position keywords must survive parsing:
 // news.cctv.com builds its section backdrops from 1px strips tiled with
 // `repeat-x left top`, and losing the repeat flag made the painter smear the

@@ -510,11 +510,12 @@ struct ComputedStyle
   // flat color.
   bool background_repeat_x = true;
   bool background_repeat_y = true;
-  // background-position keywords resolved to fractions of the leftover space
-  // (left/top = 0, center = 0.5, right/bottom = 1); default left top.  Only
-  // keyword and percentage forms are modelled; lengths fall back to left/top.
+  // Each background-position axis is a fraction of the space left by
+  // the tile (center = 0.5) plus a signed offset in CSS pixels.
   float background_position_x = 0.0F;
   float background_position_y = 0.0F;
+  float background_offset_x = 0.0F;
+  float background_offset_y = 0.0F;
 
   // CSS background-image linear-gradient() layers, in declaration order:
   // background_gradients[0] is the TOP layer (CSS Backgrounds 3 §2.1).  Only

@@ -3517,41 +3517,14 @@ void StyleEngine::ComputeElement(dom::Element& element,
   // split on whitespace; scanning stops at the first comma (only the first
   // background layer is modelled).
   const auto background_tokens = [](std::string_view value) {
-    std::string cleaned(value);
-    const std::size_t comma = cleaned.find(',');
-    if (comma != std::string::npos) {
-      cleaned.resize(comma);
-    }
-    std::string stripped;
-    stripped.reserve(cleaned.size());
-    std::size_t pos = 0;
-    while (pos < cleaned.size()) {
-      if (cleaned.compare(pos, 4, "url(") == 0) {
-        const std::size_t close = cleaned.find(')', pos);
-        if (close == std::string::npos) {
-          break;
-        }
-        pos = close + 1;
-        stripped.push_back(' ');
-        continue;
-      }
-      stripped.push_back(cleaned[pos]);
-      ++pos;
-    }
+    std::string cleaned = base::ToLower(SplitTopLevelCommas(value).front());
+    std::replace_if(
+        cleaned.begin(), cleaned.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
     std::vector<std::string> tokens;
-    std::string current;
-    for (const char c : neko::base::ToLower(stripped)) {
-      if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-        if (!current.empty()) {
-          tokens.push_back(std::move(current));
-          current.clear();
-        }
-      } else {
-        current.push_back(c);
+    for (const auto part : SplitWhitespaceTopLevel(cleaned)) {
+      if (!part.starts_with("url(")) {
+        tokens.emplace_back(part);
       }
-    }
-    if (!current.empty()) {
-      tokens.push_back(std::move(current));
     }
     return tokens;
   };
@@ -3586,64 +3559,75 @@ void StyleEngine::ComputeElement(dom::Element& element,
     out.background_repeat_y = y;
     return true;
   };
-  // left|center|right top|center|bottom / percentages, any order; the free
-  // axis fills x first.  Lengths and calc() fall back to the default (a
-  // documented approximation).
+  // CSS Backgrounds §2.6, one- and two-value positions. A missing
+  // second component defaults to center. A shorthand with no position
+  // instead resets both axes to their initial 0% value.
   const auto apply_background_position = [&](std::string_view value, bool from_shorthand) {
-    float x = 0.0F;
-    float y = 0.0F;
+    struct Axis
+    {
+      float fraction = 0.5F;
+      float offset = 0;
+    };
+    Axis x, y;
     bool have_x = false;
     bool have_y = false;
-    bool applied = false;
-    for (const std::string& token : background_tokens(value)) {
-      float fraction = 0.0F;
+    for (const auto& word : background_tokens(value)) {
+      if (have_x && have_y)
+        break;
+      const auto slash = word.find('/');
+      const auto token = word.substr(0, slash);
       if (token == "top" || token == "bottom") {
-        y = token == "bottom" ? 1.0F : 0.0F;
+        y.fraction = token == "bottom" ? 1.0F : 0.0F;
         have_y = true;
-        applied = true;
-        continue;
-      }
-      if (token == "left") {
-        fraction = 0.0F;
-      } else if (token == "right") {
-        fraction = 1.0F;
-      } else if (token == "center") {
-        fraction = 0.5F;
-      } else if (token.size() > 1 && token.back() == '%') {
-        try {
-          fraction = std::stof(token.substr(0, token.size() - 1)) / 100.0F;
-        } catch (const std::exception&) {
-          continue;
+      } else if (token == "left" || token == "right") {
+        if (have_x) {
+          y = x;
+          have_y = true;
         }
-        fraction = std::clamp(fraction, 0.0F, 1.0F);
-      } else {
-        continue;
-      }
-      if (!have_x) {
-        x = fraction;
+        x = {token == "right" ? 1.0F : 0.0F, 0};
         have_x = true;
-      } else if (!have_y) {
-        y = fraction;
-        have_y = true;
+      } else {
+        std::optional<Axis> axis;
+        if (token == "center") {
+          axis = Axis{};
+        } else if (auto spec = ParseSize(token, size_ctx); spec && !spec->is_extremum) {
+          if (spec->is_calc) {
+            axis = Axis{spec->calc.percent / 100.0F, spec->calc.offset};
+          } else if (spec->percent) {
+            axis = Axis{spec->value / 100.0F, 0};
+          } else if (const auto v = css::ParseCssValue(token);
+                     v.type == css::CssValue::Type::kLength || v.number == 0) {
+            axis = Axis{0, spec->value};
+          }
+        }
+        if (axis && std::isfinite(axis->fraction) && std::isfinite(axis->offset)) {
+          if (!have_x) {
+            x = *axis;
+            have_x = true;
+          } else {
+            y = *axis;
+            have_y = true;
+          }
+        }
       }
-      applied = true;
+      if (slash != std::string::npos)
+        break; // background-size follows
     }
-    if (!applied) {
-      if (from_shorthand) {
-        out.background_position_x = 0.0F; // shorthand resets the family
-        out.background_position_y = 0.0F;
-      }
-      return false;
+    if (!have_x && !have_y) {
+      if (!from_shorthand)
+        return;
+      x = y = {0, 0};
     }
-    out.background_position_x = x;
-    out.background_position_y = y;
-    return true;
+    out.background_position_x = x.fraction;
+    out.background_position_y = y.fraction;
+    out.background_offset_x = x.offset;
+    out.background_offset_y = y.offset;
   };
   if (const css::Declaration* d = find("background-repeat")) {
     (void)apply_background_repeat(d->value, /*from_shorthand=*/false);
   }
   if (const css::Declaration* d = find("background-position")) {
-    (void)apply_background_position(d->value, /*from_shorthand=*/false);
+    apply_background_position(d->value, /*from_shorthand=*/false);
   }
   if (const css::Declaration* d = find("background")) {
     const css::CssValue v = css::ParseCssValue(d->value);
@@ -3687,8 +3671,13 @@ void StyleEngine::ComputeElement(dom::Element& element,
     }
     // The shorthand sets the whole background family: absent keywords reset
     // repeat/position to their initial values.
-    (void)apply_background_repeat(d->value, /*from_shorthand=*/true);
-    (void)apply_background_position(d->value, /*from_shorthand=*/true);
+    const auto shorthand = *property_priority("background");
+    if (outranks(shorthand, property_priority("background-repeat"))) {
+      (void)apply_background_repeat(d->value, /*from_shorthand=*/true);
+    }
+    if (outranks(shorthand, property_priority("background-position"))) {
+      apply_background_position(d->value, /*from_shorthand=*/true);
+    }
   }
 
   // aspect-ratio (CSS Box Sizing 4): "1", "16 / 9" or "1 / 1" (single number

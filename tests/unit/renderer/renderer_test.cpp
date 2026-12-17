@@ -1660,6 +1660,36 @@ std::tuple<int, int, int> RgbAt(const paint::Rasterizer& image, int x, int y)
   return {image.pixels()[offset], image.pixels()[offset + 1], image.pixels()[offset + 2]};
 }
 
+TEST(PageTest, BackgroundPositionSelectsTheRequestedRowsAndRepeatsOnOneAxis)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <style>body{margin:0}
+      div{width:16px;height:4px;background:url(sprite.png) 0 -2px repeat-x}
+      #next{background-position:-20001px 1px}
+    </style><div id="first"></div><div id="next"></div>)HTML")
+                  .has_value());
+  for (const auto* selector : {"#first", "#next"}) {
+    auto* div = dom::QuerySelector(*page.document(), selector);
+    ASSERT_NE(div, nullptr);
+    auto tile = SolidImage(2, 4, 240, 10, 10);
+    for (std::size_t i = 0; i < 8; ++i) {
+      tile.rgba[i * 4] = i < 4 ? 240 : 0;
+      tile.rgba[i * 4 + 2] = i % 2 == 0 ? 10 : 210;
+    }
+    page.SetElementImage(*div, std::move(tile));
+  }
+  page.Layout(400, 300);
+  const auto image = page.Rasterize(400, 300);
+  EXPECT_EQ(RgbAt(image, 0, 0), std::make_tuple(0, 10, 10));
+  EXPECT_EQ(RgbAt(image, 15, 1), std::make_tuple(0, 10, 210));
+  EXPECT_EQ(RgbAt(image, 5, 2), std::make_tuple(255, 255, 255));
+  EXPECT_EQ(RgbAt(image, 5, 4), std::make_tuple(255, 255, 255));
+  EXPECT_EQ(RgbAt(image, 0, 5), std::make_tuple(240, 10, 210));
+  EXPECT_EQ(RgbAt(image, 15, 7), std::make_tuple(0, 10, 10));
+  EXPECT_EQ(RgbAt(image, 15, 8), std::make_tuple(255, 255, 255));
+}
+
 bool HasColor(const paint::Rasterizer& image, int r, int g, int b)
 {
   for (std::size_t i = 0; i + 2 < image.pixels().size(); i += 4) {

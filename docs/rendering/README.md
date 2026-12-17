@@ -6,6 +6,10 @@
 
 - Layout Tree → Paint → Display List → 软件光栅化 → PPM 输出
 - background / border / text 绘制、alpha 混合、裁剪
+- [CSS 背景位置](https://www.w3.org/TR/css-backgrounds-3/#background-position)
+  支持单层背景的一到两个位置值，包含关键字、带符号的长度、百分比与线性
+  `calc()`。平铺时先按图块尺寸取余，再从可见范围绘制。三到四值的边缘偏移
+  和完整的 `background-size` 尚未实现。无长度偏移的 `no-repeat` 仍按覆盖盒子处理。
 - 文本：FreeType 灰度字形（`neko::graphics`，抗锯齿、UTF-8、glyph 缓存；
   见 ADR 0009），无字体时回退内嵌 8x8 位图字体（ASCII；ADR 0005）
 - 布局文本宽度按真实 advance 测量（词宽/空格/命中测试），与绘制一致
