@@ -1155,8 +1155,9 @@ TEST(BrowserControllerTest, ScriptedFormSubmitSnapshotsEntryListAtCallTime)
                                // the page, so the scripted submit() below runs.
                                "<script>document.title='loaded';</script>"
                                "</body></html>"});
-  fetch.Add("http://example.com/s",
-            FakeFetcher::Route{200, {{"content-type", "text/html"}}, "<html><body>ok</body></html>"});
+  fetch.Add(
+      "http://example.com/s",
+      FakeFetcher::Route{200, {{"content-type", "text/html"}}, "<html><body>ok</body></html>"});
   BrowserController controller(tp.path(), std::ref(fetch));
   controller.NewTab();
   ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
@@ -1167,17 +1168,16 @@ TEST(BrowserControllerTest, ScriptedFormSubmitSnapshotsEntryListAtCallTime)
   // Set the value, submit, then schedule a timer that clears it.  The timer is
   // due before the queued submission is drained.
   EXPECT_EQ(EvaluatePageString(*tab,
-                                "document.getElementById('kw').value='hello';"
-                                "document.getElementById('form').submit();"
-                                "setTimeout(function(){"
-                                "document.getElementById('kw').value='';},0);"
-                                "'submitted'"),
+                               "document.getElementById('kw').value='hello';"
+                               "document.getElementById('form').submit();"
+                               "setTimeout(function(){"
+                               "document.getElementById('kw').value='';},0);"
+                               "'submitted'"),
             "submitted");
   controller.PumpScriptTimers();
 
   const std::vector<std::string> requests = fetch.Requests();
-  const auto it =
-      std::find(requests.begin(), requests.end(), "http://example.com/s?wd=hello");
+  const auto it = std::find(requests.begin(), requests.end(), "http://example.com/s?wd=hello");
   EXPECT_NE(it, requests.end())
       << "form.submit() must snapshot the entry list at call time; recorded: "
       << testing::PrintToString(requests);
@@ -1207,8 +1207,9 @@ TEST(BrowserControllerTest, ScriptedFormSubmitFromClickSnapshotsEntryList)
                                "kw.value='';"
                                "});"
                                "</script></body></html>"});
-  fetch.Add("http://example.com/s",
-            FakeFetcher::Route{200, {{"content-type", "text/html"}}, "<html><body>ok</body></html>"});
+  fetch.Add(
+      "http://example.com/s",
+      FakeFetcher::Route{200, {{"content-type", "text/html"}}, "<html><body>ok</body></html>"});
   BrowserController controller(tp.path(), std::ref(fetch));
   controller.NewTab();
   ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
@@ -4018,25 +4019,24 @@ TEST(BrowserControllerTest, FirstPaintHappensBeforePageScriptsRun)
   // The observing fetch needs the controller it belongs to; it is constructed
   // right after, and every fetch this test makes happens after that.
   BrowserController* controller_ptr = nullptr;
-  BrowserController controller(tp.path(),
-                              [&fetch, &controller_ptr, &frame_before_script,
-                               &published_before_script](const url::Url& request,
-                                                         std::string_view cookie,
-                                                         const RequestContext& context) {
-                                if (controller_ptr != nullptr &&
-                                    request.Serialize() == "http://example.com/slow.js") {
-                                  // Snapshot* is the GUI's own thread-safe read
-                                  // path: what the window could draw right now.
-                                  const TabSnapshot snapshot = controller_ptr->SnapshotActiveTab();
-                                  frame_before_script = snapshot.frame != nullptr;
-                                  published_before_script = snapshot.page != nullptr;
-                                }
-                                return fetch(request, cookie, context);
-                              });
+  BrowserController controller(
+      tp.path(),
+      [&fetch, &controller_ptr, &frame_before_script, &published_before_script](
+          const url::Url& request, std::string_view cookie, const RequestContext& context) {
+        if (controller_ptr != nullptr && request.Serialize() == "http://example.com/slow.js") {
+          // Snapshot* is the GUI's own thread-safe read
+          // path: what the window could draw right now.
+          const TabSnapshot snapshot = controller_ptr->SnapshotActiveTab();
+          frame_before_script = snapshot.frame != nullptr;
+          published_before_script = snapshot.page != nullptr;
+        }
+        return fetch(request, cookie, context);
+      });
   controller_ptr = &controller;
   ASSERT_TRUE(controller.NewTab() >= 0);
   ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
-  EXPECT_TRUE(published_before_script.load()) << "the document was not published before its scripts ran";
+  EXPECT_TRUE(published_before_script.load())
+      << "the document was not published before its scripts ran";
   EXPECT_TRUE(frame_before_script.load()) << "no frame was painted before the page's scripts ran";
 
   // The load still finishes on the same document.

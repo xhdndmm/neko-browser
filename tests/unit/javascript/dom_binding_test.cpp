@@ -2168,7 +2168,6 @@ TEST_F(DomBinderTest, EventListenerFromScript)
       "return hits === 1 && window._ev.type === 'click' && window._ev.target === e; })()"));
 }
 
-
 TEST_F(DomBinderTest, ElementClickRunsSyntheticActivation)
 {
   int submits = 0;
@@ -2183,9 +2182,8 @@ TEST_F(DomBinderTest, ElementClickRunsSyntheticActivation)
   apis.navigate = [&](const std::string& url) { navigated = url; };
   apis.form_submit = [&](dom::Element& form, dom::Element* submitter, bool request) {
     ++submits;
-    submitter_id = submitter != nullptr
-                       ? std::string(submitter->GetAttribute("id").value_or(""))
-                       : std::string();
+    submitter_id = submitter != nullptr ? std::string(submitter->GetAttribute("id").value_or(""))
+                                        : std::string();
     request_submit = request;
     (void)form;
   };
@@ -2198,13 +2196,14 @@ TEST_F(DomBinderTest, ElementClickRunsSyntheticActivation)
 
   // click() fires a bubbling, cancelable click event, then the submit button's
   // activation submits the owner form with itself as the submitter.
-  EXPECT_EQ(eval("(function(){ document.body.innerHTML = '<form id=f><button id=b>x</button></form>';"
-                 "window._seen = null;"
-                 "document.addEventListener('click', function(e){ window._seen = e; });"
-                 "document.getElementById('b').click();"
-                 "return String(window._seen !== null && window._seen.target.id === 'b' "
-                 "&& window._seen.bubbles && window._seen.cancelable); })()"),
-            "true");
+  EXPECT_EQ(
+      eval("(function(){ document.body.innerHTML = '<form id=f><button id=b>x</button></form>';"
+           "window._seen = null;"
+           "document.addEventListener('click', function(e){ window._seen = e; });"
+           "document.getElementById('b').click();"
+           "return String(window._seen !== null && window._seen.target.id === 'b' "
+           "&& window._seen.bubbles && window._seen.cancelable); })()"),
+      "true");
   EXPECT_EQ(submits, 1);
   EXPECT_EQ(submitter_id, "b");
   EXPECT_TRUE(request_submit);
@@ -6196,17 +6195,16 @@ TEST(DomBinderPumpBreakdownTest, TurnBudgetDefersMicrotasksInsteadOfAbortingThem
   // deadline already in the past.  The continuation then runs long enough to poll
   // the interrupt handler, which is where an uncapped first job matters: it must
   // finish (and record its completion), not be cut in half.
-  ASSERT_TRUE(
-      binder
-          .Evaluate("globalThis.log=[];"
-                    "setTimeout(function(){"
-                    "  var t=Date.now(); while (Date.now()-t < 6) {}"
-                    "  globalThis.log.push('timer');"
-                    "  Promise.resolve().then(function(){"
-                    "    var s=Date.now(); while (Date.now()-s < 12) {}"
-                    "    globalThis.log.push('micro-done'); });"
-                    "}, 0);")
-          .has_value());
+  ASSERT_TRUE(binder
+                  .Evaluate("globalThis.log=[];"
+                            "setTimeout(function(){"
+                            "  var t=Date.now(); while (Date.now()-t < 6) {}"
+                            "  globalThis.log.push('timer');"
+                            "  Promise.resolve().then(function(){"
+                            "    var s=Date.now(); while (Date.now()-s < 12) {}"
+                            "    globalThis.log.push('micro-done'); });"
+                            "}, 0);")
+                  .has_value());
 
   binder.SetTurnBudgetMs(1);
   for (int i = 0; i < 4; ++i) {

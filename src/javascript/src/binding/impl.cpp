@@ -6,10 +6,10 @@
 // IDL interface-constructor support, and the Impl constructor/destructor
 // plus its methods (wrapping, timers, event dispatch).
 
+#include "neko/base/logging.h"
 #include "neko/base/status.h"
 #include "neko/base/string_util.h"
 #include "neko/base/version.h"
-#include "neko/base/logging.h"
 #include "neko/dom/element.h"
 #include "neko/dom/node.h"
 #include "neko/javascript/script_engine_internal.h"
@@ -2280,8 +2280,8 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
       continue;
     }
     if (turn_budget_ms > 0 && ran > 0 &&
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - turn_begin)
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                              turn_begin)
                 .count() >= turn_budget_ms) {
       for (std::size_t rest = timer_index; rest < due.size(); ++rest) {
         if (due[rest].repeating || cleared_timer_ids.contains(due[rest].id)) {
@@ -2383,12 +2383,13 @@ int Impl::RunPendingRaf()
     // needs at least one callback to have run, so a single slow frame still
     // makes progress instead of livelocking the queue.
     if (turn_budget_ms > 0 && ran > 0 &&
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - turn_start)
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                              turn_start)
                 .count() >= turn_budget_ms) {
-      raf_queue.insert(raf_queue.begin(),
-                       std::make_move_iterator(raf_pending.begin() + static_cast<std::ptrdiff_t>(i)),
-                       std::make_move_iterator(raf_pending.end()));
+      raf_queue.insert(
+          raf_queue.begin(),
+          std::make_move_iterator(raf_pending.begin() + static_cast<std::ptrdiff_t>(i)),
+          std::make_move_iterator(raf_pending.end()));
       raf_pending.resize(i);
       break;
     }

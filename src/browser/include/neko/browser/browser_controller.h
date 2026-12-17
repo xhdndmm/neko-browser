@@ -907,7 +907,8 @@ private:
   // scripts run, so the user sees content instead of a blank tab while a heavy
   // bundle executes (see LoadBytes).  The load continues and republishes the
   // final document (title, dirty frame) when the scripts are done.
-  void PublishFirstPaint(Tab& tab, const std::shared_ptr<renderer::Page>& page, const std::string& url);
+  void
+  PublishFirstPaint(Tab& tab, const std::shared_ptr<renderer::Page>& page, const std::string& url);
   mutable std::mutex stats_mutex_;
   PumpStats pump_turn_stats_;
   // Guarded by stats_mutex_ with the measurements above: written by the GUI

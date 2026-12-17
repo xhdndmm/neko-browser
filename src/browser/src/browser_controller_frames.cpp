@@ -211,8 +211,8 @@ RuntimeStats BrowserController::SnapshotRuntimeStats() const
 }
 
 void BrowserController::PublishFirstPaint(Tab& tab,
-                                         const std::shared_ptr<renderer::Page>& page,
-                                         const std::string& url)
+                                          const std::shared_ptr<renderer::Page>& page,
+                                          const std::string& url)
 {
   if (page == nullptr) {
     return;
@@ -323,8 +323,7 @@ void BrowserController::ProduceFrameBody(Tab& tab)
   const int delta_rows = tab.frame_scroll_rows - scroll_rows;
   const bool can_blit = previous_frame != nullptr && !tab.frame_animations_active &&
                         previous_frame->width == width && previous_frame->height == height &&
-                        delta_rows != 0 &&
-                        tab.frame_layout_version == tab.page->layout_version() &&
+                        delta_rows != 0 && tab.frame_layout_version == tab.page->layout_version() &&
                         static_cast<int>(previous_frame->rgba.size()) == width * height * 4 &&
                         delta_rows > -height && delta_rows < height;
   if (can_blit) {
