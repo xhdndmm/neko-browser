@@ -137,6 +137,9 @@ struct InlineItem
   float baseline_offset = 0; // baseline from this atomic box's top (for vertical-align)
   // For an inline-block atomic box: its inner block layout.
   std::unique_ptr<LayoutBox> block_box = nullptr;
+  // CSS Text 3 §5.1: the common ancestor controls soft wrapping between
+  // inline boxes. Unset means it is the block that owns this line.
+  std::optional<style::WhiteSpace> boundary_space = std::nullopt;
 };
 
 // An absolutely positioned child collected while laying out a parent's
@@ -383,6 +386,22 @@ float SpecToContent(const style::SizeSpec& spec,
     return std::max(0.0f, resolved - borders_paddings);
   }
   return resolved;
+}
+
+float ClampContentHeight(float height,
+                         const style::ComputedStyle& style,
+                         float border_padding,
+                         float percent_base)
+{
+  if (style.max_height && (!style.max_height->percent || percent_base > 0)) {
+    height = std::min(
+        height, SpecToContent(*style.max_height, percent_base, border_padding, style.box_sizing));
+  }
+  if (style.min_height && (!style.min_height->percent || percent_base > 0)) {
+    height = std::max(
+        height, SpecToContent(*style.min_height, percent_base, border_padding, style.box_sizing));
+  }
+  return std::max(0.0f, height);
 }
 
 // Border-box size that corresponds to a content-box size.
@@ -752,7 +771,9 @@ void LayoutLines(std::vector<InlineItem>& items,
     if (item.atomic) {
       // Atomic inline box (<img> or inline-block): an indivisible box flowing
       // on the current line.
-      while (x + item.width > line_right) {
+      const auto space = item.boundary_space.value_or(container_style.white_space);
+      const bool may_wrap = space != style::WhiteSpace::kNowrap && space != style::WhiteSpace::kPre;
+      while (may_wrap && x + item.width > line_right) {
         const float prev_top = line_top;
         if (x > line_left) {
           flush_line();
@@ -962,6 +983,27 @@ void ApplySpecifiedWidth(const style::ComputedStyle& style, IntrinsicWidths& wid
   widths.max = content;
   if (set_min) {
     widths.min = content;
+  }
+}
+
+// Intrinsic contributions are content-box sizes. Clamp against definite
+// constraints before adding margins and border/padding to the line once.
+void ClampIntrinsicWidth(const style::ComputedStyle& style, IntrinsicWidths& widths)
+{
+  const auto definite = [](const std::optional<style::SizeSpec>& spec) {
+    return spec && !spec->percent && !spec->is_calc && !spec->is_extremum;
+  };
+  if (definite(style.max_width)) {
+    const float limit =
+        SpecToContent(*style.max_width, 0, HorizontalBoxExtras(style), style.box_sizing);
+    widths.min = std::min(widths.min, limit);
+    widths.max = std::min(widths.max, limit);
+  }
+  if (definite(style.min_width)) {
+    const float limit =
+        SpecToContent(*style.min_width, 0, HorizontalBoxExtras(style), style.box_sizing);
+    widths.min = std::max(widths.min, limit);
+    widths.max = std::max(widths.max, limit);
   }
 }
 
@@ -1288,6 +1330,9 @@ IntrinsicWidths MeasureContent(const dom::Element& element,
                           child_style.display == style::Display::kInlineFlex;
       IntrinsicWidths cw = MeasureContent(child_el, styles, registry);
       ApplySpecifiedWidth(child_style, cw, atomic);
+      if (atomic) {
+        ClampIntrinsicWidth(child_style, cw);
+      }
       line_min = std::max(line_min, cw.min + child_extras);
       line_max += cw.max + child_extras;
     }

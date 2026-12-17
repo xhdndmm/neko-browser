@@ -519,6 +519,42 @@ TEST(LayoutTest, NowrapCollapsesWhitespace)
   EXPECT_EQ(joined, "alpha beta gamma");
 }
 
+TEST(LayoutTest, AtomicBreaksUseCommonAncestorWhiteSpace)
+{
+  Page page = Build("<body><style>div{width:90px}i{display:inline-block;width:60px;"
+                    "height:12px;white-space:normal}</style>"
+                    "<div id=a style='white-space:nowrap'><span><i></i></span><i></i></div>"
+                    "<div id=b><span style='white-space:pre'><i></i><i></i></span></div>"
+                    "<div id=c><i></i><i style='white-space:nowrap'></i></div></body>");
+  const LayoutBox* a = FindBox(*page.root, "#a", *page.doc);
+  const LayoutBox* b = FindBox(*page.root, "#b", *page.doc);
+  const LayoutBox* c = FindBox(*page.root, "#c", *page.doc);
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(c, nullptr);
+  ASSERT_EQ(a->lines.size(), 1u);
+  EXPECT_EQ(a->lines.front().boxes.size(), 2u);
+  EXPECT_EQ(b->lines.size(), 1u);
+  EXPECT_EQ(c->lines.size(), 2u);
+}
+
+TEST(LayoutTest, InlineBlockContributesConstrainedBorderBoxToParent)
+{
+  Page page = Build("<body><div id=row style='display:inline-block'>"
+                    "<i style='display:inline-block;width:36px;height:20px'></i>"
+                    "<a style='display:inline-block;box-sizing:border-box;min-width:90px;"
+                    "margin:0 8px;padding:2px 12px;min-height:40px' id=link>X</a>"
+                    "<b style='display:inline-block;width:100px;max-width:30px'></b>"
+                    "</div></body>");
+  const LayoutBox* row = FindControl(page, "#row");
+  const LayoutBox* link = FindControl(page, "#link");
+  ASSERT_NE(row, nullptr);
+  ASSERT_NE(link, nullptr);
+  EXPECT_FLOAT_EQ(row->width, 36 + 90 + 16 + 30);
+  EXPECT_EQ(row->lines.size(), 1u);
+  EXPECT_FLOAT_EQ(link->height, 40);
+}
+
 TEST(LayoutTest, NowrapAfterAtomicInlineBoxDoesNotWrapToSecondLine)
 {
   // white-space: nowrap must overflow the line, never create a second one.

@@ -153,6 +153,8 @@ BuildInlineBlock(dom::Element& element, float containing_width, float percent_ba
     // aspect-ratio (CSS Box Sizing 4): definite width, auto height.
     content_height = content_width / box->style.aspect_ratio.value();
   }
+  content_height =
+      ClampContentHeight(content_height, box->style, border_padding_h, percent_base_height);
   box->height = content_height + border_padding_h;
   const float child_cb_h = box->height - box->border_top - box->border_bottom;
   for (const AbsoluteChild& child : absolute_children) {
@@ -465,6 +467,7 @@ void CollectInline(dom::Node& node,
     items.push_back(std::move(item));
     return;
   }
+  const std::size_t first_item = items.size();
   for (dom::Node* child : node.ChildNodes()) {
     // A closed <details> renders only its disclosure control even when an
     // author turns it into an inline box (the block/flex/grid paths apply
@@ -472,8 +475,14 @@ void CollectInline(dom::Node& node,
     if (!RendersChild(child_element, *child)) {
       continue;
     }
+    const std::size_t before_child = items.size();
     CollectInline(
         *child, child_style, &child_element, containing_width, items, percent_base_height);
+    if (before_child > first_item && items.size() > before_child) {
+      // Two non-empty subtrees meet at this inline ancestor. The first
+      // boundary of the entire group belongs to its enclosing context.
+      items[before_child].boundary_space = child_style.white_space;
+    }
   }
 }
 
