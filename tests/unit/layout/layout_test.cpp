@@ -1306,6 +1306,72 @@ TEST(LayoutTest, TableExplicitCellWidthFixesColumn)
   EXPECT_FLOAT_EQ(row->children[1]->width, 300.0f);
 }
 
+TEST(LayoutTest, AutoTableReservesPercentageColumnsAroundAnIntrinsicControl)
+{
+  constexpr std::string_view html =
+      "<body style='margin:0'><center><form><table><tr>"
+      "<td width='25%'>A</td><td align=center nowrap>"
+      "<input style='box-sizing:border-box;width:240px'></td>"
+      "<td width='25%' align=left>More</td></tr></table></form></center></body>";
+  for (float viewport : {800.0f, 320.0f}) {
+    SCOPED_TRACE(viewport);
+    Page page = Build(html, viewport);
+    const LayoutBox* table = FindBox(*page.root, "table", *page.doc);
+    const LayoutBox* field = FindControl(page, "input");
+    ASSERT_NE(table, nullptr);
+    ASSERT_NE(field, nullptr);
+    ASSERT_EQ(table->children.size(), 1u);
+    const auto& cells = table->children.front()->children;
+    ASSERT_EQ(cells.size(), 3u);
+    EXPECT_FLOAT_EQ(table->width, viewport == 800 ? 480 : 320);
+    EXPECT_FLOAT_EQ(table->x + table->width / 2, viewport / 2);
+    EXPECT_FLOAT_EQ(cells[1]->width, 240);
+    EXPECT_FLOAT_EQ(cells[2]->x, cells[1]->x + field->width);
+    EXPECT_FLOAT_EQ(cells[2]->x + cells[2]->width, table->x + table->width);
+    if (viewport == 800) {
+      EXPECT_FLOAT_EQ(cells[0]->width, 120);
+      EXPECT_FLOAT_EQ(cells[2]->width, 120);
+      EXPECT_FLOAT_EQ(field->x + field->width / 2, viewport / 2);
+    } else {
+      ASSERT_FALSE(cells[2]->lines.empty());
+      ASSERT_FALSE(cells[2]->lines.front().runs.empty());
+      EXPECT_GE(cells[2]->width, cells[2]->lines.front().runs.front().width);
+    }
+  }
+}
+
+TEST(LayoutTest, ExcessPercentageRequestsDoNotOverflowTheTable)
+{
+  Page page = Build("<body style='margin:0'><table width=400><tr>"
+                    "<td id=a width='75%'></td><td id=b width='80%'></td></tr>"
+                    "</table></body>");
+  const LayoutBox* a = FindBox(*page.root, "#a", *page.doc);
+  const LayoutBox* b = FindBox(*page.root, "#b", *page.doc);
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  EXPECT_FLOAT_EQ(a->width, 300);
+  EXPECT_FLOAT_EQ(b->x, 300);
+  EXPECT_FLOAT_EQ(b->width, 100);
+}
+
+TEST(LayoutTest, TableColumnWidthsIncludeCellPaddingOnce)
+{
+  Page page = Build("<body style='margin:0'><table width='50%'><tr>"
+                    "<td id=a style='width:25%;padding:0 8px;box-sizing:border-box'>A</td>"
+                    "<td id=b width=80>B</td><td id=c>C</td></tr></table></body>");
+  const LayoutBox* a = FindBox(*page.root, "#a", *page.doc);
+  const LayoutBox* b = FindBox(*page.root, "#b", *page.doc);
+  const LayoutBox* c = FindBox(*page.root, "#c", *page.doc);
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(c, nullptr);
+  EXPECT_FLOAT_EQ(a->width, 100);
+  EXPECT_FLOAT_EQ(b->width, 80);
+  EXPECT_FLOAT_EQ(b->x, a->x + a->width);
+  EXPECT_FLOAT_EQ(c->x, b->x + b->width);
+  EXPECT_FLOAT_EQ(c->x + c->width, 400);
+}
+
 TEST(LayoutTest, TableColspanSpansColumns)
 {
   Page page = Build("<body><table style=\"width: 400px\">"

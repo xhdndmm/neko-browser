@@ -92,6 +92,7 @@ caption { display: table-caption; text-align: center; }
 thead, tbody, tfoot { display: table-row-group; }
 tr { display: table-row; }
 td, th { display: table-cell; }
+td[nowrap], th[nowrap] { white-space: nowrap; }
 a, span, em, strong, b, i, u, s, small, sub, sup, code, label,
 q, cite, mark, time { display: inline; }
 noscript { display: none; }
@@ -1959,6 +1960,42 @@ bool IsUaRule(const css::StyleRule* rule)
   return kUaRules.count(rule) != 0;
 }
 
+// HTML common microsyntaxes, nonzero dimension values. Only a digit
+// sequence with an optional fraction is consumed. A '%' must immediately
+// follow it; exponents, signs and CSS units are not part of this grammar.
+std::optional<SizeSpec> NonzeroHtmlDimension(std::string_view input)
+{
+  const std::size_t start = input.find_first_not_of(" \t\n\r\f");
+  const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+  if (start == std::string_view::npos || !digit(input[start])) {
+    return std::nullopt;
+  }
+  std::size_t i = start;
+  double value = 0;
+  while (i < input.size() && digit(input[i])) {
+    value = value * 10 + (input[i++] - '0');
+    // Bound untrusted lengths as for the renderer's HTML image dimensions.
+    if (value > 1'000'000) {
+      return std::nullopt;
+    }
+  }
+  if (i < input.size() && input[i] == '.') {
+    ++i;
+    double scale = 0.1;
+    while (i < input.size() && digit(input[i])) {
+      value += (input[i++] - '0') * scale;
+      scale *= 0.1;
+    }
+  }
+  SizeSpec size;
+  size.value = static_cast<float>(value);
+  if (size.value == 0 || size.value > 1'000'000) {
+    return std::nullopt;
+  }
+  size.percent = i < input.size() && input[i] == '%';
+  return size;
+}
+
 // HTML rendering, grouping content and tables. Unrecognized values leave
 // inheritance alone. Tables themselves use margins, not inherited alignment.
 std::optional<TextAlign> HtmlAlignment(const dom::Element& element)
@@ -2333,6 +2370,12 @@ void StyleEngine::ComputeElement(dom::Element& element,
                                   "center")) {
     out.margin_left_auto = !winners.contains("margin-left");
     out.margin_right_auto = !winners.contains("margin-right");
+  }
+  if ((element.tag_name() == "table" || element.tag_name() == "td" || element.tag_name() == "th") &&
+      !winners.contains("width")) {
+    if (const auto width = element.GetAttribute("width")) {
+      out.width = NonzeroHtmlDimension(*width);
+    }
   }
 
   // Apply the CSS-wide keywords resolved above and drop them from |winners|

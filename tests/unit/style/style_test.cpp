@@ -1280,6 +1280,52 @@ TEST(StyleTest, CenterElementIsABlockThatCentersText)
   EXPECT_EQ(Style(engine, *doc, "#d").text_align, TextAlign::kCenter);
 }
 
+TEST(StyleTest, TableDimensionHintsUseNonzeroHtmlDimensions)
+{
+  auto doc = MakeDoc("<body><table width='  62.5%'><tr>"
+                     "<td id=a width='120px' nowrap>A</td><td id=b width=0>B</td>"
+                     "<td id=c width=-10>C</td><th id=d width='10.25%tail'>D</th>"
+                     "<td id=e width='12e4'>E</td>"
+                     "<td id=f width='99999999999999999999'>F</td></tr></table></body>");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+  const auto& table = Style(engine, *doc, "table");
+  ASSERT_TRUE(table.width);
+  EXPECT_TRUE(table.width->percent);
+  EXPECT_FLOAT_EQ(table.width->value, 62.5f);
+  const auto& a = Style(engine, *doc, "#a");
+  ASSERT_TRUE(a.width);
+  EXPECT_FALSE(a.width->percent);
+  EXPECT_FLOAT_EQ(a.width->value, 120);
+  EXPECT_EQ(a.white_space, WhiteSpace::kNowrap);
+  EXPECT_FALSE(Style(engine, *doc, "#b").width);
+  EXPECT_FALSE(Style(engine, *doc, "#c").width);
+  const auto& d = Style(engine, *doc, "#d");
+  ASSERT_TRUE(d.width);
+  EXPECT_TRUE(d.width->percent);
+  EXPECT_FLOAT_EQ(d.width->value, 10.25f);
+  const auto& e = Style(engine, *doc, "#e");
+  ASSERT_TRUE(e.width);
+  EXPECT_FLOAT_EQ(e.width->value, 12);
+  EXPECT_FALSE(Style(engine, *doc, "#f").width);
+}
+
+TEST(StyleTest, CssWidthsAndWhitespaceOverrideTableHints)
+{
+  auto doc = MakeDoc("<body><table width=200 style='width:auto'><tr>"
+                     "<td id=a width='33%' style='width:initial'>A</td>"
+                     "<td id=b width=23 nowrap style='width:42px;white-space:normal'>B</td>"
+                     "</tr></table></body>");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+  EXPECT_FALSE(Style(engine, *doc, "table").width);
+  EXPECT_FALSE(Style(engine, *doc, "#a").width);
+  const auto& b = Style(engine, *doc, "#b");
+  ASSERT_TRUE(b.width);
+  EXPECT_FLOAT_EQ(b.width->value, 42);
+  EXPECT_EQ(b.white_space, WhiteSpace::kNormal);
+}
+
 TEST(StyleTest, PreElementPreservesWhitespaceByDefault)
 {
   auto doc = html::Parser("<html><body><pre id=\"p\">a\n  b</pre>"

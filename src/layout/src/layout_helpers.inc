@@ -1306,8 +1306,6 @@ struct CellInfo
   int colspan = 1;
   int rowspan = 1;
   bool grows_downward = false; // rowspan="0": spans to the end of the row group
-  float min_width = 0;
-  float max_width = 0;
   std::unique_ptr<LayoutBox> box;
 };
 
@@ -1698,55 +1696,126 @@ void TranslateBox(LayoutBox& box, float dx, float dy)
   }
 }
 
-// Resolves per-column content widths for a table.  Columns carrying a cell
-// with an explicit width are fixed; the remaining table width is distributed
-// across auto columns proportionally to their measured max-content width.
-std::vector<float>
-ComputeColumnWidths(const std::vector<CellInfo>& cells, int ncols, float table_width)
+// CSS Tables 3 §3.8–3.9 (auto layout, single-column constraints). All
+// contributions and assigned widths are measured to the cell border edge.
+struct TableColumn
 {
-  const std::size_t n = static_cast<std::size_t>(std::max(ncols, 0));
-  std::vector<float> fixed(n, -1.0f);
-  std::vector<float> auto_max(n, 0.0f);
-  for (const CellInfo& cell : cells) {
-    if (cell.colspan != 1) {
-      continue; // a spanning cell's width is the sum of its columns
-    }
-    const std::size_t c = static_cast<std::size_t>(cell.col);
-    if (cell.style.width.has_value()) {
-      const float border_padding = ResolveSize(cell.style.border_left, table_width) +
-                                   ResolveSize(cell.style.border_right, table_width) +
-                                   ResolveSize(cell.style.padding_left, table_width) +
-                                   ResolveSize(cell.style.padding_right, table_width);
-      const float w = SpecToContent(
-          cell.style.width.value(), table_width, border_padding, cell.style.box_sizing);
-      fixed[c] = std::max(fixed[c], w);
-    } else {
-      auto_max[c] = std::max(auto_max[c], cell.max_width);
-    }
-  }
-  float fixed_sum = 0;
-  for (const float w : fixed) {
-    if (w >= 0) {
-      fixed_sum += w;
+  float minimum = 0;
+  float preferred = 0;
+  float percent = 0;
+  bool constrained = false;
+  bool has_cell = false;
+};
+
+IntrinsicWidths MeasureTableGrid(std::vector<TableColumn>& columns, float available)
+{
+  IntrinsicWidths grid;
+  float percent = 0;
+  float other = 0;
+  for (TableColumn& column : columns) {
+    // In LTR order percentages may claim at most the unclaimed fraction.
+    column.percent = std::min(column.percent, 100.0f - percent);
+    percent += column.percent;
+    grid.min += column.minimum;
+    grid.max += column.preferred;
+    if (column.percent == 0) {
+      other += column.preferred;
     }
   }
-  const float remainder = std::max(0.0f, table_width - fixed_sum);
-  float auto_total = 0;
-  std::size_t auto_count = 0;
-  for (std::size_t c = 0; c < n; ++c) {
-    if (fixed[c] < 0) {
-      auto_total += auto_max[c];
-      ++auto_count;
+  // A percentage is a constraint on the table's own shrink-to-fit size
+  // (CSS 2.2 §17.5.2.2). Leave enough room for each percentage column and
+  // the remaining columns together, up to the available space.
+  if (percent > 0) {
+    for (const TableColumn& column : columns) {
+      if (column.percent > 0) {
+        grid.max = std::max(grid.max, std::min(available, column.preferred * 100 / column.percent));
+      }
+    }
+    if (other > 0) {
+      const float needed = percent < 100 ? other * 100 / (100 - percent) : available;
+      grid.max = std::max(grid.max, std::min(available, needed));
     }
   }
-  std::vector<float> widths(n, 0.0f);
-  for (std::size_t c = 0; c < n; ++c) {
-    if (fixed[c] >= 0) {
-      widths[c] = fixed[c];
-    } else if (auto_count > 0) {
-      widths[c] = auto_total > 0 ? remainder * auto_max[c] / auto_total
-                                 : remainder / static_cast<float>(auto_count);
+  return grid;
+}
+
+std::vector<float> ComputeColumnWidths(const std::vector<TableColumn>& columns, float table_width)
+{
+  std::vector<float> widths;
+  widths.reserve(columns.size());
+  float remaining = table_width;
+  for (const TableColumn& column : columns) {
+    widths.push_back(column.minimum);
+    remaining -= column.minimum;
+  }
+
+  // Interpolate between successive sizing guesses, starting at min-content.
+  // Each step only increases one group. This keeps a percentage request
+  // from consuming another column's unbreakable content on narrow screens.
+  enum class Group
+  {
+    kPercent,
+    kSpecified,
+    kAuto
+  };
+  const auto group = [](const TableColumn& column) {
+    if (column.percent > 0) {
+      return Group::kPercent;
     }
+    return column.constrained ? Group::kSpecified : Group::kAuto;
+  };
+  const auto increase = [table_width](const TableColumn& column) {
+    const float target = column.percent > 0 ? table_width * column.percent / 100 : column.preferred;
+    return std::max(0.0f, target - column.minimum);
+  };
+  for (const Group step : {Group::kPercent, Group::kSpecified, Group::kAuto}) {
+    if (remaining <= 0) {
+      return widths;
+    }
+    float total = 0;
+    for (const TableColumn& column : columns) {
+      if (group(column) == step) {
+        total += increase(column);
+      }
+    }
+    if (total > 0) {
+      const float fraction = std::min(1.0f, remaining / total);
+      for (std::size_t i = 0; i < columns.size(); ++i) {
+        if (group(columns[i]) == step) {
+          widths[i] += increase(columns[i]) * fraction;
+        }
+      }
+      remaining -= total;
+    }
+  }
+
+  // Distribute any excess by preferred size (or evenly for empty cells).
+  // Columns created solely by a spanning cell are the last fallback.
+  if (remaining > 0 && !columns.empty()) {
+    for (const Group step : {Group::kAuto, Group::kSpecified, Group::kPercent}) {
+      float total = 0;
+      std::size_t count = 0;
+      const auto weight = [step](const TableColumn& column) {
+        return step == Group::kPercent ? column.percent : column.preferred;
+      };
+      for (const TableColumn& column : columns) {
+        if (column.has_cell && group(column) == step) {
+          total += weight(column);
+          ++count;
+        }
+      }
+      if (count == 0) {
+        continue;
+      }
+      for (std::size_t i = 0; i < columns.size(); ++i) {
+        if (columns[i].has_cell && group(columns[i]) == step) {
+          widths[i] += remaining *
+                       (total > 0 ? weight(columns[i]) / total : 1.0f / static_cast<float>(count));
+        }
+      }
+      return widths;
+    }
+    std::fill(widths.begin(), widths.end(), remaining / static_cast<float>(columns.size()));
   }
   return widths;
 }
