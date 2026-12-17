@@ -146,8 +146,10 @@ struct PageApis
   // |history_replace| replaces the current entry.  |history_length| reports the
   // entry count; |history_go| traverses by a delta relative to the current
   // index (the browser layer navigates to and reloads the target URL — no SPA
-  // no-reload traversal).  |history_state_get|/|history_state_set| preserve
-  // history.state as JSON text (empty = null).
+  // no-reload traversal). The binder owns the current structured state. An
+  // embedder can optionally seed it once with JSON via |history_state_get|
+  // and request a best-effort JSON mirror via |history_state_set|. An empty
+  // mirror denotes an unavailable JSON representation.
   std::function<void(const std::string&)> history_push;
   std::function<void(const std::string&)> history_replace;
   std::function<int64_t()> history_length;

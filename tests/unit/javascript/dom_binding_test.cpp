@@ -344,6 +344,48 @@ TEST_F(DomBinderTest, HistoryAcceptsOnlyFragmentChangesForOpaquePaths)
   EXPECT_EQ(result.value().ToString().value(), "about:blank#one|3");
 }
 
+TEST_F(DomBinderTest, HistoryStateKeepsOneIndependentCloneAndPropagatesCloneFailures)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const source = {count:1, items:new Map([['id',4n]])};
+    source.self = source;
+    history.pushState(source, '', 'start');
+    source.count = 9;
+    const copy = history.state;
+    const errors = [];
+    for (const value of [{bad:() => 0}, {get stop(){throw new Error('read');}}]) {
+      try {history.replaceState(value, '', 'bad');} catch(e){errors.push(e.name,e.message === 'read');}
+    }
+    const before = [copy === history.state,copy.self === copy,copy.count,copy.items.get('id'),
+                  location.pathname, ...errors];
+    history.replaceState(undefined,'');
+    return before.concat(history.state === undefined).join('|');
+  })())JS"),
+            "true|true|1|4|/start|DataCloneError|false|Error|true|true");
+}
+
+TEST_F(DomBinderTest, HistoryFailedCloneSkipsAllEmbedderCallbacks)
+{
+  PageApis apis;
+  apis.location_href = [] { return "https://example.test/"; };
+  apis.history_state_get = [] { return R"({"initial":true})"; };
+  int writes = 0;
+  apis.history_push = [&](const std::string&) { ++writes; };
+  apis.history_state_set = [&](std::string) { ++writes; };
+  DomBinder binder(*document_, apis);
+  const auto result = binder.Evaluate(R"JS((() => {
+    const initial = history.state;
+    try { history.pushState(document.body,'','/edited'); } catch(e) {
+      return e.name === 'DataCloneError' && initial.initial && history.state === initial &&
+        location.pathname === '/';
+    }
+    return false;
+  })())JS");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_TRUE(result.value().ToBoolean().value());
+  EXPECT_EQ(writes, 0);
+}
+
 TEST_F(DomBinderTest, HistoryPushStateUpdatesLocation)
 {
   document_ = html::Parser(R"(<!doctype html><html><body><p>hi</p></body></html>)").Parse();

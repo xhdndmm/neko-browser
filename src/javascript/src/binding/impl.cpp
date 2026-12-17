@@ -751,10 +751,19 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   // of undefined" when it writes jQuery.fn.lazyload.  Pages that need jQuery
   // load it themselves, exactly as they do in Chrome or Firefox.
 
-  // window.history: a minimal History object (script-visible session length
-  // plus no-op traversal/mutation; the browser's navigation stack is separate
-  // and not script-exposed yet — documented).
+  // Keep the current entry's clone in this realm. Length and traversal
+  // remain on the browser's script-visible history, separate from UI history.
   {
+    if (apis.history_state_get) {
+      const auto json = apis.history_state_get();
+      if (!json.empty()) {
+        LocalValue initial(ctx, JS_ParseJSON(ctx, json.c_str(), json.size(), "<history state>"));
+        if (initial.failed())
+          JS_FreeValue(ctx, JS_GetException(ctx));
+        else
+          history_state = initial.release();
+      }
+    }
     JSValue history_proto = JS_NewObject(ctx);
     DefineGeneratedImplHistoryProto(ctx, history_proto);
 
@@ -1759,6 +1768,7 @@ Impl::~Impl()
   JS_FreeValue(ctx, window);
   JS_FreeAtom(ctx, iterator_symbol);
   JS_FreeValue(ctx, clone_intrinsics);
+  JS_FreeValue(ctx, history_state);
 
   // Free the IndexedDB object-model references (databases/transactions/stores).
   for (auto& handle : idb_handles) {

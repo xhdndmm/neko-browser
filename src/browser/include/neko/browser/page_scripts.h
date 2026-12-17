@@ -44,11 +44,13 @@ struct PageScriptServices
   std::string origin;
 
   // Script-visible session history (window.history), backed by the controller's
-  // tab.  |script_history|/|script_history_index|/|script_history_state| point
+  // tab.  |script_history|/|script_history_index| point
   // into the live tab state (worker thread) when non-null.  The controller
   // initializes them to the loaded URL before running scripts.
   std::vector<std::string>* script_history = nullptr;
   std::size_t* script_history_index = nullptr;
+  // Optional JSON seed and mirror for embedders. The browser keeps the
+  // structured state in the binder and leaves this null.
   std::string* script_history_state = nullptr;
 
   // Scroll bridging.  |scroll_offset_y| points to the tab's current vertical

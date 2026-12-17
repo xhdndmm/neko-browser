@@ -135,12 +135,11 @@ struct Tab
   std::vector<const dom::Element*> autofocus_processed;
 
   // Script-visible session history (window.history): the URLs the page pushed,
-  // the index of the current entry, and the last pushed state as JSON.  Worker
+  // and the current index. The binder owns the structured state. Worker
   // thread only; reset to the loaded URL on each navigation.  Distinct from the
   // browser back/forward |history| stack, which the UI drives.
   std::vector<std::string> script_history;
   std::size_t script_history_index = 0;
-  std::string script_history_state;
 
   // Scroll bridging state (worker thread).  |scroll_offset_y| is the page's
   // current vertical scroll offset (the GUI reports it via SetTabScrollOffset).  // A

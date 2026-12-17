@@ -219,6 +219,9 @@ Map 和 Set 在进入键值 getter 前先保存条目顺序。RegExp 保存模�
 省略地址、空字符串和 null 保持原地址。文档 URL、节点 baseURI、脚本读到的链接和
 动态 Fetch/XHR 请求使用更新后的地址。嵌入者若提供自定义 `PageApis::resolve_url`
 会优先使用该解析器。静态脚本预取仍以页面初始地址为准。
+`history.state` 在绑定层保留当前条目的一个结构化副本，同一条目的多次读取共享该对象。
+克隆失败时不会更新地址、当前状态或调用宿主写入回调。可选的宿主 JSON 接口只用于导入
+初值和兼容旧的嵌入者，不参与浏览器的状态读写。
 `location.replace` 目前沿用 `assign` 的导航回调，跨条目遍历仍需重新加载。
 
 ### URL 和 URLSearchParams（Partial）

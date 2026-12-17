@@ -339,10 +339,8 @@ void BrowserController::LoadBytes(Tab& tab,
     // URL; the page's pushState/replaceState extend it.  Worker-thread only.
     tab.script_history = {final_url};
     tab.script_history_index = 0;
-    tab.script_history_state.clear();
     services.script_history = &tab.script_history;
     services.script_history_index = &tab.script_history_index;
-    services.script_history_state = &tab.script_history_state;
     // Scroll bridging: the tab's offset is read live (window.scrollY) and a
     // script-requested scroll bumps the GUI-visible latch for the WebView to
     // apply to its scroll bar.  [this] and &tab are worker-thread only.

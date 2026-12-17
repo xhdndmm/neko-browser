@@ -9,6 +9,7 @@
 #include "neko/url/url.h"
 
 #include "binding_internal.h"
+#include "iterable.h"
 
 #include <algorithm>
 #include <array>
@@ -552,7 +553,8 @@ JSValue WindowScrollBy(JSContext* ctx, JSValueConst this_val, int argc, JSValueC
 
 namespace {
 
-// JSON.stringify's a history state value; undefined state yields "" (null).
+// Optional legacy embedder mirror only. JSON cannot be the source of truth
+// for structured state (cycles, BigInt, undefined, maps, ...).
 std::string StringifyHistoryState(JSContext* ctx, JSValueConst state)
 {
   if (JS_IsUndefined(state)) {
@@ -564,7 +566,7 @@ std::string StringifyHistoryState(JSContext* ctx, JSValueConst state)
     return std::string();
   }
   bool ok = false;
-  const std::string text = ArgString(ctx, json, &ok);
+  const std::string text = JS_IsString(json) ? ArgString(ctx, json, &ok) : std::string();
   JS_FreeValue(ctx, json);
   return ok ? text : std::string();
 }
@@ -607,7 +609,11 @@ JSValue HistoryMutateState(
     if (!target)
       return JS_EXCEPTION;
   }
-  const std::string state_json = StringifyHistoryState(ctx, argv[0]);
+  LocalValue state(ctx, CloneScriptValue(*impl, argv[0]));
+  if (state.failed())
+    return JS_EXCEPTION;
+  const std::string state_json =
+      impl->apis.history_state_set ? StringifyHistoryState(ctx, state.get()) : std::string();
   if (target && !target->empty()) {
     auto current = url::Url::Parse(impl->document_url);
     auto next = url::Url::Parse(impl->ResolvePageUrl(*target));
@@ -619,6 +625,8 @@ JSValue HistoryMutateState(
       return ThrowDomException(ctx, "SecurityError", "history URL cannot be rewritten");
     impl->document_url = next.value().Serialize(true);
   }
+  JS_FreeValue(ctx, impl->history_state);
+  impl->history_state = state.release();
   if (replace) {
     if (impl->apis.history_replace) {
       impl->apis.history_replace(impl->document_url);
@@ -660,14 +668,10 @@ JSValue HistoryGo(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst*
   if (impl == nullptr || !impl->apis.history_go) {
     return JS_ThrowTypeError(ctx, "history is not wired");
   }
-  int64_t delta = 0;
-  if (argc >= 1) {
-    if (JS_ToInt64(ctx, &delta, argv[0]) != 0) {
-      JS_FreeValue(ctx, JS_GetException(ctx));
-      return JS_EXCEPTION;
-    }
-  }
-  impl->apis.history_go(static_cast<int>(delta));
+  int32_t delta = 0;
+  if (argc >= 1 && JS_ToInt32(ctx, &delta, argv[0]) != 0)
+    return JS_EXCEPTION;
+  impl->apis.history_go(delta);
   return JS_UNDEFINED;
 }
 
@@ -697,16 +701,7 @@ JSValue HistoryGetState(JSContext* ctx, JSValueConst this_val)
   if (impl == nullptr) {
     return JS_ThrowTypeError(ctx, "no page runtime");
   }
-  const std::string json = impl->apis.history_state_get ? impl->apis.history_state_get() : "";
-  if (json.empty()) {
-    return JS_NULL;
-  }
-  JSValue value = JS_ParseJSON(ctx, json.c_str(), json.size(), "<state>");
-  if (JS_IsException(value)) {
-    JS_FreeValue(ctx, JS_GetException(ctx));
-    return JS_NULL;
-  }
-  return value;
+  return JS_DupValue(ctx, impl->history_state);
 }
 
 namespace {

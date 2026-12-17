@@ -1388,6 +1388,8 @@ struct Impl
   // prefer this over calling apis.location_href() (which returns the captured
   // page-load URL and would go stale).
   std::string document_url;
+  // Current entry only. Owned by this realm and stable across getter calls.
+  JSValue history_state = JS_NULL;
   [[nodiscard]] std::string ResolvePageUrl(const std::string& raw) const;
   [[nodiscard]] std::string ResolveResourceUrl(const std::string& raw) const;
 

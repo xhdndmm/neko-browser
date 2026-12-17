@@ -696,11 +696,9 @@ RunPageScripts(renderer::Page& page,
   // pointers to the live tab state (worker thread).  back()/go() demand a
   // navigation to the target entry, recorded in out_navigation for the caller
   // to act on after the run (a full reload; no SPA no-reload traversal).
-  if (services.script_history != nullptr && services.script_history_index != nullptr &&
-      services.script_history_state != nullptr) {
+  if (services.script_history != nullptr && services.script_history_index != nullptr) {
     auto* history = services.script_history;
     auto* history_index = services.script_history_index;
-    auto* history_state = services.script_history_state;
     apis.history_push = [history, history_index](const std::string& url) {
       history->resize(*history_index + 1); // drop any forward entries
       history->push_back(url);
@@ -719,6 +717,8 @@ RunPageScripts(renderer::Page& page,
         out_navigation->url = (*history)[static_cast<std::size_t>(target)];
       }
     };
+  }
+  if (auto* history_state = services.script_history_state) {
     apis.history_state_get = [history_state]() { return *history_state; };
     apis.history_state_set = [history_state](const std::string& state) { *history_state = state; };
   }
