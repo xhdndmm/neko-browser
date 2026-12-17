@@ -1601,8 +1601,11 @@ void ComputeReplacedSize(const style::ComputedStyle& style,
   // width/height attributes are handled below as presentational hints).
   float intrinsic_w = img != nullptr ? static_cast<float>(img->width) : 0.0f;
   float intrinsic_h = img != nullptr ? static_cast<float>(img->height) : 0.0f;
-  if (img == nullptr && (element.tag_name() == "video" || element.tag_name() == "canvas" ||
-                         element.tag_name() == "svg")) {
+  // An inline SVG bitmap is an output of the previous layout. It must
+  // never become the intrinsic size when the containing block changes.
+  const bool svg = element.tag_name() == "svg";
+  if (svg ||
+      (img == nullptr && (element.tag_name() == "video" || element.tag_name() == "canvas"))) {
     intrinsic_w = 300;
     intrinsic_h = 150;
   }
@@ -1652,17 +1655,37 @@ void ComputeReplacedSize(const style::ComputedStyle& style,
     }
     return std::max(0.0f, height);
   };
+  // SVG 2 §8.12 and CSS 2.2 §10.3.2: a viewBox supplies a ratio, not
+  // pixel dimensions. With both axes auto, use the available content
+  // width in the containing block and transfer it through that ratio.
+  double ratio =
+      intrinsic_h > 0 ? static_cast<double>(intrinsic_w) / static_cast<double>(intrinsic_h) : 0;
+  if (svg && (!spec_w || !spec_h)) {
+    const auto view = image::ParseSvgViewBox(element.GetAttribute("viewBox").value_or(""));
+    if (view && view->width > 0 && view->height > 0) {
+      ratio = view->width / view->height;
+      intrinsic_w = std::max(0.0f,
+                             containing_width - ResolveSize(style.margin_left, containing_width) -
+                                 ResolveSize(style.margin_right, containing_width) -
+                                 HorizontalBoxExtras(style));
+    }
+  }
   out_w = clamp_width(spec_w.value_or(intrinsic_w));
   out_h = clamp_height(spec_h.value_or(intrinsic_h));
-  if (spec_w && spec_h) {
+  if (!(ratio > 0) || !std::isfinite(ratio)) {
     return;
   }
-  if (!spec_h && intrinsic_w > 0) {
-    out_h = clamp_height(out_w * intrinsic_h / intrinsic_w);
+  // Clamp dimensions derived from untrusted, arbitrarily small SVG units
+  // before narrowing them to layout coordinates.
+  const auto transfer = [svg](double length) {
+    return static_cast<float>(svg ? std::min(1'000'000.0, length) : length);
+  };
+  if (!spec_h) {
+    out_h = clamp_height(transfer(static_cast<double>(out_w) / ratio));
   }
-  if (!spec_w && intrinsic_h > 0) {
+  if (!spec_w) {
     // Both auto: a tighter height constraint also limits the width.
-    out_w = clamp_width(out_h * intrinsic_w / intrinsic_h);
+    out_w = clamp_width(transfer(static_cast<double>(out_h) * ratio));
   }
 }
 

@@ -237,6 +237,28 @@ TEST(PageTest, InlineSvgRasterizesAtItsUsedCssSize)
   EXPECT_EQ(image.pixels()[offset + 2], 0);
 }
 
+TEST(PageTest, InlineSvgWithViewBoxFitsContentAndResizesAfterRasterization)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml("<body style='margin:0'><div style='padding:8px'>"
+                            "<svg viewBox='0 0 12 12' style='vertical-align:top'>"
+                            "<rect width='12' height='12' fill='#2277aa'/>"
+                            "</svg></div></body>")
+                  .has_value());
+  for (int width : {40, 64, 36}) {
+    SCOPED_TRACE(width);
+    page.Layout(static_cast<float>(width), 80);
+    const auto image = page.Rasterize(80, 80);
+    const auto red = [&](int x, int y) {
+      return image.pixels()[static_cast<std::size_t>(y * 80 + x) * 4];
+    };
+    EXPECT_EQ(red(9, 9), 0x22);
+    EXPECT_EQ(red(width - 10, width - 10), 0x22);
+    EXPECT_EQ(red(width - 6, 10), 255);
+    EXPECT_EQ(red(10, width - 6), 255);
+  }
+}
+
 TEST(PageTest, InlineSvgHonorsCssFillAndFillNone)
 {
   // Stylesheet `fill` participates in inline-SVG painting (attribute values
