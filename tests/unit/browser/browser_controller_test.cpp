@@ -21,6 +21,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <iterator>
+#include <latch>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -3700,57 +3701,33 @@ TEST(BrowserControllerTest, FrameProductionIsImmuneToSharedPoolStarvation)
   Tab* tab = controller.ActiveTab();
   ASSERT_NE(tab, nullptr);
   ASSERT_NE(tab->page, nullptr);
-  // Make the frame stale so the pump below produces one.
-  controller.SetTabScrollOffset(tab->id, 1.0F);
-
   const std::shared_ptr<renderer::Page> page = tab->page;
+  // Finish any navigation work before occupying exactly one task per worker.
+  // Each worker announces itself before blocking on the DOM lock. The pump
+  // re-enters that lock recursively, but cannot use the saturated pool.
+  controller.pool().WaitIdle();
   const std::size_t workers = controller.pool().thread_count();
-  std::atomic<int> trying{0};
-  std::atomic<bool> release{false};
-
-  // Hold the DOM lock on this thread (the pump re-enters it recursively)...
-  std::unique_lock<std::recursive_mutex> dom_lock = page->AcquireDomLock();
-  // ...and saturate the shared pool with tasks that block on that same lock,
-  // exactly like a subresource task that wakes while the pump is running.
-  for (std::size_t i = 0; i < workers * 2; ++i) {
-    controller.pool().Post([&trying, &release, page]() {
-      ++trying;
-      const std::unique_lock<std::recursive_mutex> lock = page->AcquireDomLock();
-      while (!release.load()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      }
-    });
-  }
-  // Every worker is now occupied by a task that cannot proceed until this
-  // thread drops the lock: the shared pool has no capacity left.
-  // Wait until the pool can no longer start work: every thread is taken by a
-  // task blocked on the lock this thread holds, and tasks are still queued.
-  // (Other navigation-time tasks may already occupy a few threads, so a fixed
-  // count would be wrong.)
+  std::latch started(static_cast<std::ptrdiff_t>(workers));
+  const auto previous = controller.SnapshotActiveTab().frame;
   {
-    int previous = -1;
-    for (;;) {
-      const int now = trying.load();
-      if (now == previous && controller.pool().PendingCount() > 0) {
-        break;
-      }
-      previous = now;
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto dom_lock = page->AcquireDomLock();
+    for (std::size_t i = 0; i < workers; ++i) {
+      controller.pool().Post([&started, page]() {
+        started.count_down();
+        const auto lock = page->AcquireDomLock();
+      });
     }
+    started.wait();
+    // Scrolling now repaints synchronously. Invalidate the page itself to
+    // require a full raster (not a scroll blit) during the next pump.
+    page->ReapplyStyles();
+    controller.PumpScriptTimers();
   }
-
-  // Frame production must not need the shared pool: with the bands there this
-  // call never returned (its own thread holds the lock every worker wants).
-  // Returning at all is the assertion -- the frame itself is published under
-  // the controller mutex for the GUI's snapshot.
-  controller.PumpScriptTimers();
-
-  release.store(true);
-  dom_lock.unlock();
-  // Drain before the pool is destroyed (the tasks finish once released).
-  while (controller.pool().PendingCount() > 0) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
+  // An empty queue alone says nothing about the workers still executing.
+  controller.pool().WaitIdle();
+  const auto frame = controller.SnapshotActiveTab().frame;
+  ASSERT_NE(frame, nullptr);
+  EXPECT_NE(frame, previous);
 }
 
 // RFC 6265bis §5.4.2: a cross-site subresource request carries no Lax or
