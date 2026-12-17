@@ -241,6 +241,8 @@ void PaintBackgroundGradients(const layout::LayoutBox& box, DisplayList& list)
 
 // Out-of-flow painting model (simplified CSS 2.1 Appendix E), see painter.h.
 //
+} // namespace
+
 // True for a box painted by the enclosing stacking context's unit pass rather
 // than at its in-flow tree position: absolute/fixed boxes (out of flow) and a
 // relative box with an explicit z-index (CSS 2.1 §9.9: it stays in flow for
@@ -268,8 +270,6 @@ bool CreatesStackingContext(const layout::LayoutBox& box)
   return IsPositioned(box) && box.style.z_index.has_value();
 }
 
-} // namespace
-
 DisplayList Painter::Paint() const
 {
   DisplayList list;
@@ -290,10 +290,7 @@ void Painter::PaintContext(const layout::LayoutBox& box, DisplayList& list) cons
     list.PushGroup(box.style.opacity);
   }
 
-  std::vector<const layout::LayoutBox*> neg;
-  std::vector<const layout::LayoutBox*> zero;
-  std::vector<const layout::LayoutBox*> pos;
-  CollectUnits(box, neg, zero, pos);
+  const StackingOrder order(box);
 
   // E1: the context root's own decoration paints first (below even its
   // negative z-index children).  visibility: hidden suppresses it but keeps
@@ -304,11 +301,7 @@ void Painter::PaintContext(const layout::LayoutBox& box, DisplayList& list) cons
   }
 
   // E2: negative z-index child contexts, ascending (stable).
-  std::stable_sort(
-      neg.begin(), neg.end(), [](const layout::LayoutBox* a, const layout::LayoutBox* b) {
-        return a->style.z_index.value_or(0) < b->style.z_index.value_or(0);
-      });
-  for (const layout::LayoutBox* unit : neg) {
+  for (const layout::LayoutBox* unit : order.negative) {
     PaintUnit(*unit, list);
   }
 
@@ -318,14 +311,10 @@ void Painter::PaintContext(const layout::LayoutBox& box, DisplayList& list) cons
   // E6: z-index 0/auto units in tree order (positioned content sits above
   // all in-flow content of its context — a dropdown must not be covered by
   // the page content below its header); E7: positive z-index, ascending.
-  for (const layout::LayoutBox* unit : zero) {
+  for (const layout::LayoutBox* unit : order.zero) {
     PaintUnit(*unit, list);
   }
-  std::stable_sort(
-      pos.begin(), pos.end(), [](const layout::LayoutBox* a, const layout::LayoutBox* b) {
-        return a->style.z_index.value_or(0) < b->style.z_index.value_or(0);
-      });
-  for (const layout::LayoutBox* unit : pos) {
+  for (const layout::LayoutBox* unit : order.positive) {
     PaintUnit(*unit, list);
   }
 
@@ -537,17 +526,14 @@ void Painter::PaintInFlowContent(const layout::LayoutBox& box, DisplayList& list
   }
 }
 
-void Painter::CollectUnits(const layout::LayoutBox& box,
-                           std::vector<const layout::LayoutBox*>& neg,
-                           std::vector<const layout::LayoutBox*>& zero,
-                           std::vector<const layout::LayoutBox*>& pos) const
+StackingOrder::StackingOrder(const layout::LayoutBox& root)
 {
-  const auto classify = [&neg, &zero, &pos](const layout::LayoutBox* unit) {
+  const auto classify = [this](const layout::LayoutBox* unit) {
     const int z = unit->style.z_index.value_or(0);
     if (z < 0) {
-      neg.push_back(unit);
+      negative.push_back(unit);
     } else if (z > 0) {
-      pos.push_back(unit);
+      positive.push_back(unit);
     } else {
       zero.push_back(unit);
     }
@@ -586,7 +572,12 @@ void Painter::CollectUnits(const layout::LayoutBox& box,
       }
     }
   };
-  visit(box);
+  visit(root);
+  const auto by_z = [](const layout::LayoutBox* a, const layout::LayoutBox* b) {
+    return a->style.z_index.value_or(0) < b->style.z_index.value_or(0);
+  };
+  std::stable_sort(negative.begin(), negative.end(), by_z);
+  std::stable_sort(positive.begin(), positive.end(), by_z);
 }
 
 // Outer box-shadows (CSS Backgrounds 3 §7.2): painted below the element's

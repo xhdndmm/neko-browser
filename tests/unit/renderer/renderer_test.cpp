@@ -674,6 +674,50 @@ TEST(PageTest, FixedContentStaysPinnedWhenScrolled)
 // Hit-testing speaks document coordinates (screen + scroll); a fixed box is
 // laid out at its scroll-0 viewport position, so it must be found at
 // viewport y + scroll.
+TEST(PageTest, HitTestingFollowsStackingOrderAcrossNestedContexts)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <style>
+      body {margin:0}
+      #back {position:fixed; top:0; left:0; z-index:-1; width:100vw; height:100vh}
+      main {width:200px; height:100px}
+      .overlay {position:absolute; top:0; left:50px; width:40px; height:40px}
+    </style>
+    <div id="back"></div>
+    <main id="menu"></main>
+    <div class="overlay" style="z-index:5" id="front"></div>
+    <div class="overlay" style="z-index:2">
+      <div id="nested" style="position:absolute;z-index:20;width:40px;height:40px"></div>
+    </div>)HTML")
+                  .has_value());
+  page.Layout(300, 150);
+  EXPECT_EQ(page.ElementAt(20, 20), dom::QuerySelector(*page.document(), "#menu"));
+  EXPECT_EQ(page.ElementAt(60, 20), dom::QuerySelector(*page.document(), "#front"));
+  EXPECT_EQ(page.ElementAt(250, 125), dom::QuerySelector(*page.document(), "#back"));
+}
+
+TEST(PageTest, HitTestingSkipsClippedAndInvisibleContent)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <body style="margin:0">
+    <div id="outer" style="width:120px;height:120px">
+      <div style="width:40px;height:40px;overflow:hidden">
+        <div id="wide" style="width:100px;height:100px"></div>
+      </div>
+      <div style="visibility:hidden;width:100px;height:50px">
+        <div id="visible" style="visibility:visible;width:20px;height:20px"></div>
+      </div>
+    </div>)HTML")
+                  .has_value());
+  page.Layout(300, 150);
+  EXPECT_EQ(page.ElementAt(10, 10), dom::QuerySelector(*page.document(), "#wide"));
+  EXPECT_EQ(page.ElementAt(80, 10), dom::QuerySelector(*page.document(), "#outer"));
+  EXPECT_EQ(page.ElementAt(80, 50), dom::QuerySelector(*page.document(), "#outer"));
+  EXPECT_EQ(page.ElementAt(10, 50), dom::QuerySelector(*page.document(), "#visible"));
+}
+
 TEST(PageTest, FixedContentHitTestsAtViewportPlusScroll)
 {
   Page page;
