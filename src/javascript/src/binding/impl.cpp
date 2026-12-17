@@ -17,6 +17,7 @@
 #include "neko/security/origin.h"
 
 #include "binding_internal.h"
+#include "iterable.h"
 
 #include <algorithm>
 #include <cstring>
@@ -650,6 +651,13 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   // `window._w = ...` (bare `_w` read back as undefined, then _G,
   // EventsToDuplicate, sj_evt, ... all failed downstream).
   JSValue global = JS_GetGlobalObject(ctx);
+  // Capture the well-known symbol before page scripts can replace Symbol.
+  {
+    LocalValue symbol(ctx, JS_GetPropertyStr(ctx, global, "Symbol"));
+    LocalValue iterator(ctx, JS_GetPropertyStr(ctx, symbol.get(), "iterator"));
+    iterator_symbol = JS_ValueToAtom(ctx, iterator.get());
+    InstallPairIterator(ctx, iterator_symbol);
+  }
   JSValue doc_wrap = WrapNode(&document);
   JS_SetPropertyStr(ctx, doc_wrap, "visibilityState", JS_NewString(ctx, "visible"));
   JS_SetPropertyStr(ctx, global, "document", doc_wrap); // steals doc_wrap
@@ -1727,6 +1735,7 @@ Impl::~Impl()
   }
   mutation_observers.clear();
   JS_FreeValue(ctx, window);
+  JS_FreeAtom(ctx, iterator_symbol);
 
   // Free the IndexedDB object-model references (databases/transactions/stores).
   for (auto& handle : idb_handles) {

@@ -2,6 +2,7 @@
 #include "neko/url/url.h"
 
 #include "binding_internal.h"
+#include "iterable.h"
 
 #include <algorithm>
 #include <quickjs.h>
@@ -16,7 +17,7 @@ namespace {
 
 struct UrlSearchParamsWrapper
 {
-  std::vector<std::pair<std::string, std::string>> entries;
+  StringPairs entries;
 };
 
 JSClassID g_url_search_params_class_id = 0;
@@ -86,7 +87,10 @@ JSValue NewInstance(JSContext* ctx, UrlSearchParamsWrapper* wrapper, JSValueCons
 JSValue Constructor(JSContext* ctx, JSValueConst new_target, int argc, JSValueConst* argv)
 {
   auto wrapper = std::make_unique<UrlSearchParamsWrapper>();
-  if (argc > 0 && !JS_IsUndefined(argv[0]) && !JS_IsNull(argv[0])) {
+  if (argc > 0 && JS_IsObject(argv[0])) {
+    if (!ReadStringPairs(ctx, argv[0], ToUsvString, wrapper->entries))
+      return JS_EXCEPTION;
+  } else if (argc > 0 && !JS_IsUndefined(argv[0])) {
     auto input = ToUsvString(ctx, argv[0]);
     if (!input)
       return JS_EXCEPTION;
@@ -251,6 +255,32 @@ JSValue Sort(JSContext* ctx, JSValueConst this_val, int, JSValueConst*)
   return JS_UNDEFINED;
 }
 
+const StringPairs* Pairs(JSValueConst source)
+{
+  const auto* wrapper = Unwrap(source);
+  return wrapper ? &wrapper->entries : nullptr;
+}
+
+JSValue Keys(JSContext* ctx, JSValueConst source, int, JSValueConst*)
+{
+  return MakePairIterator(ctx, source, Pairs, PairKind::kKey);
+}
+
+JSValue Values(JSContext* ctx, JSValueConst source, int, JSValueConst*)
+{
+  return MakePairIterator(ctx, source, Pairs, PairKind::kValue);
+}
+
+JSValue Entries(JSContext* ctx, JSValueConst source, int, JSValueConst*)
+{
+  return MakePairIterator(ctx, source, Pairs, PairKind::kEntry);
+}
+
+JSValue ForEach(JSContext* ctx, JSValueConst source, int argc, JSValueConst* argv)
+{
+  return ForEachPair(ctx, source, Pairs, argc, argv);
+}
+
 JSValue Size(JSContext* ctx, JSValueConst this_val)
 {
   auto* wrapper = Unwrap(this_val);
@@ -286,12 +316,13 @@ void InstallUrlSearchParamsGlobal(JSContext* ctx, JSValue global)
   EnsureUrlSearchParamsClassRegistered(JS_GetRuntime(ctx));
   JSValue proto = JS_NewObject(ctx);
   DefineGeneratedUrlSearchParamsBindingProto(ctx, proto);
+  JS_SetProperty(
+      ctx, proto, ImplFor(ctx, global)->iterator_symbol, JS_GetPropertyStr(ctx, proto, "entries"));
 
-  JSValue ctor = JS_NewCFunction2(ctx, Constructor, "URLSearchParams", 1, JS_CFUNC_constructor, 0);
-  JS_SetPropertyStr(ctx, ctor, "prototype", JS_DupValue(ctx, proto));
-  JS_SetPropertyStr(ctx, proto, "constructor", JS_DupValue(ctx, ctor));
+  JSValue ctor = JS_NewCFunction2(ctx, Constructor, "URLSearchParams", 0, JS_CFUNC_constructor, 0);
+  JS_SetConstructor(ctx, ctor, proto);
   JS_SetPropertyStr(ctx, global, "URLSearchParams", ctor);
-  JS_FreeValue(ctx, proto);
+  JS_SetClassProto(ctx, g_url_search_params_class_id, proto);
 }
 
 #include "generated/url_search_params_binding_generated.inc"

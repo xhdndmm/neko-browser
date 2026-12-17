@@ -200,6 +200,17 @@ element"）：页面通过 DOM API 插入的脚本现在会真正执行，而不
 globalThis` 全局互通/事件处理属性/CustomEvent/innerText/matchMedia/
 performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 
+### URLSearchParams（Partial）
+
+按 [URL §6.2](https://url.spec.whatwg.org/#interface-urlsearchparams) 支持字符串、
+可迭代二元组和自有可枚举字符串键记录。重复键保留顺序，`delete` 和 `has`
+可按值筛选。`sort` 稳定地按 UTF-16 码元排序。`keys`、`values`、`entries`、
+`Symbol.iterator` 和 `forEach` 在遍历时读取当前列表。
+
+绑定层对来自脚本的序列、记录与原生 `forEach` 循环设置了 65,536 项的处理上限。
+迭代器在脚本线程上持有源对象，并向 QuickJS GC 报告这一引用。转换抛错时，
+保留脚本抛出的值，放弃未完成的构造。测试入口为 `DomBinderTest.UrlSearchParams*`。
+
 ### MutationObserver（Partial）
 
 按 [DOM §4.3](https://dom.spec.whatwg.org/#mutation-observers)，脚本线程在有匹配变更时
@@ -208,7 +219,7 @@ performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 `takeRecords()` 清空记录也不会改变本轮通知顺序。回调抛错后继续通知其他观察者。
 
 `observe()` 支持在多个目标上注册，重复注册同一目标会更新选项。支持
-`subtree`、数组形式的 `attributeFilter`（最多 65,536 项）、属性及字符数据旧值。
+`subtree`、可迭代的 `attributeFilter`（最多 65,536 项）、属性及字符数据旧值。
 节点引用由 DOM 树或绑定层保留至文档释放。反射属性遵循
 [HTML 属性反射](https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#reflect)，
 例如 `title = ""` 保留空属性。`innerHTML` 替换会合并为一条子节点记录。

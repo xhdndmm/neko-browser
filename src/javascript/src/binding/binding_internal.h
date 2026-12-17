@@ -913,6 +913,7 @@ struct Impl
   dom::Document& document;
   ScriptEngine engine;
   JSContext* ctx = nullptr;
+  JSAtom iterator_symbol = JS_ATOM_NULL;
 
   // Prototypes (own references, freed in the destructor).
   JSValue node_proto = JS_UNDEFINED;

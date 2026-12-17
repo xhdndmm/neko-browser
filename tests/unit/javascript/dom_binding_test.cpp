@@ -1778,6 +1778,25 @@ TEST_F(DomBinderTest, MutationObserverSeesReflectedAttributesAndParsedChildren)
             "B/I,BR/U,#text|true|old");
 }
 
+TEST_F(DomBinderTest, MutationObserverConvertsIterableFiltersAtomically)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const target = document.createElement('span');
+    const observer = new MutationObserver(() => {});
+    observer.observe(target, {attributeFilter: new Set(['title', 'lang'])});
+    const sentinel = {};
+    function* invalid() { yield 'id'; throw sentinel; }
+    let preserved = false;
+    try { observer.observe(target, {attributeFilter: invalid()}); }
+    catch (e) { preserved = e === sentinel; }
+    target.id = 'skip';
+    target.lang = 'fr';
+    target.title = 'bonjour';
+    return [preserved, ...observer.takeRecords().map(record => record.attributeName)].join(',');
+  })())JS"),
+            "true,lang,title");
+}
+
 TEST_F(DomBinderTest, MutationObserverUsesSharedInterfacePrototype)
 {
   EXPECT_TRUE(
@@ -4839,6 +4858,62 @@ TEST_F(DomBinderTest, UrlSearchParamsSortIsStableInUtf16Order)
     return p.toString();
   })())JS"),
             "%F0%9F%90%B1=first&%F0%9F%90%B1=second&%EE%80%80=last");
+}
+
+TEST_F(DomBinderTest, UrlSearchParamsAcceptsRecordsAndIterablePairs)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const inherited = Object.create({skip:1});
+    inherited.x = 'a b';
+    inherited.y = false;
+    const params = new URLSearchParams(inherited);
+    function* pairs() {yield ['tag','a']; yield ['tag','b']; yield [3, null];}
+    const sequence = new URLSearchParams(pairs());
+    const clone = new URLSearchParams(sequence);
+    sequence.delete('tag', 'a');
+    const map = new URLSearchParams(new Map([['k', 1], ['?', '=']]));
+    return [String(params), String(sequence), String(clone), String(map)].join('|');
+  })())JS"),
+            "x=a+b&y=false|tag=b&3=null|tag=a&tag=b&3=null|k=1&%3F=%3D");
+}
+
+TEST_F(DomBinderTest, UrlSearchParamsIteratorsAndForEachStayLiveAcrossMutations)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const p = new URLSearchParams('a=1&b=2');
+    const it = p.entries(), first = it.next().value;
+    p.append('b','3');
+    const rest = [...it].map(pair => pair.join('='));
+    const visited = [], receiver = {};
+    p.forEach(function(value, key, self) {
+      if (this !== receiver || self !== p) throw Error('receiver');
+      visited.push(key + value);
+      if (key === 'a') { p.delete('b','2'); p.append('c','4'); }
+    }, receiver);
+    return [first.join('='), rest, visited, [...p.keys()], [...p.values()],
+      [...p].map(pair => pair.join('=')), p[Symbol.iterator] === p.entries, it.next().done].join('|');
+  })())JS"),
+            "a=1|b=2,b=3|a1,b3,c4|a,b,c|1,3,4|a=1,b=3,c=4|true|true");
+}
+
+TEST_F(DomBinderTest, UrlSearchParamsRejectsBadPairsAndPreservesThrownValues)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const errors = [], sentinel = {};
+    for (const bad of [[['one']], [['k', 'v', 'extra']], [null], {[Symbol.iterator]: 42}]) {
+      try { new URLSearchParams(bad); } catch(e) { errors.push(e.name); }
+    }
+    const params = new URLSearchParams('a=old');
+    const fail = {toString() { throw sentinel; }};
+    for (const job of [() => new URLSearchParams({get x(){throw sentinel}}),
+      () => new URLSearchParams([['a', fail]]),
+      () => params.set(fail, 'new'),
+      () => params.forEach(() => { throw sentinel; })]) {
+      try { job(); } catch (e) { errors.push(e === sentinel); }
+    }
+    return errors.join(',') + '|' + params;
+  })())JS"),
+            "TypeError,TypeError,TypeError,TypeError,true,true,true,true|a=old");
 }
 
 TEST_F(DomBinderTest, UrlSearchParamsParsesMutatesAndSerializes)

@@ -4,6 +4,7 @@
 #include "neko/dom/node.h"
 
 #include "binding_internal.h"
+#include "iterable.h"
 
 #include <algorithm>
 #include <utility>
@@ -25,31 +26,15 @@ std::optional<std::size_t> ObserverIndex(JSContext* ctx, Impl* impl, JSValueCons
 
 bool ReadAttributeFilter(JSContext* ctx, JSValueConst filter, std::unordered_set<std::string>& out)
 {
-  if (!JS_IsArray(filter)) {
-    JS_ThrowTypeError(ctx, "attributeFilter must be an array of attribute names");
-    return false;
-  }
-  int64_t length = 0;
-  if (JS_GetLength(ctx, filter, &length) < 0)
-    return false;
-  // Bound walks of sparse arrays in native code, outside the JS interrupt loop.
-  if (length > 65536) {
-    JS_ThrowRangeError(ctx, "too many attributeFilter entries");
-    return false;
-  }
-  for (int64_t i = 0; i < length; ++i) {
-    JSValue value = JS_GetPropertyUint32(ctx, filter, static_cast<uint32_t>(i));
-    if (JS_IsException(value))
-      return false;
+  return VisitSequence(ctx, filter, [&](JSValueConst value) {
     std::size_t size = 0;
     const char* key = JS_ToCStringLen(ctx, &size, value);
-    JS_FreeValue(ctx, value);
-    if (key == nullptr)
+    if (!key)
       return false;
     out.emplace(key, size);
     JS_FreeCString(ctx, key);
-  }
-  return true;
+    return true;
+  });
 }
 
 JSValue TakeRecords(Impl& impl, std::size_t index)
