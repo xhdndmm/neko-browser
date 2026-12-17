@@ -1,276 +1,316 @@
+#include "neko/base/string_util.h"
+#include "neko/network/http.h"
+
 #include "binding_internal.h"
+#include "headers_internal.h"
 
 #include <algorithm>
-#include <array>
-#include <cctype>
+#include <cstdint>
+#include <memory>
 #include <mutex>
-#include <quickjs.h>
-#include <string>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace neko::javascript {
 void DefineGeneratedHeadersBindingPrototype(JSContext* ctx, JSValue prototype);
 
+std::optional<std::string> ToByteString(JSContext* ctx, JSValueConst value)
+{
+  std::size_t length = 0;
+  const auto* units = JS_ToCStringLenUTF16(ctx, &length, value);
+  if (!units)
+    return std::nullopt;
+  std::string result;
+  result.reserve(length);
+  for (std::size_t i = 0; i < length; ++i) {
+    if (units[i] > 255) {
+      JS_FreeCStringUTF16(ctx, units);
+      JS_ThrowTypeError(ctx, "Value is outside the ByteString range");
+      return std::nullopt;
+    }
+    result.push_back(static_cast<char>(units[i]));
+  }
+  JS_FreeCStringUTF16(ctx, units);
+  return result;
+}
+
+JSValue ByteStringValue(JSContext* ctx, std::string_view bytes)
+{
+  if (std::all_of(bytes.begin(), bytes.end(), [](unsigned char ch) { return ch < 128; }))
+    return JS_NewStringLen(ctx, bytes.empty() ? "" : bytes.data(), bytes.size());
+  std::vector<std::uint16_t> units;
+  units.reserve(bytes.size());
+  for (char ch : bytes)
+    units.push_back(static_cast<unsigned char>(ch));
+  return JS_NewStringUTF16(ctx, units.data(), units.size());
+}
+
+bool NormalizeHeaderValue(std::string& value)
+{
+  // Fetch trims HTTP whitespace before checking for embedded zeroes or newlines.
+  const auto start = value.find_first_not_of(" \t\r\n");
+  if (start == std::string::npos) {
+    value.clear();
+    return true;
+  }
+  value.resize(value.find_last_not_of(" \t\r\n") + 1);
+  value.erase(0, start);
+  return value.find_first_of("\r\n\0", 0, 3) == std::string::npos;
+}
+
 namespace {
 
+// Maintain the sorted and combined view used by iteration. Set-Cookie
+// alone has one entry per line. All values are bytes, including obs-text.
 struct HeadersWrapper
 {
-  std::vector<std::pair<std::string, std::string>> entries;
+  StringPairs entries;
+  HeaderGuard guard = HeaderGuard::kNone;
 };
 
 JSClassID g_headers_class_id = 0;
 std::mutex g_headers_class_mutex;
-std::unordered_set<JSRuntime*> g_headers_class_registered;
-
-void HeadersFinalizer(JSRuntime* /*rt*/, JSValue value)
-{
-  delete static_cast<HeadersWrapper*>(JS_GetOpaque(value, g_headers_class_id));
-}
 
 HeadersWrapper* Unwrap(JSValueConst value)
 {
   return static_cast<HeadersWrapper*>(JS_GetOpaque(value, g_headers_class_id));
 }
 
-std::string NormalizeName(std::string name)
+const StringPairs* EntriesOf(JSValueConst value)
 {
-  std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) {
-    return static_cast<char>(std::tolower(ch));
-  });
-  return name;
+  auto* wrapper = Unwrap(value);
+  return wrapper ? &wrapper->entries : nullptr;
 }
 
-bool ReadArgument(JSContext* ctx, JSValueConst value, std::string* output)
+void HeadersFinalizer(JSRuntime*, JSValue value)
 {
-  bool ok = false;
-  *output = ArgString(ctx, value, &ok);
-  return ok;
+  delete Unwrap(value);
 }
 
-void AppendEntry(HeadersWrapper& wrapper, std::string name, std::string value)
+bool Allowed(HeaderGuard guard, std::string_view name)
 {
-  name = NormalizeName(std::move(name));
-  const auto found = std::find_if(wrapper.entries.begin(),
-                                  wrapper.entries.end(),
-                                  [&](const auto& entry) { return entry.first == name; });
-  if (found == wrapper.entries.end()) {
-    wrapper.entries.emplace_back(std::move(name), std::move(value));
+  return guard != HeaderGuard::kResponse || (name != "set-cookie" && name != "set-cookie2");
+}
+
+std::optional<std::string> ReadName(JSContext* ctx, JSValueConst arg)
+{
+  auto name = ToByteString(ctx, arg);
+  if (!name)
+    return std::nullopt;
+  if (!network::IsValidHeaderFieldName(*name)) {
+    JS_ThrowTypeError(ctx, "Invalid header name");
+    return std::nullopt;
+  }
+  return base::ToLower(*name);
+}
+
+auto Find(StringPairs& entries, const std::string& name)
+{
+  return std::ranges::equal_range(entries, name, {}, &StringPairs::value_type::first);
+}
+
+enum class Mutation
+{
+  kAppend,
+  kSet,
+  kDelete
+};
+
+JSValue Change(JSContext* ctx, JSValueConst self, int argc, JSValueConst* argv, Mutation op)
+{
+  auto* wrapper = Unwrap(self);
+  if (!wrapper || argc < (op == Mutation::kDelete ? 1 : 2))
+    return JS_ThrowTypeError(ctx, "Invalid Headers invocation");
+  auto name = ReadName(ctx, argv[0]);
+  if (!name)
+    return JS_EXCEPTION;
+  std::string value;
+  if (op != Mutation::kDelete) {
+    auto arg = ToByteString(ctx, argv[1]);
+    if (!arg)
+      return JS_EXCEPTION;
+    value = std::move(*arg);
+    if (!NormalizeHeaderValue(value))
+      return JS_ThrowTypeError(ctx, "Invalid header value");
+  }
+  if (wrapper->guard == HeaderGuard::kImmutable)
+    return JS_ThrowTypeError(ctx, "Headers are immutable");
+  if (!Allowed(wrapper->guard, *name))
+    return JS_UNDEFINED;
+  // Conversions above can run JS. Obtain iterators only after they finish.
+  auto& entries = wrapper->entries;
+  const auto range = Find(entries, *name);
+  if (op == Mutation::kDelete) {
+    entries.erase(range.begin(), range.end());
+  } else if (op == Mutation::kSet) {
+    const auto pos = entries.erase(range.begin(), range.end());
+    entries.emplace(pos, std::move(*name), std::move(value));
+  } else if (range.empty() || *name == "set-cookie") {
+    entries.emplace(range.end(), std::move(*name), std::move(value));
   } else {
-    found->second += ", " + value;
+    range.front().second += ", " + value;
   }
+  return JS_UNDEFINED;
 }
 
-void EnsureClassRegistered(JSRuntime* rt)
+JSValue Append(JSContext* ctx, JSValueConst self, int argc, JSValueConst* argv)
 {
-  std::lock_guard<std::mutex> lock(g_headers_class_mutex);
-  if (g_headers_class_id == 0) {
-    JS_NewClassID(rt, &g_headers_class_id);
-  }
-  // A reused JSRuntime address must not skip registration (see
-  // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
-  if (JS_IsRegisteredClass(rt, g_headers_class_id)) {
-    return;
-  }
-  JSClassDef definition{};
-  definition.class_name = "Headers";
-  definition.finalizer = HeadersFinalizer;
-  JS_NewClass(rt, g_headers_class_id, &definition);
+  return Change(ctx, self, argc, argv, Mutation::kAppend);
 }
 
-JSValue Prototype(JSContext* ctx)
+JSValue Set(JSContext* ctx, JSValueConst self, int argc, JSValueConst* argv)
 {
-  JSValue global = JS_GetGlobalObject(ctx);
-  JSValue constructor = JS_GetPropertyStr(ctx, global, "Headers");
-  JSValue prototype = JS_GetPropertyStr(ctx, constructor, "prototype");
-  JS_FreeValue(ctx, constructor);
-  JS_FreeValue(ctx, global);
-  return prototype;
+  return Change(ctx, self, argc, argv, Mutation::kSet);
 }
 
-JSValue NewInstance(JSContext* ctx, HeadersWrapper* wrapper, JSValueConst prototype)
+JSValue Delete(JSContext* ctx, JSValueConst self, int argc, JSValueConst* argv)
+{
+  return Change(ctx, self, argc, argv, Mutation::kDelete);
+}
+
+JSValue Get(JSContext* ctx, JSValueConst self, int argc, JSValueConst* argv)
+{
+  auto* wrapper = Unwrap(self);
+  if (!wrapper || argc < 1)
+    return JS_ThrowTypeError(ctx, "Invalid Headers invocation");
+  const auto name = ReadName(ctx, argv[0]);
+  if (!name)
+    return JS_EXCEPTION;
+  const auto range = Find(wrapper->entries, *name);
+  if (range.empty())
+    return JS_NULL;
+  std::string result;
+  for (auto it = range.begin(); it != range.end(); ++it) {
+    if (it != range.begin())
+      result += ", ";
+    result += it->second;
+  }
+  return ByteStringValue(ctx, result);
+}
+
+JSValue Has(JSContext* ctx, JSValueConst self, int argc, JSValueConst* argv)
+{
+  auto* wrapper = Unwrap(self);
+  if (!wrapper || argc < 1)
+    return JS_ThrowTypeError(ctx, "Invalid Headers invocation");
+  const auto name = ReadName(ctx, argv[0]);
+  if (!name)
+    return JS_EXCEPTION;
+  return JS_NewBool(ctx, !Find(wrapper->entries, *name).empty());
+}
+
+JSValue GetSetCookie(JSContext* ctx, JSValueConst self, int, JSValueConst*)
+{
+  auto* wrapper = Unwrap(self);
+  if (!wrapper)
+    return JS_ThrowTypeError(ctx, "Invalid Headers invocation");
+  LocalValue result(ctx, JS_NewArray(ctx));
+  if (result.failed())
+    return JS_EXCEPTION;
+  std::uint32_t i = 0;
+  for (const auto& entry : Find(wrapper->entries, "set-cookie")) {
+    LocalValue value(ctx, ByteStringValue(ctx, entry.second));
+    if (value.failed() ||
+        JS_DefinePropertyValueUint32(ctx, result.get(), i++, value.release(), JS_PROP_C_W_E) < 0)
+      return JS_EXCEPTION;
+  }
+  return result.release();
+}
+
+JSValue Keys(JSContext* ctx, JSValueConst self, int, JSValueConst*)
+{
+  return MakePairIterator(ctx, self, EntriesOf, PairKind::kKey, ByteStringValue);
+}
+
+JSValue Values(JSContext* ctx, JSValueConst self, int, JSValueConst*)
+{
+  return MakePairIterator(ctx, self, EntriesOf, PairKind::kValue, ByteStringValue);
+}
+
+JSValue Entries(JSContext* ctx, JSValueConst self, int, JSValueConst*)
+{
+  return MakePairIterator(ctx, self, EntriesOf, PairKind::kEntry, ByteStringValue);
+}
+
+JSValue ForEach(JSContext* ctx, JSValueConst self, int argc, JSValueConst* argv)
+{
+  return ForEachPair(ctx, self, EntriesOf, argc, argv, ByteStringValue);
+}
+
+JSValue NewInstance(JSContext* ctx, JSValueConst prototype, StringPairs entries, HeaderGuard guard)
 {
   JSValue object = JS_NewObjectProtoClass(ctx, prototype, g_headers_class_id);
-  if (JS_IsException(object)) {
-    delete wrapper;
-    return object;
-  }
-  JS_SetOpaque(object, wrapper);
+  if (!JS_IsException(object))
+    JS_SetOpaque(object, new HeadersWrapper{std::move(entries), guard});
   return object;
 }
 
 JSValue Constructor(JSContext* ctx, JSValueConst new_target, int argc, JSValueConst* argv)
 {
-  auto* wrapper = new HeadersWrapper();
-  if (argc > 0 && JS_IsObject(argv[0]) && Unwrap(argv[0]) != nullptr) {
-    wrapper->entries = Unwrap(argv[0])->entries;
-  }
-  JSValue prototype = JS_GetPropertyStr(ctx, new_target, "prototype");
-  JSValue object = NewInstance(ctx, wrapper, prototype);
-  JS_FreeValue(ctx, prototype);
-  return object;
-}
-
-JSValue Append(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
-{
-  HeadersWrapper* wrapper = Unwrap(this_val);
-  if (wrapper == nullptr || argc < 2) {
-    return JS_ThrowTypeError(ctx, "illegal invocation");
-  }
-  std::string name;
-  std::string value;
-  if (!ReadArgument(ctx, argv[0], &name) || !ReadArgument(ctx, argv[1], &value)) {
+  StringPairs entries;
+  if (argc && !ReadHeadersInit(ctx, argv[0], HeaderGuard::kNone, entries))
     return JS_EXCEPTION;
-  }
-  AppendEntry(*wrapper, std::move(name), std::move(value));
-  return JS_UNDEFINED;
-}
-
-JSValue Set(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
-{
-  HeadersWrapper* wrapper = Unwrap(this_val);
-  if (wrapper == nullptr || argc < 2) {
-    return JS_ThrowTypeError(ctx, "illegal invocation");
-  }
-  std::string name;
-  std::string value;
-  if (!ReadArgument(ctx, argv[0], &name) || !ReadArgument(ctx, argv[1], &value)) {
+  LocalValue prototype(ctx, JS_GetPropertyStr(ctx, new_target, "prototype"));
+  if (prototype.failed())
     return JS_EXCEPTION;
-  }
-  name = NormalizeName(std::move(name));
-  const auto found = std::find_if(wrapper->entries.begin(),
-                                  wrapper->entries.end(),
-                                  [&](const auto& entry) { return entry.first == name; });
-  if (found == wrapper->entries.end()) {
-    wrapper->entries.emplace_back(std::move(name), std::move(value));
-  } else {
-    found->second = std::move(value);
-  }
-  return JS_UNDEFINED;
-}
-
-JSValue Get(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
-{
-  HeadersWrapper* wrapper = Unwrap(this_val);
-  if (wrapper == nullptr || argc < 1) {
-    return JS_ThrowTypeError(ctx, "illegal invocation");
-  }
-  std::string name;
-  if (!ReadArgument(ctx, argv[0], &name)) {
-    return JS_EXCEPTION;
-  }
-  name = NormalizeName(std::move(name));
-  const auto found = std::find_if(wrapper->entries.begin(),
-                                  wrapper->entries.end(),
-                                  [&](const auto& entry) { return entry.first == name; });
-  return found == wrapper->entries.end() ? JS_NULL : JS_NewString(ctx, found->second.c_str());
-}
-
-JSValue Has(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
-{
-  HeadersWrapper* wrapper = Unwrap(this_val);
-  if (wrapper == nullptr || argc < 1) {
-    return JS_ThrowTypeError(ctx, "illegal invocation");
-  }
-  std::string name;
-  if (!ReadArgument(ctx, argv[0], &name)) {
-    return JS_EXCEPTION;
-  }
-  name = NormalizeName(std::move(name));
-  return JS_NewBool(
-      ctx, std::any_of(wrapper->entries.begin(), wrapper->entries.end(), [&](const auto& entry) {
-        return entry.first == name;
-      }));
-}
-
-JSValue Delete(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
-{
-  HeadersWrapper* wrapper = Unwrap(this_val);
-  if (wrapper == nullptr || argc < 1) {
-    return JS_ThrowTypeError(ctx, "illegal invocation");
-  }
-  std::string name;
-  if (!ReadArgument(ctx, argv[0], &name)) {
-    return JS_EXCEPTION;
-  }
-  name = NormalizeName(std::move(name));
-  wrapper->entries.erase(std::remove_if(wrapper->entries.begin(),
-                                        wrapper->entries.end(),
-                                        [&](const auto& entry) { return entry.first == name; }),
-                         wrapper->entries.end());
-  return JS_UNDEFINED;
-}
-
-JSValue Entries(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
-{
-  HeadersWrapper* wrapper = Unwrap(this_val);
-  if (wrapper == nullptr) {
-    return JS_ThrowTypeError(ctx, "illegal invocation");
-  }
-  JSValue array = JS_NewArray(ctx);
-  uint32_t index = 0;
-  for (const auto& [name, value] : wrapper->entries) {
-    JSValue pair = JS_NewArray(ctx);
-    JS_SetPropertyUint32(ctx, pair, 0, JS_NewString(ctx, name.c_str()));
-    JS_SetPropertyUint32(ctx, pair, 1, JS_NewString(ctx, value.c_str()));
-    JS_SetPropertyUint32(ctx, array, index++, pair);
-  }
-  JSValue global = JS_GetGlobalObject(ctx);
-  JSValue symbol = JS_GetPropertyStr(ctx, global, "Symbol");
-  JSValue iterator_key = JS_GetPropertyStr(ctx, symbol, "iterator");
-  JSAtom atom = JS_ValueToAtom(ctx, iterator_key);
-  JSValue iterator = JS_GetProperty(ctx, array, atom);
-  JS_FreeAtom(ctx, atom);
-  JS_FreeValue(ctx, iterator_key);
-  JS_FreeValue(ctx, symbol);
-  JS_FreeValue(ctx, global);
-  JSValue result = JS_Call(ctx, iterator, array, 0, nullptr);
-  JS_FreeValue(ctx, iterator);
-  JS_FreeValue(ctx, array);
-  return result;
+  return NewInstance(ctx, prototype.get(), std::move(entries), HeaderGuard::kNone);
 }
 
 } // namespace
 
+bool ReadHeadersInit(JSContext* ctx, JSValueConst init, HeaderGuard guard, StringPairs& entries)
+{
+  StringPairs input;
+  if (!JS_IsUndefined(init) && !ReadStringPairs(ctx, init, ToByteString, input))
+    return false;
+  for (auto& [name, value] : input) {
+    if (!network::IsValidHeaderFieldName(name) || !NormalizeHeaderValue(value)) {
+      JS_ThrowTypeError(ctx, "Invalid header name or value");
+      return false;
+    }
+    name = base::ToLower(name);
+  }
+  std::stable_sort(
+      input.begin(), input.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  entries.clear();
+  for (auto& pair : input) {
+    if (!Allowed(guard, pair.first))
+      continue;
+    if (!entries.empty() && entries.back().first == pair.first && pair.first != "set-cookie")
+      entries.back().second += ", " + pair.second;
+    else
+      entries.push_back(std::move(pair));
+  }
+  return true;
+}
+
+JSValue MakeHeaders(JSContext* ctx, StringPairs entries, HeaderGuard guard)
+{
+  LocalValue proto(ctx, JS_GetClassProto(ctx, g_headers_class_id));
+  return NewInstance(ctx, proto.get(), std::move(entries), guard);
+}
+
 void InstallHeadersGlobal(JSContext* ctx, JSValue global)
 {
-  EnsureClassRegistered(JS_GetRuntime(ctx));
-  JSValue prototype = JS_NewObject(ctx);
-  DefineGeneratedHeadersBindingPrototype(ctx, prototype);
-
-  JSValue entries = JS_GetPropertyStr(ctx, prototype, "entries");
-  JSValue symbol = JS_GetPropertyStr(ctx, global, "Symbol");
-  JSValue iterator_key = JS_GetPropertyStr(ctx, symbol, "iterator");
-  JSAtom atom = JS_ValueToAtom(ctx, iterator_key);
-  JS_SetProperty(ctx, prototype, atom, entries);
-  JS_FreeAtom(ctx, atom);
-  JS_FreeValue(ctx, iterator_key);
-  JS_FreeValue(ctx, symbol);
-
-  JSValue constructor = JS_NewCFunction2(ctx, Constructor, "Headers", 1, JS_CFUNC_constructor, 0);
-  JS_SetPropertyStr(ctx, constructor, "prototype", JS_DupValue(ctx, prototype));
-  JS_SetPropertyStr(ctx, prototype, "constructor", JS_DupValue(ctx, constructor));
-  JS_SetPropertyStr(ctx, global, "Headers", constructor);
-  JS_FreeValue(ctx, prototype);
-}
-
-void ForgetHeadersRuntime(JSRuntime* rt)
-{
-  std::lock_guard<std::mutex> lock(g_headers_class_mutex);
-  g_headers_class_registered.erase(rt);
-}
-
-JSValue MakeHeaders(JSContext* ctx, const std::vector<std::pair<std::string, std::string>>& entries)
-{
-  auto* wrapper = new HeadersWrapper();
-  for (const auto& [name, value] : entries) {
-    AppendEntry(*wrapper, name, value);
+  JSRuntime* rt = JS_GetRuntime(ctx);
+  {
+    std::lock_guard lock(g_headers_class_mutex);
+    EnsureNativeClassId(rt, g_headers_class_id);
+    if (!JS_IsRegisteredClass(rt, g_headers_class_id)) {
+      JSClassDef definition{};
+      definition.class_name = "Headers";
+      definition.finalizer = HeadersFinalizer;
+      JS_NewClass(rt, g_headers_class_id, &definition);
+    }
   }
-  JSValue prototype = Prototype(ctx);
-  JSValue object = NewInstance(ctx, wrapper, prototype);
-  JS_FreeValue(ctx, prototype);
-  return object;
+  JSValue proto = JS_NewObject(ctx);
+  DefineGeneratedHeadersBindingPrototype(ctx, proto);
+  JS_SetProperty(
+      ctx, proto, ImplFor(ctx, global)->iterator_symbol, JS_GetPropertyStr(ctx, proto, "entries"));
+  JSValue ctor = JS_NewCFunction2(ctx, Constructor, "Headers", 0, JS_CFUNC_constructor, 0);
+  JS_SetConstructor(ctx, ctor, proto);
+  JS_SetPropertyStr(ctx, global, "Headers", ctor);
+  JS_SetClassProto(ctx, g_headers_class_id, proto);
 }
 
 #include "generated/headers_binding_generated.inc"

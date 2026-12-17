@@ -106,6 +106,16 @@ public:
   // instantiates (one call per distinct imported URL).
   void SetModuleFetcher(ModuleFetcher fetcher);
 
+  // A redirect changes the base URL for import.meta and descendants but
+  // does not replace the requested URL as the module cache key.
+  struct ModuleSource
+  {
+    std::string text;
+    std::string response_url;
+  };
+  using ModuleSourceFetcher = std::function<base::Result<ModuleSource>(const std::string& url)>;
+  void SetModuleSourceFetcher(ModuleSourceFetcher fetcher);
+
   // Optional first-stage specifier resolver (import maps).  Called by the
   // module normalizer before the built-in rules: returning a value uses it
   // as the resolved absolute module URL; returning nullopt falls through to

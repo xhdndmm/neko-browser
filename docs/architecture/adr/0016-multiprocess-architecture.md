@@ -147,22 +147,28 @@ Browser 进程（UI + 控制器 + profile/storage + cookie/权限裁决）
   │  ◀── kResponse{status, headers, body} / kError{message}
 ```
 
-- **协议**（`network_protocol.h`）：版本化二进制载荷（fetch/shutdown；
+- **协议 v3**（`network_protocol.h`）使用版本化二进制载荷（fetch/fetch-once/shutdown；
   response/error/cookie-lookup；cookie-reply），字段有尺寸上限、响应体
   48 MiB 帧上限，全部解码边界检查（对端是威胁模型的一部分）。
-- **会话**（`network_session.h`）：`Fetch` 同步阻塞（与控制器单线程模型一致），
-  收到 `kCookieLookup` 时调用浏览器侧回调并把结果回给子进程；子进程死亡时
-  通道关闭 → 本次抓取失败，`BrowserController` 在下一次抓取时惰性重启
-  （`EnsureNetworkSession`），并在重启失败时回退进程内网络栈。
+- **单跳请求** 使用 `kFetchOnce`。浏览器只提供当前 URL 获准发送的 Cookie 和请求头，
+  子进程不再查询 Cookie，也不自动跟随跳转。请求头限制为 4096 项、合计 1 MiB，
+  两端均检查名称、值和大小。脚本请求的下一跳必须重新经过浏览器策略。
+  `NetworkSessionTest.SingleHopRequestPreservesOriginAndReturnsRedirectForPolicyCheck`
+  用回环服务器校验传输和重定向边界。
+- **会话**（`network_session.h`）复用一条没有请求编号的 IPC 通道。
+  控制器用独立的 `network_mutex_` 串行处理工作线程和资源线程池的请求，
+  锁覆盖建立会话、逐跳 Cookie 查询和最终响应。此期间不持有 UI 快照锁。
+  仅在子进程未能启动时回退到进程内。已交给子进程的请求失败会直接返回错误，
+  防止响应中断时重复提交 POST（[RFC 9110 §9.2.2](https://www.rfc-editor.org/rfc/rfc9110#section-9.2.2)）。
+  下一次请求可重建失效的会话。
 - **子进程**（`network_host.h`）：单线程循环；`HttpGet` 的 HeaderProvider
   把每跳 URL 回传浏览器；DNS/TLS 信任库/重定向/压缩全在子进程执行
   （复用现有 `neko::network` 实现，不重复造轮子）。
 - **GUI/CLI 接入**：`neko_browser_gui --network-process`、
   `neko_browser --network-process --url ...`（非 renderer-process 路径）；
   CLI 无 Cookie 罐时子进程仍然回问，浏览器回空串（行为与进程内一致）。
-- **测试**：13 个协议单元测试（含随机垃圾不崩溃、超限拒绝）+ 8 个会话/
-  端到端测试（本地回环 HTTP 服务器；重定向逐跳 Cookie 回调；连接失败
-  不致命；进程无法启动报错；控制器级 Cookie 罐跨导航回送）。
+- **测试** 包括 NetworkProtocolTest、NetworkSessionTest 和 NetworkProcessControllerTest。
+  回环服务器覆盖并发脚本、POST 响应中断、逐跳 Cookie、连接失败及进程无法启动。
 
 **诚实边界（M3a）**：子资源（图片/CSS/字体/脚本）仍在渲染器子进程内直连抓取
 （不带 Cookie）；无流式传输/缓存/连接复用；子进程仍能访问文件系统与网络

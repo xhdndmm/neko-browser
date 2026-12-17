@@ -26,6 +26,14 @@
 线程总数上限：GUI + 1（Worker）+ 池大小 + 每会话 I/O 线程 + 每 WebSocket
 一个。池线程数由硬件并发决定，没有无限增长的线程创建路径。
 
+桌面端的 `BrowserWorker` 在启动前通过
+[`QThread::setStackSize`](https://doc.qt.io/qt-6/qthread.html#setStackSize)
+为导航线程申请 8 MiB 栈。[macOS 辅助线程的默认栈](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/Multithreading/CreatingThreads/CreatingThreads.html)
+小于 [QuickJS 的默认 1 MiB 上限](https://github.com/quickjs-ng/quickjs/blob/v0.16.1/quickjs.h#L442)。
+脚本执行还需要为 C++ 导航、DOM 绑定和异常处理留出空间。此处保留脚本运行时的上限，
+不改变线程池大小或各池线程的栈。专用线程仍执行原有任务队列，不运行第二个 Qt 事件循环。
+析构时先设置退出标志并唤醒队列，等待线程结束后再销毁控制器。
+
 ---
 
 ## 2. 归属与不变量
@@ -181,6 +189,7 @@ mutex，就是 use-after-free。`browser_controller.cpp` 中所有「取 DOM 锁
 
 | 主题 | 覆盖 |
 | --- | --- |
+| 导航线程上的嵌套脚本调用 | `UiSmokeTest.NavigatesAfterNestedPageScriptCalls` 验证页面脚本遍历 65 个节点、更新标题后仍能在同一标签页继续导航 |
 | 并行带光栅化与串行逐像素一致 | `tests/unit/paint`（`RasterizerTest.ParallelRasterizationMatchesSerial`） |
 | 并行光栅化尊重可见带（带视图不外写） | `tests/unit/paint`（`RasterizerTest.ParallelRasterizationRespectsVisibleBand`） |
 | `RasterizeInto` 分带并行与串行逐字节一致（含尾部不满带） | `tests/unit/renderer`（`PageTest.ParallelBandedRasterizeMatchesSerial`） |

@@ -135,12 +135,11 @@ struct Tab
   std::vector<const dom::Element*> autofocus_processed;
 
   // Script-visible session history (window.history): the URLs the page pushed,
-  // the index of the current entry, and the last pushed state as JSON.  Worker
+  // and the current index. The binder owns the structured state. Worker
   // thread only; reset to the loaded URL on each navigation.  Distinct from the
   // browser back/forward |history| stack, which the UI drives.
   std::vector<std::string> script_history;
   std::size_t script_history_index = 0;
-  std::string script_history_state;
 
   // Scroll bridging state (worker thread).  |scroll_offset_y| is the page's
   // current vertical scroll offset (the GUI reports it via SetTabScrollOffset).  // A
@@ -719,11 +718,6 @@ public:
                            int64_t now,
                            const storage::CookieSameSiteContext& same_site = {}) const;
 
-  // Spawns (or respawns after a crash) the network child.  Returns nullptr
-  // when network-process mode is off or the process cannot be started; the
-  // caller then falls back to the in-process network stack.
-  NetworkSession* EnsureNetworkSession();
-
   base::Result<void> Save();
   base::Result<void> Load();
 
@@ -879,6 +873,12 @@ private:
   // Resolved path of the renderer executable (empty when resolution failed).
   std::string renderer_executable_;
   NetworkOptions network_;
+  // One untagged IPC stream for the worker and parallel subresource pool.
+  // Hold this lock from session acquisition through the final reply, including
+  // cookie queries. Never hold the snapshot mutex across these blocking calls.
+  std::mutex network_mutex_;
+  NetworkSession* EnsureNetworkSession(); // requires network_mutex_
+
   // Live network child (ADR 0016 M3a).  Null until the first fetch (or after
   // a failure); respawned lazily by EnsureNetworkSession().
   std::shared_ptr<NetworkSession> network_session_;
@@ -907,7 +907,8 @@ private:
   // scripts run, so the user sees content instead of a blank tab while a heavy
   // bundle executes (see LoadBytes).  The load continues and republishes the
   // final document (title, dirty frame) when the scripts are done.
-  void PublishFirstPaint(Tab& tab, const std::shared_ptr<renderer::Page>& page, const std::string& url);
+  void
+  PublishFirstPaint(Tab& tab, const std::shared_ptr<renderer::Page>& page, const std::string& url);
   mutable std::mutex stats_mutex_;
   PumpStats pump_turn_stats_;
   // Guarded by stats_mutex_ with the measurements above: written by the GUI
@@ -958,8 +959,8 @@ void FetchPageImages(renderer::Page& page,
                      base::ThreadPool& pool);
 
 // Fetches and applies the page's external stylesheets (<link rel="stylesheet">
-// href=...): each sheet is fetched and parsed, then registered on |page|
-// (re-running the cascade).  |base_url| resolves relative href attributes.
+// href=...). A second pass over the same document reuses successful sheets
+// by request URL, in current link order. |base_url| resolves relative hrefs.
 // Used by both the controller (GUI) and the headless CLI.
 void FetchExternalStylesheets(renderer::Page& page,
                               const std::string& base_url,

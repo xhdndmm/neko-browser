@@ -9,6 +9,8 @@
 #include "neko/storage/indexed_db.h"
 #include "neko/storage/session_storage.h"
 
+#include <array>
+#include <barrier>
 #include <chrono>
 #include <filesystem>
 #include <gtest/gtest.h>
@@ -95,6 +97,43 @@ protected:
   std::unique_ptr<DomBinder> binder_;
   std::vector<std::string> console_;
 };
+
+// Each thread owns its document, QuickJS runtime and wrapper registry. The
+// process-wide native class IDs must not depend on which page initializes first.
+TEST(DomBinderConcurrencyTest, IndependentPagesRegisterDistinctNativeClasses)
+{
+  constexpr std::size_t kPages = 4;
+  std::array<bool, kPages> passed{};
+  std::barrier ready(static_cast<std::ptrdiff_t>(kPages));
+  std::vector<std::thread> pages;
+  for (std::size_t i = 0; i < kPages; ++i) {
+    pages.emplace_back([&, i] {
+      dom::Document document;
+      ready.arrive_and_wait();
+      DomBinder page(document, PageApis{});
+      auto result = page.Evaluate(R"JS((() => {
+        const node = document.createElement('div');
+        const event = new Event('change');
+        const pairs = new URLSearchParams([['a', 'b']]);
+        const headers = new Headers();
+        headers.append('Test', 'ok');
+        const text = new TextDecoder().decode(new TextEncoder().encode('page'));
+        const signal = new AbortController().signal;
+        return node.nodeType === 1 && event.type === 'change' && !signal.aborted &&
+          pairs.get('a') === 'b' && [...pairs][0][1] === 'b' &&
+          headers.get('test') === 'ok' && text === 'page';
+      })())JS");
+      if (result.has_value()) {
+        const auto check = result.value().ToBoolean();
+        passed[i] = check.has_value() && check.value();
+      }
+    });
+  }
+  for (auto& worker : pages)
+    worker.join();
+  for (bool ok : passed)
+    EXPECT_TRUE(ok);
+}
 
 TEST_F(DomBinderTest, GlobalDocumentAndWindow)
 {
@@ -258,6 +297,93 @@ TEST_F(DomBinderTest, MatchMediaRegistersListeners)
                        "typeof m.removeEventListener === 'function' && "
                        "typeof m.addListener === 'function' && "
                        "typeof m.removeListener === 'function'; })()"));
+}
+
+TEST_F(DomBinderTest, HistoryRejectsInvalidAuthorityChangesBeforeWritingState)
+{
+  PageApis apis;
+  apis.location_href = [] { return "https://example.test:443/start#ok"; };
+  std::vector<std::string> writes;
+  apis.history_push = apis.history_replace = [&](const std::string& url) { writes.push_back(url); };
+  std::string state;
+  apis.history_state_set = [&](std::string next) { state = std::move(next); };
+  apis.history_state_get = [&] { return state; };
+  DomBinder binder(*document_, apis);
+  const auto result = binder.Evaluate(R"JS((() => {
+    history.pushState({count:1}, '', '/account/home?view=1#ok');
+    const errors = [];
+    for (const url of ['https://example.test:bad/', '//other.test/path',
+                       'https://user:pass@example.test/', 'http://example.test/',
+                       'https://example.test:444/']) {
+      try { history.replaceState({count:2}, '', url); } catch(e){ errors.push(e.name); }
+    }
+    return [errors.length, errors.every(e => e === 'SecurityError'), history.state.count,
+            location.href, document.URL === location.href].join('|');
+  })())JS");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "5|true|1|https://example.test/account/home?view=1#ok|true");
+  EXPECT_EQ(writes, std::vector<std::string>{"https://example.test/account/home?view=1#ok"});
+}
+
+TEST_F(DomBinderTest, HistoryAcceptsOnlyFragmentChangesForOpaquePaths)
+{
+  PageApis apis;
+  apis.location_href = [] { return "about:blank"; };
+  DomBinder binder(*document_, apis);
+  const auto result = binder.Evaluate(R"JS((() => {
+    history.pushState(null, '', '#one');
+    history.replaceState(null, '', null);
+    let errors = 0;
+    for (const url of ['about:blank?x', 'about:new', 'data:text/plain,other']) {
+      try { history.replaceState({}, '', url); } catch(e){ errors += e.name === 'SecurityError'; }
+    }
+    return [location.href,errors].join('|');
+  })())JS");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(), "about:blank#one|3");
+}
+
+TEST_F(DomBinderTest, HistoryStateKeepsOneIndependentCloneAndPropagatesCloneFailures)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const source = {count:1, items:new Map([['id',4n]])};
+    source.self = source;
+    history.pushState(source, '', 'start');
+    source.count = 9;
+    const copy = history.state;
+    const errors = [];
+    for (const value of [{bad:() => 0}, {get stop(){throw new Error('read');}}]) {
+      try {history.replaceState(value, '', 'bad');} catch(e){errors.push(e.name,e.message === 'read');}
+    }
+    const before = [copy === history.state,copy.self === copy,copy.count,copy.items.get('id'),
+                  location.pathname, ...errors];
+    history.replaceState(undefined,'');
+    return before.concat(history.state === undefined).join('|');
+  })())JS"),
+            "true|true|1|4|/start|DataCloneError|false|Error|true|true");
+}
+
+TEST_F(DomBinderTest, HistoryFailedCloneSkipsAllEmbedderCallbacks)
+{
+  PageApis apis;
+  apis.location_href = [] { return "https://example.test/"; };
+  apis.history_state_get = [] { return R"({"initial":true})"; };
+  int writes = 0;
+  apis.history_push = [&](const std::string&) { ++writes; };
+  apis.history_state_set = [&](std::string) { ++writes; };
+  DomBinder binder(*document_, apis);
+  const auto result = binder.Evaluate(R"JS((() => {
+    const initial = history.state;
+    try { history.pushState(document.body,'','/edited'); } catch(e) {
+      return e.name === 'DataCloneError' && initial.initial && history.state === initial &&
+        location.pathname === '/';
+    }
+    return false;
+  })())JS");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_TRUE(result.value().ToBoolean().value());
+  EXPECT_EQ(writes, 0);
 }
 
 TEST_F(DomBinderTest, HistoryPushStateUpdatesLocation)
@@ -494,9 +620,7 @@ TEST_F(DomBinderTest, UrlConstructsParsedValuesAndExposesPrototype)
 // components through the prototype accessor descriptors and invoke the getters
 // with the instance as receiver, as in
 // `Object.getOwnPropertyDescriptor(URL.prototype, 'hostname').get.call(url)`.
-// The binding stores components as own data properties, so the prototype must
-// still expose real getters, otherwise those libraries observe `undefined` for
-// every component and mis-detect the page domain.
+// Keep the native prototype getters usable with the original URL receiver.
 TEST_F(DomBinderTest, UrlComponentsAreReadableThroughPrototypeGetterDescriptors)
 {
   EXPECT_TRUE(EvalBool("(function(){"
@@ -516,6 +640,91 @@ TEST_F(DomBinderTest, UrlComponentsAreReadableThroughPrototypeGetterDescriptors)
                        "   && typeof descriptors['username'].get === 'function'"
                        "   && typeof descriptors['password'].get === 'function'"
                        "   && typeof descriptors['hostname'].set === 'function'; })()"));
+}
+
+TEST_F(DomBinderTest, UrlSearchParamsStayLinkedAcrossSearchAndHrefAssignments)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const url = new URL('https://example.test/a?q=hello%20~#part');
+    const params = url.searchParams;
+    const result = [params === url.searchParams, params.get('q'), url.href];
+    params.sort();
+    result.push(url.search);
+    url.search = '?a=1&a=2&x=a b#c';
+    result.push(params.getAll('a').join(','), params.get('x'), url.href);
+    url.href = 'http://other.test:80/next?new=ok#end';
+    result.push(params === url.searchParams, String(params), url.origin);
+    params.delete('new');
+    result.push(String(url), url.search, url.hash);
+    return result.join('|');
+  })())JS"),
+            "true|hello ~|https://example.test/a?q=hello%20~#part|?q=hello+%7E|"
+            "1,2|a b#c|https://example.test/a?a=1&a=2&x=a%20b%23c#part|"
+            "true|new=ok|http://other.test|http://other.test/next#end||#end");
+}
+
+TEST_F(DomBinderTest, UrlComponentAccessorsUpdateOneParsedRecord)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const u = new URL('http://example.test:80/a?q=1');
+    const out = [u.port, u.host, Object.hasOwn(u, 'href')];
+    u.protocol = 'https:';
+    u.username = 'a:b'; u.password = 'c@d';
+    u.host = 'EXAMPLE.org:8443';
+    u.hostname = 'api.example.org';
+    u.pathname = 'one/../two ?#🐱';
+    u.hash = 'a b#c';
+    out.push(u.origin, u.href);
+    u.port = '443';
+    u.host = 'bad host';
+    u.port = '99999';
+    out.push(u.host, u.port, u.pathname, u.hash, JSON.parse(JSON.stringify(u)) === u.href);
+    u.search = '?'; u.hash = '#';
+    out.push(u.search, u.hash, u.href.endsWith('?#'));
+    return out.join('|');
+  })())JS"),
+            "|example.test|false|https://api.example.org:8443|"
+            "https://a%3Ab:c%40d@api.example.org:8443/two%20%3F%23%F0%9F%90%B1?q=1#a%20b#c|"
+            "api.example.org||/two%20%3F%23%F0%9F%90%B1|#a%20b#c|true|||true");
+}
+
+TEST_F(DomBinderTest, UrlParsingValidatesBaseAndRetainsStateOnFailure)
+{
+  EXPECT_TRUE(EvalBool(R"JS((() => {
+    const url = new URL('https://[::1]:8000/?a=ok');
+    const params = url.searchParams;
+    let errors = 0;
+    for (const act of [() => { url.href = '/bad'; },
+      () => new URL('https://valid.test/', 'bad-base'),
+      () => Object.getOwnPropertyDescriptor(URL.prototype, 'href').get.call({href:'x'})]) {
+      try { act(); } catch (e) { if (e instanceof TypeError) ++errors; }
+    }
+    return errors === 3 && url.hostname === '[::1]' && url.host === '[::1]:8000' &&
+      url.searchParams === params && params.get('a') === 'ok' &&
+      !URL.canParse('bad') && URL.parse('bad') === null &&
+      URL.canParse('next', url) && URL.parse('next', url).href === 'https://[::1]:8000/next' &&
+      new URL('https://a.test/??q=1').searchParams.has('?q') &&
+      new URL('https://a.test/#x?y').search === '';
+  })())JS"));
+}
+
+TEST_F(DomBinderTest, UrlQueryObjectRetainsItsListAndLiveIterators)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    class SiteURL extends URL {}
+    let url = new SiteURL('https://example.test/?a=1&b=2');
+    const list = url.searchParams;
+    const keys = list.keys(), first = keys.next().value;
+    url.search = '?a=one&c=three';
+    const result = [url instanceof SiteURL, list instanceof URLSearchParams,
+      first, keys.next().value, list.get('a')];
+    url = null;
+    list.set('a', 'after');
+    const cycle = new URL('https://example.test');
+    cycle.searchParams.link = cycle;
+    return [...result, list.toString()].join('|');
+  })())JS"),
+            "true|true|a|c|one|a=after&c=three");
 }
 
 TEST_F(DomBinderTest, UrlAcceptsLocationAsItsBase)
@@ -1067,7 +1276,8 @@ TEST_F(DomBinderTest, HtmlScriptElementUsesDedicatedPrototype)
       "return typeof HTMLScriptElement === 'function' && element instanceof HTMLScriptElement "
       "    && HTMLScriptElement.prototype !== Element.prototype && typeof descriptor.get === "
       "'function' "
-      "    && typeof descriptor.set === 'function' && element.src === '/app.js'; })()"));
+      "    && typeof descriptor.set === 'function' && element.getAttribute('src') === '/app.js' "
+      "    && element.src === 'https://www.example.com/app.js'; })()"));
 }
 
 TEST_F(DomBinderTest, HtmlAnchorElementUsesDedicatedPrototype)
@@ -1102,7 +1312,9 @@ TEST_F(DomBinderTest, HtmlFormElementReflectsSubmissionAttributes)
       "    && typeof enctype.get === 'function' && typeof enctype.set === 'function' "
       "    && typeof method.get === 'function' && typeof method.set === 'function' "
       "    && typeof form.submit === 'function' && typeof form.requestSubmit === 'function' "
-      "    && form.action === '/submit' && form.enctype === 'multipart/form-data' "
+      "    && form.getAttribute('action') === '/submit' "
+      "    && form.action === 'https://www.example.com/submit' && form.enctype === "
+      "'multipart/form-data' "
       "    && form.method === 'post' && submitted; })()"));
 }
 
@@ -1186,7 +1398,9 @@ TEST_F(DomBinderTest, HtmlImageElementUsesDedicatedPrototype)
       "    && typeof src.set === 'function' && typeof currentSrc.get === 'function' "
       "    && !currentSrc.set && typeof srcset.get === 'function' && typeof srcset.set === "
       "'function' "
-      "    && element.currentSrc === '/image.png' && element.srcset === 'small.png 320w, large.png "
+      "    && element.getAttribute('src') === '/image.png' "
+      "    && element.currentSrc === 'https://www.example.com/image.png' && element.srcset === "
+      "'small.png 320w, large.png "
       "640w'; })()"));
 }
 
@@ -1202,7 +1416,8 @@ TEST_F(DomBinderTest, HtmlVideoElementInheritsHtmlMediaElement)
       "Object.getPrototypeOf(HTMLVideoElement.prototype) "
       "       === HTMLMediaElement.prototype && typeof src.get === 'function' "
       "    && typeof src.set === 'function' && typeof currentSrc.get === 'function' "
-      "    && !currentSrc.set && element.currentSrc === '/clip.mp4'; })()"));
+      "    && !currentSrc.set && element.getAttribute('src') === '/clip.mp4' "
+      "    && element.currentSrc === 'https://www.example.com/clip.mp4'; })()"));
 }
 
 TEST_F(DomBinderTest, HtmlIFrameElementReflectsSrcAndSrcDoc)
@@ -1218,7 +1433,9 @@ TEST_F(DomBinderTest, HtmlIFrameElementReflectsSrcAndSrcDoc)
       "return typeof src.get === 'function' && typeof src.set === 'function' "
       "    && typeof srcdoc.get === 'function' && typeof srcdoc.set === 'function' "
       "    && typeof credentialless.get === 'function' && typeof credentialless.set === 'function' "
-      "    && element.src === '/frame.html' && element.srcdoc === '<p>frame</p>' "
+      "    && element.getAttribute('src') === '/frame.html' "
+      "    && element.src === 'https://www.example.com/frame.html' && element.srcdoc === "
+      "'<p>frame</p>' "
       "    && element.credentialless; })()"));
 }
 
@@ -1233,7 +1450,9 @@ TEST_F(DomBinderTest, HtmlAnchorElementReflectsHrefDownloadAndPing)
       "return typeof href.get === 'function' && typeof href.set === 'function' "
       "    && typeof download.get === 'function' && typeof download.set === 'function' "
       "    && typeof ping.get === 'function' && typeof ping.set === 'function' "
-      "    && element.href === '/file' && element.download === 'report.json' "
+      "    && element.getAttribute('href') === '/file' "
+      "    && element.href === 'https://www.example.com/file' && element.download === "
+      "'report.json' "
       "    && element.ping === '/audit'; })()"));
 }
 
@@ -1636,6 +1855,167 @@ TEST_F(DomBinderTest, MutationObserverDeliversSubtreeAttributeRecords)
   EXPECT_EQ(EvalString("window._record"), "attributes:data-x:true");
 }
 
+TEST_F(DomBinderTest, MutationObserversEachReceiveTheWholeBatch)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const root = document.createElement('div'), child = document.createElement('b');
+    const observers = [new MutationObserver(() => {}), new MutationObserver(() => {})];
+    for (const observer of observers)
+      observer.observe(root, {attributes: true, childList: true});
+    root.appendChild(child);
+    root.setAttribute('data-count', '1');
+    root.removeChild(child);
+    return observers.map(o => {
+      const [add, attr, remove] = o.takeRecords();
+      return [add.addedNodes[0] === child, attr.attributeName, remove.removedNodes[0] === child]
+        .join('/');
+    }).join(',');
+  })())JS"),
+            "true/data-count/true,true/data-count/true");
+}
+
+TEST_F(DomBinderTest, MutationObserverUsesMicrotasksAndSupportsReentrantChanges)
+{
+  ASSERT_EQ(EvalString(R"JS(
+    var log = [], root = document.createElement('div');
+    var first = new MutationObserver(function(records, observer) {
+      log.push(this === observer ? 'first' : 'wrong-this');
+      observer.disconnect();
+      const later = new MutationObserver(records => log.push('later:' + records.length));
+      later.observe(root, {attributes: true});
+      root.setAttribute('title', 'during delivery');
+    });
+    first.observe(root, {attributes: true});
+    queueMicrotask(() => log.push('before'));
+    root.setAttribute('title', 'first');
+    Promise.resolve().then(() => log.push('after'));
+    'queued'
+  )JS"),
+            "queued");
+  EXPECT_EQ(EvalString("log.join(',')"), "before,first,after,later:1");
+}
+
+TEST_F(DomBinderTest, MutationObserverDrainingRecordsPreservesNotifyOrder)
+{
+  ASSERT_EQ(EvalString(R"JS(
+    var log = [], host = document.createElement('div');
+    var first = new MutationObserver(function() {
+      log.push('first');
+      first.disconnect();
+      host.title = 'during';
+      throw new Error('observer callback');
+    });
+    var second = new MutationObserver(records => log.push('second:' + records.length));
+    second.observe(host, {attributes:true});
+    first.observe(host, {attributes:true});
+    host.title = 'start';
+    Promise.resolve().then(() => log.push('after'));
+    String(second.takeRecords().length)
+  )JS"),
+            "1");
+  EXPECT_EQ(EvalString("log.join(',')"), "first,second:1,after");
+}
+
+TEST_F(DomBinderTest, MutationObserverTracksMultipleTargetsFiltersAndOldValues)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const a = document.createElement('div'), b = document.createElement('p');
+    const text = document.createTextNode('alpha');
+    b.appendChild(text);
+    const observer = new MutationObserver(() => {});
+    observer.observe(a, {attributeFilter: ['data-key'], attributeOldValue: true});
+    observer.observe(b, {characterDataOldValue: true, subtree: true});
+    a.setAttribute('irrelevant', '0');
+    a.setAttribute('data-key', 'start');
+    a.setAttribute('data-key', 'middle');
+    a.removeAttribute('data-key');
+    a.removeAttribute('data-key');
+    text.data = 'beta';
+    text.nodeValue = 'gamma';
+    text.textContent = 'delta';
+    observer.observe(a, {childList: true});
+    a.setAttribute('data-key', 'end');
+    a.appendChild(b);
+    return observer.takeRecords().map(r => r.type + ':' + r.oldValue).join(',');
+  })())JS"),
+            "attributes:null,attributes:start,attributes:middle,characterData:alpha,"
+            "characterData:beta,characterData:gamma,childList:null");
+}
+
+TEST_F(DomBinderTest, MutationObserverDeduplicatesAndProtectsRegistrations)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const root = document.createElement('div'), child = document.createElement('p');
+    root.appendChild(child);
+    child.setAttribute('id', 'one');
+    const observer = new MutationObserver(() => {});
+    observer.observe(root, {attributes: true, subtree: true});
+    observer.observe(child, {attributeOldValue: true});
+    const log = [];
+    for (const options of [{}, {attributes:false, attributeFilter:[]},
+                           {characterData:false, characterDataOldValue:true},
+                           {get subtree() {throw new RangeError()}}]) {
+      try { observer.observe(child, options); } catch (e) { log.push(e.name); }
+    }
+    child.setAttribute('id', 'two');
+    const records = observer.takeRecords();
+    log.push(records.length, records[0].oldValue);
+    try { observer.disconnect.call(Object.create(observer)); } catch (e) { log.push(e.name); }
+    observer.disconnect();
+    return log.join('/');
+  })())JS"),
+            "TypeError/TypeError/TypeError/RangeError/1/one/TypeError");
+}
+
+TEST_F(DomBinderTest, MutationObserverSeesReflectedAttributesAndParsedChildren)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const host = document.createElement('div');
+    host.innerHTML = '<span>old</span>';
+    const old = host.firstChild;
+    const observer = new MutationObserver(() => {});
+    observer.observe(host, {attributes:true, attributeOldValue:true, childList:true});
+    host.title = 'a';
+    host.title = '';
+    host.hidden = true;
+    host.hidden = false;
+    host.hidden = false;
+    host.className = 'one';
+    host.classList.add('two');
+    host.style.width = '3px';
+    host.innerHTML = '<b>b</b><i>i</i>';
+    host.insertAdjacentHTML('afterbegin', '<br><u>u</u>');
+    host.insertAdjacentText('beforeend', 'end');
+    const records = observer.takeRecords();
+    const attributes = records.filter(r => r.type === 'attributes');
+    const children = records.filter(r => r.type === 'childList');
+    return [host.hasAttribute('title'), attributes.map(r => r.attributeName + ':' + r.oldValue).join(','),
+      children.map(r => Array.from(r.addedNodes, n => n.nodeName).join('/')).join(','),
+      children[0]?.removedNodes[0] === old, old.textContent].join('|');
+  })())JS"),
+            "true|title:null,title:a,hidden:null,hidden:,class:null,class:one,style:null|"
+            "B/I,BR/U,#text|true|old");
+}
+
+TEST_F(DomBinderTest, MutationObserverConvertsIterableFiltersAtomically)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const target = document.createElement('span');
+    const observer = new MutationObserver(() => {});
+    observer.observe(target, {attributeFilter: new Set(['title', 'lang'])});
+    const sentinel = {};
+    function* invalid() { yield 'id'; throw sentinel; }
+    let preserved = false;
+    try { observer.observe(target, {attributeFilter: invalid()}); }
+    catch (e) { preserved = e === sentinel; }
+    target.id = 'skip';
+    target.lang = 'fr';
+    target.title = 'bonjour';
+    return [preserved, ...observer.takeRecords().map(record => record.attributeName)].join(',');
+  })())JS"),
+            "true,lang,title");
+}
+
 TEST_F(DomBinderTest, MutationObserverUsesSharedInterfacePrototype)
 {
   EXPECT_TRUE(
@@ -2009,6 +2389,70 @@ TEST_F(DomBinderTest, NodeFilterExposesTraversalConstants)
                        "    && walker.nextNode() === child; })()"));
 }
 
+TEST_F(DomBinderTest, StyleDeclarationHandlesPriorityCustomPropertiesAndSingleValueWrites)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const el = document.getElementById('first');
+    const style = el.style;
+    style.cssText='color: red !IMPORTANT; color: blue; --Accent: A; --accent: b; width: 2px;';
+    const values=[style.color,style.getPropertyPriority('COLOR'),style.getPropertyValue('--Accent'),
+                  style.getPropertyValue('--accent')];
+    style.setProperty('--Accent','changed','IMPORTANT');
+    style.setProperty('width','5px','invalid');
+    style.color = 'brown; display: none';
+    style.setProperty('color','green !important');
+    style.setProperty('height: 9px; width','90px');
+    values.push(style.width,style.height,style.color,style.display,style.getPropertyPriority('--Accent'));
+    style.setProperty('width','', 'invalid');
+    style['background-color']='blue';
+    values.push(style.width,style.backgroundColor,style.removeProperty('--accent'),style.cssText);
+    style.backgroundColor = null;
+    values.push(style.backgroundColor,el.hasAttribute('style'));
+    return values.join('|');
+  })())JS"),
+            "red|important|A|b|2px||red||important||blue|b|color: red !important; --Accent: "
+            "changed !important; background-color: blue;||true");
+}
+
+TEST_F(DomBinderTest, StyleDeclarationEnumeratesLiveNamesAndReflectsCssText)
+{
+  EXPECT_EQ(
+      EvalString(R"JS((() => {
+    const e=document.getElementById('main');
+    const s=e.style;
+    e.style='color: blue; --Title: one; margin-left: 3px;';
+    const result=[s.length,s[0],s.item(1),s[2],s.item(3),typeof s[3],
+                  Object.keys(s).join(','),s.cssText];
+    e.setAttribute('style','opacity: 0.5');
+    result.push(s[0],s.length,s.cssText,typeof s[1]);
+    s.cssText='';
+    result.push(s.length,s.cssText,e.getAttribute('style') === '');
+    const view=getComputedStyle(e);
+    try { view.cssText='display: none'; } catch(e){result.push(e.name);}
+    return result.join('|');
+  })())JS"),
+      "3|color|--Title|margin-left||undefined|0,1,2|color: blue; --Title: one; margin-left: 3px;|"
+      "opacity|1|opacity: 0.5;|undefined|0||true|NoModificationAllowedError");
+}
+
+TEST_F(DomBinderTest, InvalidAndUnchangedInlineDeclarationsDoNotNotify)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const e=document.getElementById('first');
+    const o = new MutationObserver(() => {});
+    o.observe(e,{attributes:true, attributeOldValue:true});
+    e.style.setProperty('color','red','important');
+    e.style.setProperty('color','red','IMPORTANT');
+    e.style.setProperty('color','green','foo');
+    e.style.width = '5px;display:none';
+    e.style.removeProperty('absent');
+    e.style.color = 'red';
+    const records = o.takeRecords();
+    return [records.length,records[0].oldValue===null,records[1].oldValue,e.style.getPropertyPriority('color')].join('|');
+  })())JS"),
+            "2|true|color: red !important|");
+}
+
 TEST_F(DomBinderTest, StyleDeclaration)
 {
   EXPECT_TRUE(EvalBool("(function(){ var e = document.getElementById('first'); "
@@ -2168,7 +2612,6 @@ TEST_F(DomBinderTest, EventListenerFromScript)
       "return hits === 1 && window._ev.type === 'click' && window._ev.target === e; })()"));
 }
 
-
 TEST_F(DomBinderTest, ElementClickRunsSyntheticActivation)
 {
   int submits = 0;
@@ -2183,9 +2626,8 @@ TEST_F(DomBinderTest, ElementClickRunsSyntheticActivation)
   apis.navigate = [&](const std::string& url) { navigated = url; };
   apis.form_submit = [&](dom::Element& form, dom::Element* submitter, bool request) {
     ++submits;
-    submitter_id = submitter != nullptr
-                       ? std::string(submitter->GetAttribute("id").value_or(""))
-                       : std::string();
+    submitter_id = submitter != nullptr ? std::string(submitter->GetAttribute("id").value_or(""))
+                                        : std::string();
     request_submit = request;
     (void)form;
   };
@@ -2198,13 +2640,14 @@ TEST_F(DomBinderTest, ElementClickRunsSyntheticActivation)
 
   // click() fires a bubbling, cancelable click event, then the submit button's
   // activation submits the owner form with itself as the submitter.
-  EXPECT_EQ(eval("(function(){ document.body.innerHTML = '<form id=f><button id=b>x</button></form>';"
-                 "window._seen = null;"
-                 "document.addEventListener('click', function(e){ window._seen = e; });"
-                 "document.getElementById('b').click();"
-                 "return String(window._seen !== null && window._seen.target.id === 'b' "
-                 "&& window._seen.bubbles && window._seen.cancelable); })()"),
-            "true");
+  EXPECT_EQ(
+      eval("(function(){ document.body.innerHTML = '<form id=f><button id=b>x</button></form>';"
+           "window._seen = null;"
+           "document.addEventListener('click', function(e){ window._seen = e; });"
+           "document.getElementById('b').click();"
+           "return String(window._seen !== null && window._seen.target.id === 'b' "
+           "&& window._seen.bubbles && window._seen.cancelable); })()"),
+      "true");
   EXPECT_EQ(submits, 1);
   EXPECT_EQ(submitter_id, "b");
   EXPECT_TRUE(request_submit);
@@ -2452,13 +2895,16 @@ TEST_F(DomBinderTest, NodeContains)
 
 TEST_F(DomBinderTest, NodeReplaceChild)
 {
+  // DOM §4.2.3 returns the removed child, retaining its identity.
   EXPECT_TRUE(EvalBool("(function(){ var d = document; "
                        "var main = d.getElementById('main'); "
                        "var first = d.getElementById('first'); "
                        "var replacement = d.createElement('p'); replacement.id = 'repl'; "
                        "replacement.textContent = 'new'; "
                        "var returned = main.replaceChild(replacement, first); "
-                       "return returned === replacement && first.parentNode === null "
+                       "return returned === first && first.parentNode === null "
+                       "    && replacement.parentNode === main "
+                       "    && main.firstElementChild === replacement "
                        "    && main.firstElementChild.id === 'repl'; })()"));
 }
 
@@ -2852,6 +3298,41 @@ TEST_F(DomBinderTest, LinkHrefAndImageSrc)
                        "return ok; })()"));
 }
 
+TEST_F(DomBinderTest, AnchorComponentsUseUrlParsingAndReflectWrites)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const a = document.createElement('a');
+    a.href = 'https://user:pass@[::1]:443/p?a=b#x';
+    const before = [a.origin, a.host, a.username, a.password, a.port];
+    a.hostname = 'Example.org'; a.port = '8443';
+    a.pathname = 'two words'; a.search = 'x=#local'; a.hash = 'view';
+    return [...before, a.href, a.getAttribute('href') === a.href, String(a) === a.href,
+      'protocol' in document.createElement('div')].join('|');
+  })())JS"),
+            "https://[::1]|[::1]|user|pass||https://user:pass@example.org:8443/"
+            "two%20words?x=%23local#view|true|true|false");
+}
+
+TEST_F(DomBinderTest, LocationAndAreaKeepFragmentsSeparateFromSearch)
+{
+  PageApis apis;
+  apis.location_href = [] { return "https://[::1]:443/p#hash?q=client"; };
+  std::string navigated;
+  apis.navigate = [&](const std::string& value) { navigated = value; };
+  DomBinder binder(*document_, apis);
+  const auto result = binder.Evaluate(R"JS((() => {
+    const area = document.createElement('area');
+    area.href = location.href;
+    location.search = 'view=a b';
+    return [location.host, location.hostname, location.port, location.search, location.hash,
+      area instanceof HTMLAreaElement, area.origin, String(area)].join('|');
+  })())JS");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "[::1]|[::1]|||#hash?q=client|true|https://[::1]|https://[::1]/p#hash?q=client");
+  EXPECT_EQ(navigated, "https://[::1]/p?view=a%20b#hash?q=client");
+}
+
 TEST_F(DomBinderTest, AnchorReflectsResolvedUrlComponents)
 {
   PageApis apis;
@@ -3106,6 +3587,76 @@ TEST_F(DomBinderTest, HistoryUsesItsInterfacePrototype)
                "    && illegal; })()"));
 }
 
+TEST_F(DomBinderTest, LayoutReadsFlushOncePerStyleBatchAndKeepBrowserNotifications)
+{
+  PageApis apis;
+  std::vector<std::string> batches;
+  apis.flush_layout = [&](bool full, const std::vector<const dom::Element*>& roots) {
+    batches.push_back(full || roots.empty() ? "full" : "scoped");
+  };
+  apis.computed_style = [](const dom::Element*) {
+    return std::map<std::string, std::string>{{"display", "block"}};
+  };
+  apis.element_geometry = [](const dom::Element&) { return ElementGeometry{}; };
+  DomBinder binder(*document_, apis);
+  ASSERT_TRUE(binder
+                  .Evaluate(R"JS(
+    const target=document.getElementById('first');
+    target.style.width='22px';
+    target.style.height='23px';
+    target.offsetWidth;
+    target.getBoundingClientRect();
+    getComputedStyle(target).display;
+    target.append('more');
+    getComputedStyle(target).display;
+    target.clientHeight;
+  )JS")
+                  .has_value());
+  EXPECT_EQ(batches, (std::vector<std::string>{"scoped", "full"}));
+  EXPECT_TRUE(binder.TakeDomDirty());
+  const auto batch = binder.TakeStyleDirtyScope();
+  EXPECT_TRUE(batch.dirty);
+  EXPECT_TRUE(batch.already_applied);
+  ASSERT_TRUE(binder.Evaluate("target.className='next'").has_value());
+  const auto later = binder.TakeStyleDirtyScope();
+  EXPECT_TRUE(later.dirty);
+  EXPECT_FALSE(later.already_applied);
+}
+
+TEST_F(DomBinderTest, ComputedStyleIsLiveReadOnlyAndSeparateFromTheInlineDeclaration)
+{
+  PageApis apis;
+  std::string color = "red";
+  apis.computed_style = [&](const dom::Element*) {
+    return std::map<std::string, std::string>{
+        {"color", color}, {"background-color", color}, {"--Token", "mixed"}, {"--token", "lower"}};
+  };
+  DomBinder binder(*document_, apis);
+  ASSERT_TRUE(binder
+                  .Evaluate(R"JS(
+    const el = document.getElementById('first');
+    const view = getComputedStyle(el);
+    const fields = [view instanceof CSSStyleDeclaration, el.style === el.style,
+       view !== getComputedStyle(el), view.color, view['background-color']];
+  )JS")
+                  .has_value());
+  color = "blue";
+  const auto result = binder.Evaluate(R"JS((() => {
+    const errors = [];
+    for(const op of [() => view.setProperty('width','90px'), () => view.removeProperty('color'),
+                     () => view.color='green']) {
+      try { op(); } catch(e){errors.push(e.name);}
+    }
+    view.__props__ = {color:'bad'};
+    return fields.concat(view.color,view.backgroundColor, view.getPropertyValue('COLOR'),
+      view.getPropertyValue('--Token'),view.getPropertyValue('--token'),el.style.color,
+      errors.length,errors.every(x => x === 'NoModificationAllowedError')).join('|');
+  })())JS");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "true|true|true|red|red|blue|blue|blue|mixed|lower||3|true");
+}
+
 TEST_F(DomBinderTest, WindowGetComputedStyleWired)
 {
   // A binder with a computed_style callback returns a style object with
@@ -3229,6 +3780,67 @@ TEST_F(DomBinderTest, MessageChannelQueuesClonedMessagesAndCanClose)
                        "return true; })()"));
   EXPECT_EQ(binder_->RunPendingTimers(), 0);
   EXPECT_EQ(EvalString("window._messages.join(',')"), "first");
+}
+
+TEST_F(DomBinderTest, MessagePortUsesStructuredClonesAndArrayBufferTransfers)
+{
+  ASSERT_EQ(EvalString(R"JS((() => {
+    const channel = new MessageChannel();
+    const bytes = new Uint16Array([5,7]);
+    const map = new Map([['key',bytes]]);
+    const payload = {map,get item(){ return bytes; }};
+    payload.self = payload;
+    window.received = [];
+    channel.port2.onmessage = e => {
+      const m = e.data;
+      received.push(m.self === m && m.map.get('key') === m.item ? m.item.join(',') : 'bad');
+    };
+    channel.port1.postMessage(payload, {transfer:[bytes.buffer]});
+    const other = new Uint8Array([1]);
+    channel.port1.postMessage({item:other,map:new Map([['key',other]]),get self(){return this;}},
+                              [other.buffer]);
+    let error;
+    try { channel.port1.postMessage({x:Symbol()}); } catch(e){ error=e.name; }
+    return [bytes.length,other.length,error,received.length].join('|');
+  })())JS"),
+            "0|0|DataCloneError|0");
+  EXPECT_EQ(binder_->RunPendingTimers(), 2);
+  EXPECT_EQ(EvalString("received.join('|')"), "5,7|1");
+}
+
+TEST_F(DomBinderTest, MessagePortPreservesGetterExceptionsAndChecksForCloseDuringCloning)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const c = new MessageChannel();
+    window.portMessages = 0;
+    c.port2.onmessage = () => portMessages++;
+    let message;
+    try { c.port1.postMessage({get value(){ throw new Error('clone getter'); }}); }
+    catch(e) { message=e.message; }
+    c.port1.postMessage({get close() { c.port2.close(); return true; }});
+    return message;
+  })())JS"),
+            "clone getter");
+  EXPECT_EQ(binder_->RunPendingTimers(), 0);
+  EXPECT_EQ(EvalNumber("portMessages"), 0);
+}
+
+TEST_F(DomBinderTest, MessagePortDiscardsClosedPayloadAndReleasesUnstartedQueueAtTeardown)
+{
+  ASSERT_TRUE(EvalBool(R"JS((() => {
+    const channel = new MessageChannel();
+    const other = new MessageChannel();
+    const data = {list:new Uint8Array([2,3])};
+    data.self = data;
+    channel.port2.onmessage = () => window.unexpected = true;
+    channel.port1.postMessage(data);
+    channel.port2.close();
+    other.port1.postMessage(data);
+    return true;
+  })())JS"));
+  EXPECT_EQ(binder_->RunPendingTimers(), 0);
+  EXPECT_TRUE(EvalBool("window.unexpected === undefined"));
+  binder_.reset();
 }
 
 TEST_F(DomBinderTest, MessagePortEventListenerRequiresStart)
@@ -4670,6 +5282,89 @@ TEST(DomBinderSessionStorageTest, UsesTheBrowserProvidedTabStore)
   EXPECT_FALSE(store.GetItem(origin, "k").has_value());
 }
 
+TEST_F(DomBinderTest, UrlSearchParamsHandlesEmptyFieldsUnicodeAndOptionalValues)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const p = new URLSearchParams('?&&a=x&&a=y&a=x&nul=%00end&=v&');
+    const result = [new URLSearchParams('').size, p.size, p.get('nul').length, p.has('a','z')];
+    p.delete('a','x');
+    p.append('emoji', '🐱 +~*');
+    p.set('bad', '\uD800');
+    p.set('a','why?');
+    return [...result, p.toString()].join('|');
+  })())JS"),
+            "0|5|4|false|a=why%3F&nul=%00end&=v&emoji=%F0%9F%90%B1+%2B%7E*&bad=%EF%BF%BD");
+}
+
+TEST_F(DomBinderTest, UrlSearchParamsSortIsStableInUtf16Order)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const p = new URLSearchParams();
+    p.append('\uE000','last');
+    p.append('🐱','first');
+    p.append('🐱','second');
+    p.sort();
+    return p.toString();
+  })())JS"),
+            "%F0%9F%90%B1=first&%F0%9F%90%B1=second&%EE%80%80=last");
+}
+
+TEST_F(DomBinderTest, UrlSearchParamsAcceptsRecordsAndIterablePairs)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const inherited = Object.create({skip:1});
+    inherited.x = 'a b';
+    inherited.y = false;
+    const params = new URLSearchParams(inherited);
+    function* pairs() {yield ['tag','a']; yield ['tag','b']; yield [3, null];}
+    const sequence = new URLSearchParams(pairs());
+    const clone = new URLSearchParams(sequence);
+    sequence.delete('tag', 'a');
+    const map = new URLSearchParams(new Map([['k', 1], ['?', '=']]));
+    return [String(params), String(sequence), String(clone), String(map)].join('|');
+  })())JS"),
+            "x=a+b&y=false|tag=b&3=null|tag=a&tag=b&3=null|k=1&%3F=%3D");
+}
+
+TEST_F(DomBinderTest, UrlSearchParamsIteratorsAndForEachStayLiveAcrossMutations)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const p = new URLSearchParams('a=1&b=2');
+    const it = p.entries(), first = it.next().value;
+    p.append('b','3');
+    const rest = [...it].map(pair => pair.join('='));
+    const visited = [], receiver = {};
+    p.forEach(function(value, key, self) {
+      if (this !== receiver || self !== p) throw Error('receiver');
+      visited.push(key + value);
+      if (key === 'a') { p.delete('b','2'); p.append('c','4'); }
+    }, receiver);
+    return [first.join('='), rest, visited, [...p.keys()], [...p.values()],
+      [...p].map(pair => pair.join('=')), p[Symbol.iterator] === p.entries, it.next().done].join('|');
+  })())JS"),
+            "a=1|b=2,b=3|a1,b3,c4|a,b,c|1,3,4|a=1,b=3,c=4|true|true");
+}
+
+TEST_F(DomBinderTest, UrlSearchParamsRejectsBadPairsAndPreservesThrownValues)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const errors = [], sentinel = {};
+    for (const bad of [[['one']], [['k', 'v', 'extra']], [null], {[Symbol.iterator]: 42}]) {
+      try { new URLSearchParams(bad); } catch(e) { errors.push(e.name); }
+    }
+    const params = new URLSearchParams('a=old');
+    const fail = {toString() { throw sentinel; }};
+    for (const job of [() => new URLSearchParams({get x(){throw sentinel}}),
+      () => new URLSearchParams([['a', fail]]),
+      () => params.set(fail, 'new'),
+      () => params.forEach(() => { throw sentinel; })]) {
+      try { job(); } catch (e) { errors.push(e === sentinel); }
+    }
+    return errors.join(',') + '|' + params;
+  })())JS"),
+            "TypeError,TypeError,TypeError,TypeError,true,true,true,true|a=old");
+}
+
 TEST_F(DomBinderTest, UrlSearchParamsParsesMutatesAndSerializes)
 {
   auto result = binder_->Evaluate(
@@ -5443,6 +6138,233 @@ TEST_F(DomBinderTest, BeforeAfterAndReplaceWithInsertAroundTheNode)
   EXPECT_EQ(EvalString("document.getElementById('s1').nextSibling.id"), "u1");
 }
 
+TEST_F(DomBinderTest, TemplateContentRejectsHostMovesBeforeDetaching)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const outer = document.createElement('section');
+    const template = document.createElement('template');
+    outer.appendChild(template);
+    template.innerHTML = '<div><i></i></div>';
+    const content = template.content;
+    const target = content.firstChild;
+    const errors = [];
+    for (const move of [
+      () => content.appendChild(template),
+      () => target.insertBefore(outer, target.firstChild),
+      () => target.replaceChild(template, target.firstChild),
+      () => {
+        const range = document.createRange();
+        range.setStart(target, 0);
+        range.insertNode(template);
+      }
+    ]) {
+      try { move(); } catch (e) { errors.push(e.name); }
+    }
+    return [errors.filter(e => e === 'HierarchyRequestError').length,
+      template.parentNode === outer, content.parentNode === null,
+      template.contains(target), target.firstChild.nodeName].join(',');
+  })())JS"),
+            "4,true,true,false,I");
+}
+
+TEST_F(DomBinderTest, VariadicInsertionConvertsStringsAndKeepsArgumentsInOrder)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const host = document.createElement('section');
+    const mark = document.createElement('mark');
+    mark.textContent = 'M';
+    const live = host.childNodes;
+    host.append('a', mark, true, 3);
+    host.prepend(null, 'b');
+    mark.before('c', 'd');
+    mark.after('e', 'f');
+    const original = host.textContent;
+    mark.replaceWith('g', 'h');
+    const replaced = host.textContent;
+    host.replaceChildren('new', mark, undefined, '', {toString() { return 'end'; }});
+    return [original, replaced, host.textContent, live.length,
+      live[1] === mark, live[3]?.nodeType].join('|');
+  })())JS"),
+            "nullbacdMeftrue3|nullbacdgheftrue3|newMundefinedend|5|true|3");
+}
+
+TEST_F(DomBinderTest, VariadicInsertionValidatesBeforeRemovingChildren)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const root = document.createElement('div');
+    const old = document.createTextNode('old'), other = document.createElement('i');
+    root.appendChild(old);
+    const sentinel = new Error('convert');
+    const errors = [];
+    try { root.replaceChildren(other, {toString() { throw sentinel; }}); }
+    catch (e) { errors.push(e === sentinel); }
+    try { root.replaceChildren('invalid', root); } catch (e) { errors.push(e.name); }
+    try { root.append(Symbol()); } catch (e) { errors.push(e.name); }
+    try { root.insertBefore(other, 2); } catch (e) { errors.push(e.name); }
+    try { root.appendChild(other.style); } catch (e) { errors.push(e.name); }
+    return [errors.join(','), root.childNodes.length, root.firstChild === old,
+      other.parentNode === null].join('|');
+  })())JS"),
+            "true,HierarchyRequestError,TypeError,TypeError,TypeError|1|true|true");
+}
+
+TEST_F(DomBinderTest, VariadicInsertionUsesCurrentParentAfterStringConversion)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const a = document.createElement('div'), b = document.createElement('div');
+    const mark = document.createElement('mark');
+    mark.textContent = 'mark';
+    a.appendChild(mark);
+    mark.before({toString() { b.appendChild(mark); return 'moved-'; }});
+    return [a.childNodes.length, b.textContent].join('|');
+  })())JS"),
+            "0|moved-mark");
+}
+
+TEST_F(DomBinderTest, VariadicInsertionGroupsFragmentAndReplacementRecords)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const host = document.createElement('section');
+    host.innerHTML = '<span>old</span><i>i</i>';
+    const old = host.firstChild;
+    const template = document.createElement('template');
+    template.innerHTML = '<b>b</b><em>e</em>';
+    const fragment = template.content;
+    const live = fragment.childNodes;
+    const observer = new MutationObserver(() => {});
+    observer.observe(host, {childList:true});
+    observer.observe(fragment, {childList:true});
+    host.replaceChildren('start', fragment, 'end', fragment);
+    const records = observer.takeRecords();
+    return [host.textContent, live.length, records.length, records[0]?.target === fragment,
+      records[0]?.removedNodes.length, records[1]?.target === host, records[1]?.addedNodes.length,
+      records[1]?.removedNodes.length, records[1]?.removedNodes[0] === old,
+      old.parentNode === null].join('|');
+  })())JS"),
+            "startbeend|0|2|true|2|true|4|2|true|true");
+}
+
+TEST_F(DomBinderTest, VariadicInsertionKeepsViableAnchorsAndRepeatedNodes)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const p = document.createElement('p');
+    p.innerHTML = '<a>A</a><b>B</b><i>C</i><s>D</s>';
+    const [a,b,c,d] = p.childNodes;
+    const result = [p.insertBefore(b,b) === b, p.textContent];
+    p.prepend(a, b, a);
+    result.push(p.textContent);
+    a.before(c, a, '1');
+    result.push(p.textContent);
+    b.after(a, c, '2');
+    result.push(p.textContent);
+    c.replaceWith('3', c, d);
+    result.push(p.textContent, p.replaceChild(d,d) === d, p.textContent);
+    return result.join('|');
+  })())JS"),
+            "true|ABCD|BACD|BCA1D|BAC21D|BA3CD21|true|BA3CD21");
+}
+
+TEST_F(DomBinderTest, InsertionChecksDocumentOrderAndNodeKinds)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const before = document.documentElement;
+    const errors = [];
+    const text = document.createTextNode('text');
+    for (const op of [
+      () => document.appendChild(document.createElement('html')),
+      () => document.append('text'),
+      () => text.appendChild(document.createElement('i')),
+      () => document.replaceChildren(document.createElement('a'), document.createElement('b')),
+      () => document.body.replaceChild(before, text)
+    ]) {
+      try { op(); } catch (e) { errors.push(e.name); }
+    }
+    const comment = document.createComment('fine');
+    document.insertBefore(comment, before);
+    return [errors.join(','), document.documentElement === before, before.previousSibling === comment,
+      text.firstChild === null].join('|');
+  })())JS"),
+            "HierarchyRequestError,HierarchyRequestError,HierarchyRequestError,"
+            "HierarchyRequestError,NotFoundError|true|true|true");
+}
+
+TEST_F(DomBinderTest, InsertionRecordsRetainTheirNeighborSnapshots)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const p = document.createElement('p'), q = document.createElement('div');
+    p.innerHTML = '<a>A</a><b>B</b><i>C</i>';
+    q.innerHTML = '<u>U</u>';
+    const [a,b,c] = p.childNodes;
+    const u = q.firstChild;
+    const observer = new MutationObserver(() => {});
+    observer.observe(p, {childList:true});
+    observer.observe(q, {childList:true});
+    const removed = p.replaceChild(u, b);
+    u.remove();
+    p.insertAdjacentHTML('afterbegin', '<em>0</em>');
+    p.insertAdjacentText('beforeend', '4');
+    const records = observer.takeRecords();
+    return [removed === b, records[0].target === q, records[0].removedNodes[0] === u,
+      records[1].addedNodes[0] === u, records[1].removedNodes[0] === b,
+      ...records.map(r => (r.previousSibling?.textContent ?? '-') +
+        '/' + (r.nextSibling?.textContent ?? '-'))].join('|');
+  })())JS"),
+            "true|true|true|true|true|-/-|A/C|A/C|-/A|C/-");
+}
+
+TEST_F(DomBinderTest, NodeRootsTrackMovingSubtreesAndTemplateContents)
+{
+  EXPECT_TRUE(EvalBool(R"JS((() => {
+    const t = document.createElement('template');
+    t.innerHTML = '<section><strong>x</strong></section>';
+    const section = t.content.firstChild, text = section.firstChild.firstChild;
+    if (text.getRootNode() !== t.content || text.getRootNode({composed:true}) !== t.content)
+      return false;
+    document.body.append(t.content);
+    if (text.getRootNode() !== document || !text.isConnected) return false;
+    section.remove();
+    return text.getRootNode() === section && !text.isConnected && document.getRootNode() === document;
+  })())JS"));
+}
+
+TEST_F(DomBinderTest, NodeEqualityChecksNamespaceAttributesAndDescendants)
+{
+  EXPECT_TRUE(EvalBool(R"JS((() => {
+    const p = document.createElement('p'), other = document.createElement('p');
+    if (p.hasAttributes() || !p.isSameNode(p) || p.isEqualNode(null)) return false;
+    p.id = 'a'; p.title = 'b';
+    other.title = 'b'; other.id = 'a';
+    p.innerHTML = other.innerHTML = 'a<!--c--><b>text</b>';
+    if (!p.hasAttributes() || !p.isEqualNode(other) || other.isSameNode(p) ||
+        !p.isEqualNode(p.cloneNode(true)) || p.isEqualNode(p.cloneNode(false))) return false;
+    other.lastChild.firstChild.data = 'different';
+    if (p.isEqualNode(other)) return false;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg','a');
+    return !svg.isEqualNode(document.createElement('a')) && !p.isSameNode(null);
+  })())JS"));
+}
+
+TEST_F(DomBinderTest, NodePositionsReflectTreeOrderAndContainment)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const p = document.createElement('p');
+    p.innerHTML = '<a>A</a><b>B</b>';
+    const a = p.firstChild, b = p.lastChild.firstChild;
+    const seq = [p.compareDocumentPosition(p), p.compareDocumentPosition(a),
+      a.compareDocumentPosition(p), a.compareDocumentPosition(b), b.compareDocumentPosition(a)];
+    p.append(a);
+    seq.push(a.compareDocumentPosition(b));
+    const other = document.createElement('div');
+    const ab = a.compareDocumentPosition(other), ba = other.compareDocumentPosition(a);
+    return [...seq, ab === a.compareDocumentPosition(other), ab ^ ba, ab & ba,
+      p.ELEMENT_NODE, Node.TEXT_NODE, Node.DOCUMENT_NODE,
+      Node.DOCUMENT_POSITION_CONTAINED_BY | a.DOCUMENT_POSITION_FOLLOWING,
+      Node.DOCUMENT_POSITION_CONTAINS | a.DOCUMENT_POSITION_PRECEDING,
+      Node.DOCUMENT_POSITION_DISCONNECTED | Node.DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC].join(',');
+  })())JS"),
+            "0,20,10,4,2,2,true,6,33,1,3,9,20,10,33");
+}
+
 TEST_F(DomBinderTest, ModernInsertionRejectsCycles)
 {
   // An ancestor must never be inserted into its own descendant.  appendChild
@@ -6196,17 +7118,16 @@ TEST(DomBinderPumpBreakdownTest, TurnBudgetDefersMicrotasksInsteadOfAbortingThem
   // deadline already in the past.  The continuation then runs long enough to poll
   // the interrupt handler, which is where an uncapped first job matters: it must
   // finish (and record its completion), not be cut in half.
-  ASSERT_TRUE(
-      binder
-          .Evaluate("globalThis.log=[];"
-                    "setTimeout(function(){"
-                    "  var t=Date.now(); while (Date.now()-t < 6) {}"
-                    "  globalThis.log.push('timer');"
-                    "  Promise.resolve().then(function(){"
-                    "    var s=Date.now(); while (Date.now()-s < 12) {}"
-                    "    globalThis.log.push('micro-done'); });"
-                    "}, 0);")
-          .has_value());
+  ASSERT_TRUE(binder
+                  .Evaluate("globalThis.log=[];"
+                            "setTimeout(function(){"
+                            "  var t=Date.now(); while (Date.now()-t < 6) {}"
+                            "  globalThis.log.push('timer');"
+                            "  Promise.resolve().then(function(){"
+                            "    var s=Date.now(); while (Date.now()-s < 12) {}"
+                            "    globalThis.log.push('micro-done'); });"
+                            "}, 0);")
+                  .has_value());
 
   binder.SetTurnBudgetMs(1);
   for (int i = 0; i < 4; ++i) {

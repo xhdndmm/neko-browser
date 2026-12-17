@@ -2,10 +2,39 @@
 
 > 状态：**In Progress**（Landing 0：度量面 + 首批基线）
 
+## 同一文档的样式表重用
+
+命令行会在脚本前后各检查一次链接样式表。第二次扫描在链接不变时直接返回，
+有新增链接时只下载和解析新表，按文档顺序重新级联。重载文档会清空旧表。
+`HeadlessNavigation.RedirectedDocument` 的本地服务器验证两个阶段只请求一次
+`main.css`。在 `BrowserControllerTest.StylesheetPassReusesOnlySheetsFromTheCurrentDocument`
+中，初载、重复扫描、追加链接、重载这四步的累计请求由 5 次降到 3 次。
+这是单次文档内的重用，尚无持久化 HTTP 缓存。
+
 这里记录**可复现**的加载性能数字。存在的理由很直接：之前那些数字来自临时插桩与
 临时脚本（`build/timing/`，gitignore），log 一删就**没人能复核**（Council 里
 reviewer 的原话：*"none of the packet's numbers are reproducible by a later reader"*）。
 现在数字由仓库内的一条命令产出。
+
+## 单独测量解析器
+
+整页的 `document` 包含网络和初次样式计算，分辨率为毫秒。测解析器时先把同一份
+UTF-8 输入保存到本机。以下命令直接调用 HTML 文档、以 `div` 为上下文的 HTML
+片段和 CSS 样式表解析器，不执行脚本或发起网络请求。
+
+```bash
+cmake --preset release
+cmake --build --preset release --target neko_parse_bench
+build/release/bin/neko_parse_bench html tests/pages/forms.html 201
+build/release/bin/neko_parse_bench fragment tests/pages/forms.html 201
+build/release/bin/neko_parse_bench css path/to/stylesheet.css 101
+build/release/bin/neko_parse_bench html tests/pages/forms.html --dump > build/forms.dom
+```
+
+仅在构建测试时提供该目标，需显式构建。每个进程读一次输入、预热一次，输出字节数、
+轮数、微秒中位数和第 95 百分位。读取、序列化和销毁返回的树不计时。最后一轮
+的序列化结果必须与预热一致。跨版本使用 `--dump` 和 `cmp` 比较结果，仍须运行
+语义测试，因为序列化不包含所有内部状态。时间仅作性能证据，不用于 CI 门禁。
 
 ## 如何复现
 

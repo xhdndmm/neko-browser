@@ -19,7 +19,11 @@ constexpr JSCFunctionListEntry kHeadersBindingPrototypeMethods[] = {
     JS_CFUNC_DEF("get", 1, Get),
     JS_CFUNC_DEF("has", 1, Has),
     JS_CFUNC_DEF("delete", 1, Delete),
+    JS_CFUNC_DEF("getSetCookie", 0, GetSetCookie),
+    JS_CFUNC_DEF("keys", 0, Keys),
+    JS_CFUNC_DEF("values", 0, Values),
     JS_CFUNC_DEF("entries", 0, Entries),
+    JS_CFUNC_DEF("forEach", 1, ForEach),
 };
 
 } // namespace

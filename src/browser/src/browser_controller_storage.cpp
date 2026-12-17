@@ -428,10 +428,6 @@ void FetchExternalStylesheets(renderer::Page& page,
       stack.push_back(*it);
     }
   }
-  if (links.empty()) {
-    return;
-  }
-
   // Resolve hrefs (document order preserved).
   std::vector<std::string> urls;
   std::unordered_set<std::string> seen_urls;
@@ -457,7 +453,15 @@ void FetchExternalStylesheets(renderer::Page& page,
       urls.push_back(serialized);
     }
   }
-  if (urls.empty()) {
+  // The second pass discovers script-inserted links. Preserve the cascade
+  // when the ordered set is unchanged, and reuse parsed sheets otherwise.
+  // Page::LoadHtmlImpl drops these on navigation, including a same-URL reload.
+  const auto& current = page.styles().external_sheets();
+  if (std::equal(urls.begin(),
+                 urls.end(),
+                 current.begin(),
+                 current.end(),
+                 [](const auto& url, const auto& sheet) { return url == sheet.request_url; })) {
     return;
   }
 
@@ -471,9 +475,9 @@ void FetchExternalStylesheets(renderer::Page& page,
       return base::Err(response.error());
     }
     css::StyleSheet sheet = css::ParseStyleSheet(response.value().body);
-    const std::string resolved_url =
-        response.value().final_url.empty() ? url : response.value().final_url;
-    const base::Result<url::Url> stylesheet_url = url::Url::Parse(resolved_url);
+    sheet.request_url = url;
+    sheet.base_url = response.value().final_url.empty() ? url : response.value().final_url;
+    const base::Result<url::Url> stylesheet_url = url::Url::Parse(sheet.base_url);
     if (stylesheet_url.has_value()) {
       for (css::FontFaceRule& face : sheet.font_faces) {
         const base::Result<url::Url> font_url =
@@ -487,7 +491,7 @@ void FetchExternalStylesheets(renderer::Page& page,
   };
 
   std::vector<css::StyleSheet> sheets;
-  if (urls.size() == 1) {
+  if (urls.size() == 1 && current.empty()) {
     auto sheet = fetch_and_parse(urls[0]);
     if (!sheet) {
       NEKO_LOG_WARNING("css: fetch/parse failed for " + urls[0]);
@@ -495,12 +499,22 @@ void FetchExternalStylesheets(renderer::Page& page,
     }
     sheets.push_back(std::move(sheet.value()));
   } else {
-    std::vector<std::future<base::Result<css::StyleSheet>>> futures;
-    futures.reserve(urls.size());
-    for (const std::string& url : urls) {
-      futures.push_back(pool.Submit([&fetch_and_parse, url]() { return fetch_and_parse(url); }));
+    std::unordered_map<std::string_view, const css::StyleSheet*> parsed;
+    for (const auto& sheet : current) {
+      parsed.emplace(sheet.request_url, &sheet);
+    }
+    std::vector<std::future<base::Result<css::StyleSheet>>> futures(urls.size());
+    for (std::size_t i = 0; i < urls.size(); ++i) {
+      if (!parsed.contains(urls[i])) {
+        futures[i] =
+            pool.Submit([&fetch_and_parse, url = urls[i]] { return fetch_and_parse(url); });
+      }
     }
     for (std::size_t i = 0; i < urls.size(); ++i) {
+      if (const auto found = parsed.find(urls[i]); found != parsed.end()) {
+        sheets.push_back(*found->second);
+        continue;
+      }
       auto sheet = futures[i].get();
       if (!sheet) {
         NEKO_LOG_WARNING("css: fetch/parse failed for " + urls[i]);
@@ -509,7 +523,7 @@ void FetchExternalStylesheets(renderer::Page& page,
       sheets.push_back(std::move(sheet.value()));
     }
   }
-  if (!sheets.empty()) {
+  if (!sheets.empty() || !current.empty()) {
     NEKO_LOG_INFO("css: applied " + std::to_string(sheets.size()) + " external stylesheet(s)");
     page.SetExternalStylesheets(std::move(sheets));
   }

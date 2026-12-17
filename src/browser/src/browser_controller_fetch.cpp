@@ -237,10 +237,29 @@ void BrowserController::FetchAndLoad(Tab& tab,
     network_log_.push_back(entry);
   }
 
-  // Consume Set-Cookie headers.
-  for (const network::HttpHeader& header : response.value().headers) {
-    if (header.name == "set-cookie") {
-      cookies_.SetCookieFromHeader(url, header.value, NowUnix());
+  // The transport returns the last hop's headers. Its URL owns both the
+  // cookie domain check and the default path (RFC 6265, sections 5.1.4, 5.3).
+  const std::string& final_url =
+      response.value().final_url.empty() ? url.Serialize() : response.value().final_url;
+  const auto destination = url::Url::Parse(final_url);
+  if (destination &&
+      (destination.value().scheme() == "http" || destination.value().scheme() == "https")) {
+    // A transport redirect belongs to this navigation. Publish its address
+    // before first paint, and keep Back/Forward and relative links in sync.
+    if (final_url != url.Serialize()) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (tab.history_index >= 0) {
+        const auto index = static_cast<std::size_t>(tab.history_index);
+        if (index < tab.history.size() && tab.history[index] == tab.url) {
+          tab.history[index] = final_url;
+        }
+      }
+      tab.url = final_url;
+    }
+    for (const network::HttpHeader& header : response.value().headers) {
+      if (base::AsciiEqualsIgnoreCase(header.name, "set-cookie")) {
+        cookies_.SetCookieFromHeader(destination.value(), header.value, NowUnix());
+      }
     }
   }
 
@@ -257,10 +276,6 @@ void BrowserController::FetchAndLoad(Tab& tab,
   }
 
   const std::string response_content_type = response.value().GetHeader("content-type");
-  // Use the final URL (after redirects) so relative hrefs/srcs in the page
-  // resolve against the real document URL, not the pre-redirect request URL.
-  const std::string& final_url =
-      response.value().final_url.empty() ? url.Serialize() : response.value().final_url;
   LoadBytes(tab, response.value().body, response_content_type, final_url);
 }
 
@@ -339,10 +354,8 @@ void BrowserController::LoadBytes(Tab& tab,
     // URL; the page's pushState/replaceState extend it.  Worker-thread only.
     tab.script_history = {final_url};
     tab.script_history_index = 0;
-    tab.script_history_state.clear();
     services.script_history = &tab.script_history;
     services.script_history_index = &tab.script_history_index;
-    services.script_history_state = &tab.script_history_state;
     // Scroll bridging: the tab's offset is read live (window.scrollY) and a
     // script-requested scroll bumps the GUI-visible latch for the WebView to
     // apply to its scroll bar.  [this] and &tab are worker-thread only.
@@ -445,13 +458,23 @@ void BrowserController::LoadBytes(Tab& tab,
     tab.script_runtime = RunPageScripts(
         *new_page,
         final_url,
-        [this, subresource_context](const url::Url& script_url, const RequestContext&) {
-          const storage::CookieSameSiteContext same_site{
-              /*cross_site=*/!subresource_context.initiator_site.empty() &&
-                  security::SiteForCookies(script_url) != subresource_context.initiator_site,
-              /*top_level_navigation=*/false};
-          return fetch_(
-              script_url, CookieHeader(script_url, NowUnix(), same_site), subresource_context);
+        [this](const url::Url& script_url, const RequestContext& context) {
+          storage::CookieSameSiteContext same_site;
+          same_site.cross_site = !context.initiator_site.empty() &&
+                                 security::SiteForCookies(script_url) != context.initiator_site;
+          const auto cookie = context.send_credentials
+                                  ? CookieHeader(script_url, NowUnix(), same_site)
+                                  : std::string();
+          auto result = fetch_(script_url, cookie, context);
+          if (result && context.single_hop && context.send_credentials &&
+              (result.value().final_url.empty() ||
+               result.value().final_url == script_url.Serialize())) {
+            for (const auto& header : result.value().headers) {
+              if (base::AsciiEqualsIgnoreCase(header.name, "set-cookie"))
+                cookies_.SetCookieFromHeader(script_url, header.value, NowUnix());
+            }
+          }
+          return result;
         },
         [this](std::string_view level, std::string_view text) { LogConsole(level, text); },
         pool(),

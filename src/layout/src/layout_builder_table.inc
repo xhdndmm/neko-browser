@@ -1,17 +1,15 @@
-    // Lays out a table cell's content into a box of the given content width.
+    // Lays out a table cell's content within its assigned grid columns.
     // The box is positioned at (0,0); the caller translates it to its grid
     // slot.  Margins are ignored (table cells have no margin in CSS).
     std::unique_ptr<LayoutBox> LayoutCell(
-        dom::Element& element, float content_width, float cb_x, float cb_y, float cb_w, float cb_h)
+        dom::Element& element, float column_width, float cb_x, float cb_y, float cb_w, float cb_h)
     {
-      auto box = std::make_unique<LayoutBox>();
-      box->element = &element;
-      box->style = styles.StyleFor(element);
-      ResolveBoxEdges(*box, content_width);
-      box->width = content_width + box->border_left + box->border_right + box->padding_left +
-                   box->padding_right;
-      const float avail_width = box->width - box->border_left - box->border_right -
-                                box->padding_left - box->padding_right;
+      auto box = CreateElementBox(element);
+      ResolveBoxEdges(*box, column_width);
+      const float extras =
+          box->border_left + box->border_right + box->padding_left + box->padding_right;
+      box->width = std::max(extras, column_width);
+      const float avail_width = box->width - extras;
       std::vector<AbsoluteChild> absolute_children;
       const float content_height = LayoutBlockContent(
           *box, element, avail_width, cb_x, cb_y, cb_w, cb_h, kNoFloats, absolute_children);
@@ -33,9 +31,7 @@
                                           float cb_w,
                                           float cb_h)
     {
-      auto table = std::make_unique<LayoutBox>();
-      table->element = &element;
-      table->style = styles.StyleFor(element);
+      auto table = CreateElementBox(element);
       ResolveBoxEdges(*table, containing_width);
 
       // Table width.  An explicit width is honored directly; with width:auto
@@ -206,43 +202,32 @@
                       return a.size() < b.size();
                     })->size());
 
-      // Intrinsic widths for auto column sizing.
-      for (CellInfo& cell : cells) {
+      std::vector<TableColumn> columns(static_cast<std::size_t>(ncols));
+      for (const CellInfo& cell : cells) {
+        if (cell.colspan != 1) {
+          continue; // Spanning cells use the sum of their columns below.
+        }
+        TableColumn& column = columns[static_cast<std::size_t>(cell.col)];
+        column.has_cell = true;
         const IntrinsicWidths w = MeasureContent(*cell.element, styles, registry);
-        // A column must be wide enough for the cell's content *plus* the cell's own
-        // padding and border (CSS 2.1 §17.5.2.2); leaving them out made every padded
-        // cell too narrow.
-        const float cell_extras = HorizontalBoxExtras(cell.style);
-        cell.min_width = w.min + cell_extras;
-        cell.max_width = w.max + cell_extras;
+        const float extras = HorizontalBoxExtras(cell.style);
+        const bool nowrap = cell.style.white_space == style::WhiteSpace::kNowrap;
+        column.minimum = std::max(column.minimum, (nowrap ? w.max : w.min) + extras);
+        float preferred = w.max + extras;
+        if (cell.style.width) {
+          const style::SizeSpec& width = *cell.style.width;
+          if (width.percent) {
+            column.percent = std::max(column.percent, width.value);
+          } else {
+            column.constrained = true;
+            preferred = SpecToContent(width, content_width, extras, cell.style.box_sizing) + extras;
+          }
+        }
+        column.preferred = std::max({column.minimum, column.preferred, preferred});
       }
 
-      // width:auto tables shrink to fit their content (CSS2.1 17.5.2):
-      // table width = max(min-content, min(max-content, available)).  This
-      // keeps a small table from being stretched across the full containing
-      // block, which would spread its columns with large gaps.
+      IntrinsicWidths intrinsic = MeasureTableGrid(columns, available_content);
       if (!table->style.width.has_value()) {
-        float min_content = 0; // widest single column content per column
-        float max_content = 0; // natural (unwrapped) content width per column
-        // Sum the per-column extrema of the non-spanning cells.
-        std::vector<float> col_min(static_cast<std::size_t>(ncols), 0.0f);
-        std::vector<float> col_max(static_cast<std::size_t>(ncols), 0.0f);
-        for (const CellInfo& cell : cells) {
-          if (cell.colspan != 1) {
-            continue;
-          }
-          const std::size_t c = static_cast<std::size_t>(cell.col);
-          if (c < col_min.size()) {
-            col_min[c] = std::max(col_min[c], cell.min_width);
-            col_max[c] = std::max(col_max[c], cell.max_width);
-          }
-        }
-        for (const float w : col_min) {
-          min_content += w;
-        }
-        for (const float w : col_max) {
-          max_content += w;
-        }
         // A caption's natural width also contributes to the table's
         // max-content width (the table must be wide enough to hold it).
         for (dom::Node* child : element.ChildNodes()) {
@@ -251,13 +236,13 @@
           }
           const dom::Element& child_el = static_cast<const dom::Element&>(*child);
           if (styles.StyleFor(child_el).display == style::Display::kTableCaption) {
-            max_content = std::max(max_content, MeasureContent(child_el, styles, registry).max);
+            const auto caption = MeasureContent(child_el, styles, registry);
+            intrinsic.max = std::max(intrinsic.max, caption.max);
+            intrinsic.min = std::max(intrinsic.min, caption.min);
             break;
           }
         }
-        const float fit = std::min(std::max(min_content, available_content), max_content);
-        content_width = std::max(0.0f, fit);
-        table->width = content_width + border_padding_w;
+        content_width = std::min(available_content, intrinsic.max);
       }
 
       // max-width clamp (CSS 2.2 §10.4) on the final width.
@@ -267,8 +252,9 @@
                                           border_padding_w,
                                           table->style.box_sizing);
         content_width = std::min(content_width, std::max(0.0f, max_w));
-        table->width = content_width + border_padding_w;
       }
+      content_width = std::max(intrinsic.min, content_width);
+      table->width = content_width + border_padding_w;
 
       // Auto horizontal margins center the table within its containing block
       // (the width is final now; recompute x and the content origin used for
@@ -291,9 +277,7 @@
         if (styles.StyleFor(child_el).display != style::Display::kTableCaption) {
           continue;
         }
-        caption_box = std::make_unique<LayoutBox>();
-        caption_box->element = &child_el;
-        caption_box->style = styles.StyleFor(child_el);
+        caption_box = CreateElementBox(child_el);
         ResolveBoxEdges(*caption_box, content_width);
         caption_box->width = content_width + caption_box->border_left + caption_box->border_right +
                              caption_box->padding_left + caption_box->padding_right;
@@ -332,7 +316,7 @@
         }
         break; // only the first caption participates in the table model
       }
-      const std::vector<float> col_widths = ComputeColumnWidths(cells, ncols, content_width);
+      const std::vector<float> col_widths = ComputeColumnWidths(columns, content_width);
 
       // Lay out each cell (at a local origin) and derive row heights.
       for (CellInfo& cell : cells) {

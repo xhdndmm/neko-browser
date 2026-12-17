@@ -8,6 +8,7 @@
 #include "neko/css/stylesheet.h"
 #include "neko/css/value.h"
 #include "neko/dom/query.h"
+#include "neko/url/url.h"
 
 #include "gradient_parser.h"
 
@@ -91,6 +92,7 @@ caption { display: table-caption; text-align: center; }
 thead, tbody, tfoot { display: table-row-group; }
 tr { display: table-row; }
 td, th { display: table-cell; }
+td[nowrap], th[nowrap] { white-space: nowrap; }
 a, span, em, strong, b, i, u, s, small, sub, sup, code, label,
 q, cite, mark, time { display: inline; }
 noscript { display: none; }
@@ -172,12 +174,9 @@ ul ul ul, ol ul ul { list-style-type: square; }
    <pre> collapsed its newlines and indentation (ASCII art on real pages came out
    as one long line).  The margins are the browser defaults. */
 pre { font-family: monospace; white-space: pre; margin-top: 1em; margin-bottom: 1em; }
-/* HTML rendering section: <center> is obsolete but still conforming, and its UA
-   rule is exactly this.  Without it the element was an unknown *inline*, so a
-   table inside it got no table formatting context at all: every cell lost its
-   geometry and the content came out stacked (miaow.com).  text-align inherits,
-   which is also what centers the cell contents. */
-center { display: block; text-align: center; }
+/* <center> generates a block. Its alignment hint is handled along with
+   the align attribute, since it also positions descendant blocks. */
+center { display: block; }
 code { font-family: monospace; }
 b, strong { font-weight: bold; }
 i, em { font-style: italic; }
@@ -507,10 +506,8 @@ std::optional<std::string> ResolveVars(const std::string& value,
 }
 
 // Context for resolving a CSS length: font-relative (em/rem) and viewport-
-// relative (vw/vh/vmin/vmax) units resolve here.  The viewport defaults match
-// the engine's documented viewport (800x600 — the same values
-// window.innerWidth/Height report); wiring the real window size is future
-// work.
+// relative (vw/vh/vmin/vmax) units resolve here. The defaults apply before
+// the renderer supplies the first CSS viewport.
 struct SizeContext
 {
   float font_size = 16;
@@ -761,8 +758,8 @@ struct CalcParser
     CalcTerm term;
     if (unit == "%") {
       term.percent = number;
-    } else if (unit == "px") {
-      term.offset = number;
+    } else if (const auto pixels = css::AbsoluteLengthInPixels(number, unit)) {
+      term.offset = *pixels;
     } else if (unit == "em") {
       term.offset = number * ctx.font_size;
     } else if (unit == "rem") {
@@ -1530,27 +1527,14 @@ bool MediaQueryMatches(std::string_view prelude, float viewport_width, float vie
 {
   auto trim = [](std::string_view value) { return neko::base::Trim(value); };
   auto parse_px = [](std::string_view value) -> std::optional<float> {
-    const std::string text = std::string(neko::base::Trim(value));
-    std::size_t suffix = 0;
-    if (suffix < text.size() && (text[suffix] == '-' || text[suffix] == '+')) {
-      ++suffix;
+    const auto parsed = css::ParseCssValue(value);
+    if (parsed.type == css::CssValue::Type::kNumber) {
+      return parsed.number;
     }
-    while (suffix < text.size() &&
-           (std::isdigit(static_cast<unsigned char>(text[suffix])) || text[suffix] == '.')) {
-      ++suffix;
+    if (parsed.type == css::CssValue::Type::kLength && parsed.unit == "px") {
+      return parsed.value;
     }
-    if (suffix == 0 || (suffix == 1 && (text[0] == '-' || text[0] == '+'))) {
-      return std::nullopt;
-    }
-    const std::string unit = neko::base::ToLower(text.substr(suffix));
-    if (unit != "px" && !unit.empty()) {
-      return std::nullopt;
-    }
-    try {
-      return std::stof(text.substr(0, suffix));
-    } catch (const std::exception&) {
-      return std::nullopt;
-    }
+    return std::nullopt;
   };
   auto matches_branch = [&](std::string_view branch) {
     const std::string lower = neko::base::ToLower(branch);
@@ -1963,6 +1947,71 @@ bool IsUaRule(const css::StyleRule* rule)
   return kUaRules.count(rule) != 0;
 }
 
+// HTML common microsyntaxes, nonzero dimension values. Only a digit
+// sequence with an optional fraction is consumed. A '%' must immediately
+// follow it; exponents, signs and CSS units are not part of this grammar.
+std::optional<SizeSpec> NonzeroHtmlDimension(std::string_view input)
+{
+  const std::size_t start = input.find_first_not_of(" \t\n\r\f");
+  const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+  if (start == std::string_view::npos || !digit(input[start])) {
+    return std::nullopt;
+  }
+  std::size_t i = start;
+  double value = 0;
+  while (i < input.size() && digit(input[i])) {
+    value = value * 10 + (input[i++] - '0');
+    // Bound untrusted lengths as for the renderer's HTML image dimensions.
+    if (value > 1'000'000) {
+      return std::nullopt;
+    }
+  }
+  if (i < input.size() && input[i] == '.') {
+    ++i;
+    double scale = 0.1;
+    while (i < input.size() && digit(input[i])) {
+      value += (input[i++] - '0') * scale;
+      scale *= 0.1;
+    }
+  }
+  SizeSpec size;
+  size.value = static_cast<float>(value);
+  if (size.value == 0 || size.value > 1'000'000) {
+    return std::nullopt;
+  }
+  size.percent = i < input.size() && input[i] == '%';
+  return size;
+}
+
+// HTML rendering, grouping content and tables. Unrecognized values leave
+// inheritance alone. Tables themselves use margins, not inherited alignment.
+std::optional<TextAlign> HtmlAlignment(const dom::Element& element)
+{
+  const auto tag = element.tag_name();
+  if (tag == "center") {
+    return TextAlign::kCenter;
+  }
+  if (tag != "div" && tag != "td" && tag != "th" && tag != "tr" && tag != "thead" &&
+      tag != "tbody" && tag != "tfoot") {
+    return std::nullopt;
+  }
+  const auto attr = element.GetAttribute("align");
+  if (!attr) {
+    return std::nullopt;
+  }
+  const std::string value = base::ToLower(std::string(*attr));
+  if (value == "center" || value == "middle") {
+    return TextAlign::kCenter;
+  }
+  if (value == "right") {
+    return TextAlign::kRight;
+  }
+  if (value == "left" || value == "justify") {
+    return value == "left" ? TextAlign::kLeft : TextAlign::kJustify;
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 void StyleEngine::BuildCascadeIndex(dom::Document& /*document*/)
@@ -1971,10 +2020,11 @@ void StyleEngine::BuildCascadeIndex(dom::Document& /*document*/)
 
   const css::StyleSheet& ua = UaSheet();
 
-  auto add_rule = [&buckets](const css::StyleRule& rule) {
+  auto add_rule = [&buckets](const css::StyleRule& rule, const css::StyleSheet& sheet) {
     const int rule_index = static_cast<int>(buckets->rules.size());
     IndexedCascadeRule indexed;
     indexed.rule = &rule;
+    indexed.sheet = &sheet;
     indexed.order = rule_index;
     for (const css::ComplexSelector& selector : rule.selectors) {
       indexed.specificities.push_back(SelectorSpecificity(selector));
@@ -2005,7 +2055,7 @@ void StyleEngine::BuildCascadeIndex(dom::Document& /*document*/)
 
   auto add_sheet = [&add_rule, this](const css::StyleSheet& sheet) {
     for (const css::StyleRule& rule : sheet.rules) {
-      add_rule(rule);
+      add_rule(rule, sheet);
     }
     for (const css::AtRule& at_rule : sheet.at_rules) {
       if (at_rule.name == "media" &&
@@ -2013,7 +2063,7 @@ void StyleEngine::BuildCascadeIndex(dom::Document& /*document*/)
         continue;
       }
       for (const css::StyleRule& rule : at_rule.rules) {
-        add_rule(rule);
+        add_rule(rule, sheet);
       }
     }
   };
@@ -2029,10 +2079,16 @@ void StyleEngine::BuildCascadeIndex(dom::Document& /*document*/)
   buckets_ = std::move(buckets);
 }
 
-void StyleEngine::SetViewport(float width, float height)
+bool StyleEngine::SetViewport(float width, float height)
 {
-  viewport_width_ = width > 0 ? width : 800;
-  viewport_height_ = height > 0 ? height : 600;
+  const float w = width > 0 ? width : 800;
+  const float h = height > 0 ? height : 600;
+  if (w == viewport_width_ && h == viewport_height_) {
+    return false;
+  }
+  viewport_width_ = w;
+  viewport_height_ = h;
+  return true;
 }
 
 const ComputedStyle& StyleEngine::StyleFor(const dom::Element& element) const
@@ -2061,6 +2117,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
     // loses to *any* author-origin declaration (CSS Cascade 5 section 6.1
     // puts the hint origin below the author origin).
     bool author;
+    const css::StyleSheet* sheet = nullptr; // inline declarations have no sheet
   };
   // CSS Cascade 5 §6.1 precedence, lowest rank first: UA normal < user normal
   // < author normal < animations < author !important < user !important < UA
@@ -2120,7 +2177,8 @@ void StyleEngine::ComputeElement(dom::Element& element,
         const css::Specificity& specificity = indexed.specificities[si];
         const bool author = !IsUaRule(indexed.rule);
         for (const css::Declaration& declaration : indexed.rule->declarations) {
-          candidates.push_back(Candidate{&declaration, specificity, order++, author});
+          candidates.push_back(
+              Candidate{&declaration, specificity, order++, author, indexed.sheet});
         }
       }
     }
@@ -2144,12 +2202,8 @@ void StyleEngine::ComputeElement(dom::Element& element,
   // to their physical properties first (logical properties expanded, see
   // NormalizeDeclaration), and the winning value per property is stored so
   // var() references can be resolved after the custom properties are known.
-  struct Winner
+  struct Winner : Candidate
   {
-    const css::Declaration* declaration; // for the !important flag
-    css::Specificity specificity;
-    int order;
-    bool author;       // origin, for the precedence rank above
     std::string value; // physical (normalized) value text
   };
   std::map<std::string, Winner> winners;
@@ -2167,12 +2221,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
       }
       auto existing = winners.find(property);
       if (existing == winners.end()) {
-        winners.emplace(property,
-                        Winner{candidate.declaration,
-                               candidate.specificity,
-                               candidate.order,
-                               candidate.author,
-                               value});
+        winners.emplace(property, Winner{candidate, value});
         continue;
       }
       const Winner& current = existing->second;
@@ -2189,8 +2238,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
         replace = candidate.order > current.order;
       }
       if (replace) {
-        existing->second = Winner{
-            candidate.declaration, candidate.specificity, candidate.order, candidate.author, value};
+        existing->second = Winner{candidate, value};
       }
     }
   }
@@ -2255,6 +2303,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
       out.line_height = (action == 3 || action == 4) ? 19.2f : inherited.line_height;
     } else if (property == "text-align") {
       out.text_align = (action == 3 || action == 4) ? TextAlign::kLeft : inherited.text_align;
+      out.align_descendants = action <= 2 && inherited.align_descendants;
     } else if (property == "text-decoration") {
       out.text_decoration_underline =
           (action == 3 || action == 4) ? false : inherited.text_decoration_underline;
@@ -2296,6 +2345,26 @@ void StyleEngine::ComputeElement(dom::Element& element,
   out.pointer_events = inherited.pointer_events;
   out.custom_properties = inherited.custom_properties;
 
+  // Resolve presentational hints before removing CSS-wide keywords: even
+  // an explicit 'initial' must be able to suppress an HTML hint.
+  if (!winners.contains("text-align")) {
+    const auto hint = HtmlAlignment(element);
+    out.text_align = hint.value_or(inherited.text_align);
+    out.align_descendants = hint.has_value() || inherited.align_descendants;
+  }
+  if (element.tag_name() == "table" && !winners.contains("margin") &&
+      base::AsciiEqualsIgnoreCase(std::string(element.GetAttribute("align").value_or("")),
+                                  "center")) {
+    out.margin_left_auto = !winners.contains("margin-left");
+    out.margin_right_auto = !winners.contains("margin-right");
+  }
+  if ((element.tag_name() == "table" || element.tag_name() == "td" || element.tag_name() == "th") &&
+      !winners.contains("width")) {
+    if (const auto width = element.GetAttribute("width")) {
+      out.width = NonzeroHtmlDimension(*width);
+    }
+  }
+
   // Apply the CSS-wide keywords resolved above and drop them from |winners|
   // so the per-property handlers below never see them.
   for (auto it = winners.begin(); it != winners.end();) {
@@ -2305,6 +2374,13 @@ void StyleEngine::ComputeElement(dom::Element& element,
       continue;
     }
     if (resolve_inherited_subset(out, it->first, action)) {
+      it = winners.erase(it);
+      continue;
+    }
+    if (it->first == "box-sizing") {
+      // Resets commonly put border-box on html and explicitly inherit it
+      // on descendants. Without that keyword the property is non-inherited.
+      out.box_sizing = action == 1 ? inherited.box_sizing : BoxSizing::kContentBox;
       it = winners.erase(it);
       continue;
     }
@@ -2382,7 +2458,8 @@ void StyleEngine::ComputeElement(dom::Element& element,
   // clamp() resolve at style time (all arguments are absolute once units are
   // applied, so the containing value is only used for percentages).
   if (const css::Declaration* d = find("font-size")) {
-    const SizeContext inherited_ctx{inherited.font_size, root_font_size};
+    const SizeContext inherited_ctx{
+        inherited.font_size, root_font_size, viewport_width_, viewport_height_};
     if (const std::optional<SizeSpec> math = ParseMathFunction(d->value, inherited_ctx)) {
       out.font_size = ResolveSpec(math.value(), inherited.font_size);
     } else {
@@ -2423,7 +2500,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
 
   // Length context for the remaining properties: font size is final now, so
   // em/rem and viewport units resolve against it.
-  const SizeContext size_ctx{out.font_size, root_font_size};
+  const SizeContext size_ctx{out.font_size, root_font_size, viewport_width_, viewport_height_};
 
   // font-weight.
   if (const css::Declaration* d = find("font-weight")) {
@@ -3450,6 +3527,29 @@ void StyleEngine::ComputeElement(dom::Element& element,
     }
     return std::string(v.substr(start, e - start));
   };
+  // CSS Values §4.5.1: relative URLs use the winning declaration's sheet
+  // (including its redirects). Resolve after var() substitution and leave
+  // the authored declaration untouched for CSSOM.
+  const auto background_url =
+      [&](const css::Declaration& declaration) -> std::optional<std::string> {
+    auto source = extract_url(declaration.value);
+    if (!source || source->empty()) {
+      return std::nullopt;
+    }
+    const auto* sheet = winners.at(declaration.property).sheet;
+    if (sheet == nullptr || sheet->base_url.empty() || source->front() == '#') {
+      return source;
+    }
+    const auto base = url::Url::Parse(sheet->base_url);
+    if (!base) {
+      return std::nullopt;
+    }
+    const auto resolved = url::Url::Parse(*source, base.value());
+    if (!resolved) {
+      return std::nullopt;
+    }
+    return resolved.value().Serialize();
+  };
   if (const css::Declaration* d = find("background-color")) {
     const css::CssValue v = css::ParseCssValue(d->value);
     if (v.type == css::CssValue::Type::kColor) {
@@ -3473,7 +3573,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
     // gradient layers even when it only contains a url() or `none`.
     out.background_gradients.clear();
     internal::AppendLinearGradientLayers(d->value, background_clip_list, out.background_gradients);
-    if (std::optional<std::string> url = extract_url(d->value)) {
+    if (std::optional<std::string> url = background_url(*d)) {
       out.background_image = std::move(url);
     }
   }
@@ -3488,41 +3588,14 @@ void StyleEngine::ComputeElement(dom::Element& element,
   // split on whitespace; scanning stops at the first comma (only the first
   // background layer is modelled).
   const auto background_tokens = [](std::string_view value) {
-    std::string cleaned(value);
-    const std::size_t comma = cleaned.find(',');
-    if (comma != std::string::npos) {
-      cleaned.resize(comma);
-    }
-    std::string stripped;
-    stripped.reserve(cleaned.size());
-    std::size_t pos = 0;
-    while (pos < cleaned.size()) {
-      if (cleaned.compare(pos, 4, "url(") == 0) {
-        const std::size_t close = cleaned.find(')', pos);
-        if (close == std::string::npos) {
-          break;
-        }
-        pos = close + 1;
-        stripped.push_back(' ');
-        continue;
-      }
-      stripped.push_back(cleaned[pos]);
-      ++pos;
-    }
+    std::string cleaned = base::ToLower(SplitTopLevelCommas(value).front());
+    std::replace_if(
+        cleaned.begin(), cleaned.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
     std::vector<std::string> tokens;
-    std::string current;
-    for (const char c : neko::base::ToLower(stripped)) {
-      if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-        if (!current.empty()) {
-          tokens.push_back(std::move(current));
-          current.clear();
-        }
-      } else {
-        current.push_back(c);
+    for (const auto part : SplitWhitespaceTopLevel(cleaned)) {
+      if (!part.starts_with("url(")) {
+        tokens.emplace_back(part);
       }
-    }
-    if (!current.empty()) {
-      tokens.push_back(std::move(current));
     }
     return tokens;
   };
@@ -3557,64 +3630,75 @@ void StyleEngine::ComputeElement(dom::Element& element,
     out.background_repeat_y = y;
     return true;
   };
-  // left|center|right top|center|bottom / percentages, any order; the free
-  // axis fills x first.  Lengths and calc() fall back to the default (a
-  // documented approximation).
+  // CSS Backgrounds §2.6, one- and two-value positions. A missing
+  // second component defaults to center. A shorthand with no position
+  // instead resets both axes to their initial 0% value.
   const auto apply_background_position = [&](std::string_view value, bool from_shorthand) {
-    float x = 0.0F;
-    float y = 0.0F;
+    struct Axis
+    {
+      float fraction = 0.5F;
+      float offset = 0;
+    };
+    Axis x, y;
     bool have_x = false;
     bool have_y = false;
-    bool applied = false;
-    for (const std::string& token : background_tokens(value)) {
-      float fraction = 0.0F;
+    for (const auto& word : background_tokens(value)) {
+      if (have_x && have_y)
+        break;
+      const auto slash = word.find('/');
+      const auto token = word.substr(0, slash);
       if (token == "top" || token == "bottom") {
-        y = token == "bottom" ? 1.0F : 0.0F;
+        y.fraction = token == "bottom" ? 1.0F : 0.0F;
         have_y = true;
-        applied = true;
-        continue;
-      }
-      if (token == "left") {
-        fraction = 0.0F;
-      } else if (token == "right") {
-        fraction = 1.0F;
-      } else if (token == "center") {
-        fraction = 0.5F;
-      } else if (token.size() > 1 && token.back() == '%') {
-        try {
-          fraction = std::stof(token.substr(0, token.size() - 1)) / 100.0F;
-        } catch (const std::exception&) {
-          continue;
+      } else if (token == "left" || token == "right") {
+        if (have_x) {
+          y = x;
+          have_y = true;
         }
-        fraction = std::clamp(fraction, 0.0F, 1.0F);
-      } else {
-        continue;
-      }
-      if (!have_x) {
-        x = fraction;
+        x = {token == "right" ? 1.0F : 0.0F, 0};
         have_x = true;
-      } else if (!have_y) {
-        y = fraction;
-        have_y = true;
+      } else {
+        std::optional<Axis> axis;
+        if (token == "center") {
+          axis = Axis{};
+        } else if (auto spec = ParseSize(token, size_ctx); spec && !spec->is_extremum) {
+          if (spec->is_calc) {
+            axis = Axis{spec->calc.percent / 100.0F, spec->calc.offset};
+          } else if (spec->percent) {
+            axis = Axis{spec->value / 100.0F, 0};
+          } else if (const auto v = css::ParseCssValue(token);
+                     v.type == css::CssValue::Type::kLength || v.number == 0) {
+            axis = Axis{0, spec->value};
+          }
+        }
+        if (axis && std::isfinite(axis->fraction) && std::isfinite(axis->offset)) {
+          if (!have_x) {
+            x = *axis;
+            have_x = true;
+          } else {
+            y = *axis;
+            have_y = true;
+          }
+        }
       }
-      applied = true;
+      if (slash != std::string::npos)
+        break; // background-size follows
     }
-    if (!applied) {
-      if (from_shorthand) {
-        out.background_position_x = 0.0F; // shorthand resets the family
-        out.background_position_y = 0.0F;
-      }
-      return false;
+    if (!have_x && !have_y) {
+      if (!from_shorthand)
+        return;
+      x = y = {0, 0};
     }
-    out.background_position_x = x;
-    out.background_position_y = y;
-    return true;
+    out.background_position_x = x.fraction;
+    out.background_position_y = y.fraction;
+    out.background_offset_x = x.offset;
+    out.background_offset_y = y.offset;
   };
   if (const css::Declaration* d = find("background-repeat")) {
     (void)apply_background_repeat(d->value, /*from_shorthand=*/false);
   }
   if (const css::Declaration* d = find("background-position")) {
-    (void)apply_background_position(d->value, /*from_shorthand=*/false);
+    apply_background_position(d->value, /*from_shorthand=*/false);
   }
   if (const css::Declaration* d = find("background")) {
     const css::CssValue v = css::ParseCssValue(d->value);
@@ -3636,7 +3720,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
         }
       }
     }
-    if (std::optional<std::string> url = extract_url(d->value)) {
+    if (std::optional<std::string> url = background_url(*d)) {
       out.background_image = std::move(url);
     }
     // Gradient layers are part of background-image.  The shorthand always
@@ -3658,8 +3742,13 @@ void StyleEngine::ComputeElement(dom::Element& element,
     }
     // The shorthand sets the whole background family: absent keywords reset
     // repeat/position to their initial values.
-    (void)apply_background_repeat(d->value, /*from_shorthand=*/true);
-    (void)apply_background_position(d->value, /*from_shorthand=*/true);
+    const auto shorthand = *property_priority("background");
+    if (outranks(shorthand, property_priority("background-repeat"))) {
+      (void)apply_background_repeat(d->value, /*from_shorthand=*/true);
+    }
+    if (outranks(shorthand, property_priority("background-position"))) {
+      apply_background_position(d->value, /*from_shorthand=*/true);
+    }
   }
 
   // aspect-ratio (CSS Box Sizing 4): "1", "16 / 9" or "1 / 1" (single number

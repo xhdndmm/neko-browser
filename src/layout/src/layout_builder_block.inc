@@ -67,9 +67,7 @@ void CenterWithAutoMargins(LayoutBox& box, float containing_width)
 std::unique_ptr<LayoutBox>
 BuildInlineBlock(dom::Element& element, float containing_width, float percent_base_height = 0)
 {
-  auto box = std::make_unique<LayoutBox>();
-  box->element = &element;
-  box->style = styles.StyleFor(element);
+  auto box = CreateElementBox(element);
   // <button> is an inline-block per the UA sheet and reaches this builder
   // instead of BuildFormControl, so it is marked here.
   SetFormControlState(*box, ClassifyFormControl(element));
@@ -155,6 +153,8 @@ BuildInlineBlock(dom::Element& element, float containing_width, float percent_ba
     // aspect-ratio (CSS Box Sizing 4): definite width, auto height.
     content_height = content_width / box->style.aspect_ratio.value();
   }
+  content_height =
+      ClampContentHeight(content_height, box->style, border_padding_h, percent_base_height);
   box->height = content_height + border_padding_h;
   const float child_cb_h = box->height - box->border_top - box->border_bottom;
   for (const AbsoluteChild& child : absolute_children) {
@@ -178,9 +178,7 @@ std::unique_ptr<LayoutBox> BuildFloat(dom::Element& element,
                                       float float_y,
                                       const std::vector<const LayoutBox*>& earlier_floats = {})
 {
-  auto box = std::make_unique<LayoutBox>();
-  box->element = &element;
-  box->style = styles.StyleFor(element);
+  auto box = CreateElementBox(element);
   ResolveBoxEdges(*box, containing_width);
 
   const bool replaced_media = IsReplacedElement(element.tag_name());
@@ -195,7 +193,8 @@ std::unique_ptr<LayoutBox> BuildFloat(dom::Element& element,
                         containing_width,
                         /*containing_height=*/0,
                         replaced_w,
-                        replaced_h);
+                        replaced_h,
+                        box.get());
   }
 
   const float border_padding_w =
@@ -345,56 +344,54 @@ std::unique_ptr<LayoutBox> BuildFloat(dom::Element& element,
   return box;
 }
 
-// Collects inline content under |node| into |items|: text, <br>, atomic
-// replaced <img> boxes, inline-blocks (atomic block boxes), and inline
-// element recursion.  |style|/|element| apply to |node|'s text children.
-// |containing_width| is the block container's content width;
-// |percent_base_height| is its definite content height (0 = indefinite),
-// the basis for an atomic inline box's percentage height.
-void CollectInline(dom::Node& node,
-                   const style::ComputedStyle& style,
-                   const dom::Element* element,
-                   float containing_width,
-                   std::vector<InlineItem>& items,
-                   float percent_base_height = 0)
+// Collects one indivisible inline or a forced line break. Ordinary inline
+// wrappers are traversed by LayoutBlockContent so a block inside them can
+// participate in the same flow as the surrounding text.
+void CollectAtomicInline(dom::Element& child_element,
+                         const style::ComputedStyle& child_style,
+                         float containing_width,
+                         std::vector<InlineItem>& items,
+                         float percent_base_height)
 {
-  if (node.node_type() == dom::NodeType::kText) {
-    CollectText(static_cast<const dom::Text&>(node).data(), style, element, items);
-    return;
-  }
-  if (node.node_type() != dom::NodeType::kElement) {
-    return;
-  }
-  dom::Element& child_element = static_cast<dom::Element&>(node);
-  const style::ComputedStyle& child_style = styles.StyleFor(child_element);
-  // display:none removes the element AND its whole subtree from layout
-  // (CSS2.2 §9.2.4).  Without this check an inline descendant of a hidden
-  // element still leaked into the line boxes (e.g. a hover-only dropdown
-  // menu showed before hover).
-  if (child_style.display == style::Display::kNone) {
-    return;
-  }
   if (child_element.tag_name() == "br") {
     items.push_back(InlineItem{{}, &child_style, &child_element, /*line_break=*/true});
     return;
   }
   if (IsReplacedElement(child_element.tag_name())) {
     const image::Image* img = images != nullptr ? images->Find(child_element) : nullptr;
+    // Undecorated images use the compact line fragment. A decorated
+    // replaced element also needs a border box for paint and geometry.
+    std::unique_ptr<LayoutBox> box;
+    const auto nonzero = [](const style::SizeSpec& spec) {
+      return spec.value != 0 || spec.is_calc || spec.is_extremum;
+    };
+    if (child_style.border_style != style::BorderStyle::kNone || child_style.background_color ||
+        !child_style.box_shadows.empty() || nonzero(child_style.padding_left) ||
+        nonzero(child_style.padding_right) || nonzero(child_style.padding_top) ||
+        nonzero(child_style.padding_bottom) || nonzero(child_style.margin_left) ||
+        nonzero(child_style.margin_right) || nonzero(child_style.margin_top) ||
+        nonzero(child_style.margin_bottom)) {
+      box = CreateElementBox(child_element);
+      ResolveBoxEdges(*box, containing_width);
+    }
     float w = 0;
     float h = 0;
     ComputeReplacedSize(
-        child_style, child_element, img, containing_width, /*containing_height=*/0, w, h);
-    // A replaced image/media/canvas/svg element's baseline is its bottom
-    // edge.
-    items.push_back(InlineItem{{},
-                               &child_style,
-                               &child_element,
-                               /*line_break=*/false,
-                               /*atomic=*/true,
-                               img,
-                               w,
-                               h,
-                               /*baseline_offset=*/h});
+        child_style, child_element, img, containing_width, percent_base_height, w, h, box.get());
+    if (box) {
+      box->x = box->margin_left;
+      box->y = box->margin_top;
+      box->width =
+          w + box->border_left + box->border_right + box->padding_left + box->padding_right;
+      box->height =
+          h + box->border_top + box->border_bottom + box->padding_top + box->padding_bottom;
+      box->image = img;
+      w = box->width + box->margin_left + box->margin_right;
+      h = box->height + box->margin_top + box->margin_bottom;
+    }
+    // The baseline is the bottom margin edge (CSS 2.2 §10.8).
+    items.push_back(
+        InlineItem{{}, &child_style, &child_element, false, true, img, w, h, h, std::move(box)});
     return;
   }
   // Form controls render as atomic inline boxes with value/placeholder.
@@ -416,7 +413,9 @@ void CollectInline(dom::Node& node,
     items.push_back(std::move(item));
     return;
   }
-  if (child_style.display == style::Display::kInlineBlock &&
+  if ((child_style.display == style::Display::kInlineBlock ||
+       child_style.display == style::Display::kInlineFlex ||
+       child_style.display == style::Display::kInlineGrid) &&
       (child_style.position == style::Position::kStatic ||
        child_style.position == style::Position::kRelative)) {
     auto block_box = BuildInlineBlock(child_element, containing_width, percent_base_height);
@@ -430,55 +429,6 @@ void CollectInline(dom::Node& node,
                                                     : block_box->lines.back().baseline;
     item.block_box = std::move(block_box);
     items.push_back(std::move(item));
-    return;
-  }
-  if (child_style.display == style::Display::kInlineFlex &&
-      (child_style.position == style::Position::kStatic ||
-       child_style.position == style::Position::kRelative)) {
-    // Inline-level flex container: an atomic inline box whose content is
-    // a flex container (handled by LayoutFlexContent inside
-    // BuildInlineBlock's LayoutBlockContent dispatch).
-    auto block_box = BuildInlineBlock(child_element, containing_width, percent_base_height);
-    InlineItem item;
-    item.style = &child_style;
-    item.element = &child_element;
-    item.atomic = true;
-    item.width = block_box->margin_left + block_box->width + block_box->margin_right;
-    item.height = block_box->margin_top + block_box->height + block_box->margin_bottom;
-    item.baseline_offset = block_box->lines.empty() ? block_box->margin_top + block_box->height
-                                                    : block_box->lines.back().baseline;
-    item.block_box = std::move(block_box);
-    items.push_back(std::move(item));
-    return;
-  }
-  if (child_style.display == style::Display::kInlineGrid &&
-      (child_style.position == style::Position::kStatic ||
-       child_style.position == style::Position::kRelative)) {
-    // Inline-level grid container: an atomic inline box whose content is
-    // a grid container (handled by LayoutGridContent inside
-    // BuildInlineBlock's LayoutBlockContent dispatch).
-    auto block_box = BuildInlineBlock(child_element, containing_width, percent_base_height);
-    InlineItem item;
-    item.style = &child_style;
-    item.element = &child_element;
-    item.atomic = true;
-    item.width = block_box->margin_left + block_box->width + block_box->margin_right;
-    item.height = block_box->margin_top + block_box->height + block_box->margin_bottom;
-    item.baseline_offset = block_box->lines.empty() ? block_box->margin_top + block_box->height
-                                                    : block_box->lines.back().baseline;
-    item.block_box = std::move(block_box);
-    items.push_back(std::move(item));
-    return;
-  }
-  for (dom::Node* child : node.ChildNodes()) {
-    // A closed <details> renders only its disclosure control even when an
-    // author turns it into an inline box (the block/flex/grid paths apply
-    // the same rule).
-    if (!RendersChild(child_element, *child)) {
-      continue;
-    }
-    CollectInline(
-        *child, child_style, &child_element, containing_width, items, percent_base_height);
   }
 }
 
@@ -536,7 +486,7 @@ float LayoutBlockContent(LayoutBox& box,
   struct BlockChild
   {
     dom::Element* element;
-    style::ComputedStyle style;
+    const style::ComputedStyle& style;
     bool table = false;
     bool form_control = false;
   };
@@ -559,16 +509,40 @@ float LayoutBlockContent(LayoutBox& box,
     flow.push_back(FlowEntry{false, block_children.size()});
     block_children.push_back(bc);
   };
-  for (dom::Node* child : element.ChildNodes()) {
-    // A closed <details> renders only its first <summary> child; the rest
-    // of the subtree (text included) contributes no box, no line and no
-    // hit-test target.
-    if (!RendersChild(element, *child)) {
+  // CSS 2.2 §9.2.1.1: an in-flow block splits all surrounding inline
+  // ancestors. Walk ordinary inline subtrees in document order without
+  // recursing through the C++ stack or moving nodes in the DOM. A cursor
+  // only borrows styles and elements for the duration of this layout.
+  struct Cursor
+  {
+    dom::Element* parent;
+    const style::ComputedStyle* style;
+    style::WhiteSpace entry_space;
+    std::size_t first_fragment;
+    std::size_t next = 0;
+  };
+  std::vector<Cursor> ancestors;
+  Cursor cursor{&element, &box.style, box.style.white_space, 0};
+  std::size_t fragments = 0;
+  while (true) {
+    if (cursor.next == cursor.parent->child_count()) {
+      if (ancestors.empty()) {
+        break;
+      }
+      cursor = ancestors.back();
+      ancestors.pop_back();
+      continue;
+    }
+    dom::Node* child = cursor.parent->child_at(cursor.next++);
+    if (!RendersChild(*cursor.parent, *child)) {
       continue;
     }
     if (child->node_type() == dom::NodeType::kText) {
-      CollectText(
-          static_cast<dom::Text*>(child)->data(), box.style, &element, current_inline_items());
+      const auto& text = static_cast<dom::Text*>(child)->data();
+      if (!text.empty()) {
+        CollectText(text, *cursor.style, cursor.parent, current_inline_items());
+        ++fragments;
+      }
       continue;
     }
     if (child->node_type() != dom::NodeType::kElement) {
@@ -605,29 +579,36 @@ float LayoutBlockContent(LayoutBox& box,
       box.floats.push_back(BuildFloat(child_element, avail_width, box.content_x(), f_y, placed));
       continue;
     }
-    if ((child_element.tag_name() == "input" || child_element.tag_name() == "textarea" ||
-         child_element.tag_name() == "select") &&
-        (child_style.display == style::Display::kBlock ||
-         child_style.display == style::Display::kFlex ||
-         child_style.display == style::Display::kGrid)) {
-      // A block-level form control still paints as a replaced widget.
-      start_block(BlockChild{&child_element, child_style, /*table=*/false, /*form_control=*/true});
-    } else if (child_style.display == style::Display::kBlock ||
-               child_style.display == style::Display::kListItem ||
-               child_style.display == style::Display::kFlex ||
-               child_style.display == style::Display::kGrid) {
-      start_block(BlockChild{&child_element, child_style, /*table=*/false});
+    const auto tag = child_element.tag_name();
+    const bool control = tag == "input" || tag == "textarea" || tag == "select";
+    if (child_style.display == style::Display::kBlock ||
+        child_style.display == style::Display::kListItem ||
+        child_style.display == style::Display::kFlex ||
+        child_style.display == style::Display::kGrid) {
+      start_block(BlockChild{&child_element, child_style, /*table=*/false, control});
     } else if (child_style.display == style::Display::kTable) {
       start_block(BlockChild{&child_element, child_style, /*table=*/true});
     } else {
-      // Inline element: its text (and atomic <img>/inline-block boxes)
-      // flows into the current inline run (this box's lines).
-      CollectInline(child_element,
-                    child_style,
-                    &child_element,
-                    avail_width,
-                    current_inline_items(),
-                    /*percent_base_height=*/percent_base_h);
+      // The first fragment of an inline uses the enclosing boundary.
+      // Subsequent siblings share the current inline as common ancestor.
+      const auto boundary =
+          fragments == cursor.first_fragment ? cursor.entry_space : cursor.style->white_space;
+      const bool atomic = control || tag == "br" || IsReplacedElement(tag) ||
+                          child_style.display == style::Display::kInlineBlock ||
+                          child_style.display == style::Display::kInlineFlex ||
+                          child_style.display == style::Display::kInlineGrid;
+      if (!atomic) {
+        ancestors.push_back(cursor);
+        cursor = Cursor{&child_element, &child_style, boundary, fragments};
+        continue;
+      }
+      auto& items = current_inline_items();
+      const auto before = items.size();
+      CollectAtomicInline(child_element, child_style, avail_width, items, percent_base_h);
+      if (items.size() > before) {
+        items.back().boundary_space = boundary;
+        ++fragments;
+      }
     }
   }
 
@@ -729,13 +710,12 @@ float LayoutBlockContent(LayoutBox& box,
         // nothing to the flow, neither a box nor vertical space.
         continue;
       }
-      child_box->x = box.content_x() + child_box->margin_left;
-      child_box->y = box.content_y() + cursor_y + child_box->margin_top;
-      if (!child_box->lines.empty() && !child_box->lines.front().runs.empty()) {
-        TextRun& run = child_box->lines.front().runs.front();
-        run.x = child_box->x + child_box->border_left + child_box->padding_left;
-        run.y = child_box->y + child_box->border_top + child_box->padding_top;
-      }
+      // BuildFormControl already placed the label inside the local box.
+      const float original_left = child_box->margin_left;
+      CenterWithAutoMargins(*child_box, avail_width);
+      TranslateBox(*child_box,
+                   box.content_x() + child_box->margin_left - original_left,
+                   box.content_y() + cursor_y);
     } else if (bc.table) {
       child_box = BuildTable(*bc.element,
                              avail_width,
@@ -756,6 +736,19 @@ float LayoutBlockContent(LayoutBox& box,
                              cb_h,
                              cur,
                              /*percent_base_h=*/percent_base_h);
+    }
+    // HTML rendering §15.1: only redistribute unused space in normal
+    // flow. Auto margins and an element's own alignment take priority.
+    if (box.style.align_descendants && !bc.style.margin_left_auto && !bc.style.margin_right_auto &&
+        !bc.element->HasAttribute("align") &&
+        (box.style.text_align == style::TextAlign::kCenter ||
+         box.style.text_align == style::TextAlign::kRight)) {
+      const float spare =
+          avail_width - child_box->width - child_box->margin_left - child_box->margin_right;
+      if (spare > 0) {
+        TranslateBox(
+            *child_box, box.style.text_align == style::TextAlign::kCenter ? spare / 2 : spare, 0);
+      }
     }
     if (collapsible) {
       // The child's top margin has been consumed by the collapse, so the
@@ -841,21 +834,10 @@ std::unique_ptr<LayoutBox> BuildBlock(dom::Element& element,
                                       const std::vector<const LayoutBox*>& parent_floats,
                                       float percent_base_h = 0)
 {
-  auto box = std::make_unique<LayoutBox>();
-  box->element = &element;
-  box->style = styles.StyleFor(element);
+  auto box = CreateElementBox(element);
   // A block-level <button> (display:block from author CSS) is still a
   // button widget, so it is marked here.
   SetFormControlState(*box, ClassifyFormControl(element));
-  // CSS background-image: carry the URL and resolve the decoded image
-  // through the ImageProvider (the browser fetches it keyed by element,
-  // the same mechanism as <img>).
-  if (box->style.background_image.has_value()) {
-    box->background_image_url = box->style.background_image.value();
-    if (images != nullptr) {
-      box->background_image = images->Find(element);
-    }
-  }
   ResolveBoxEdges(*box, containing_width);
 
   // A <summary> that is the disclosure control of a <details> reserves a
@@ -894,7 +876,8 @@ std::unique_ptr<LayoutBox> BuildBlock(dom::Element& element,
                         containing_width,
                         percent_base_h,
                         replaced_w,
-                        replaced_h);
+                        replaced_h,
+                        box.get());
   }
 
   // Width: explicit (px or %) or fill the containing block.
@@ -1092,9 +1075,7 @@ std::unique_ptr<LayoutBox> BuildAbsolute(dom::Element& element,
                                          float static_y,
                                          const std::vector<const LayoutBox*>& parent_floats)
 {
-  auto box = std::make_unique<LayoutBox>();
-  box->element = &element;
-  box->style = styles.StyleFor(element);
+  auto box = CreateElementBox(element);
   // position: fixed anchors to the initial containing block (the
   // viewport), not to the positioned ancestor (CSS 2.2 §10.1): insets,
   // percentage resolutions and the auto-inset pin below all resolve
@@ -1137,7 +1118,7 @@ std::unique_ptr<LayoutBox> BuildAbsolute(dom::Element& element,
     const image::Image* img = images != nullptr ? images->Find(element) : nullptr;
     float replaced_w = 0;
     float replaced_h = 0;
-    ComputeReplacedSize(box->style, element, img, cb_w, cb_h, replaced_w, replaced_h);
+    ComputeReplacedSize(box->style, element, img, cb_w, cb_h, replaced_w, replaced_h, box.get());
     content_width = replaced_w;
     box->image = img;
   } else if (!box->style.left_auto && !box->style.right_auto) {
@@ -1163,7 +1144,7 @@ std::unique_ptr<LayoutBox> BuildAbsolute(dom::Element& element,
     const image::Image* img = images != nullptr ? images->Find(element) : nullptr;
     float replaced_w = 0;
     float replaced_h = 0;
-    ComputeReplacedSize(box->style, element, img, cb_w, cb_h, replaced_w, replaced_h);
+    ComputeReplacedSize(box->style, element, img, cb_w, cb_h, replaced_w, replaced_h, box.get());
     content_height = replaced_h;
     box->image = img;
   } else {

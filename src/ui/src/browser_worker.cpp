@@ -4,11 +4,17 @@
 #include "neko/base/thread_pool.h"
 
 #include <QUrl>
+#include <stdexcept>
 #include <utility>
 
 namespace neko::ui {
 
 namespace {
+// The default macOS worker stack is smaller than QuickJS's 1 MiB stack
+// budget. Reserve room for the surrounding navigation and native bindings
+// so that QuickJS can report a script error before the OS guard page.
+constexpr unsigned int kWorkerStackBytes = 8U * 1024U * 1024U;
+
 // How long a pending pump may wait behind interactive actions before it runs
 // anyway (about one frame, so timers and animations keep their cadence).
 // Measured cost of the lower bound: at 16 ms (one frame) a continuously moving
@@ -32,7 +38,12 @@ BrowserWorker::BrowserWorker(QString profile_dir,
   if (!loaded) {
     NEKO_LOG_WARNING("profile load failed: " + loaded.error().message());
   }
-  thread_ = std::thread([this] { Run(); });
+  thread_.reset(QThread::create([this] { Run(); }));
+  thread_->setStackSize(kWorkerStackBytes);
+  thread_->start();
+  if (!thread_->isRunning()) {
+    throw std::runtime_error("Failed to start browser worker thread");
+  }
 }
 
 BrowserWorker::~BrowserWorker()
@@ -42,8 +53,7 @@ BrowserWorker::~BrowserWorker()
     quit_ = true;
   }
   cv_.notify_all();
-  if (thread_.joinable())
-    thread_.join();
+  thread_->wait();
   // controller_ destructor persists the profile.
 }
 

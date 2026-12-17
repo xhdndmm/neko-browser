@@ -772,6 +772,18 @@ TEST(HttpTest, ParseChunkedResponse)
   EXPECT_EQ(result.value().body, "hello world");
 }
 
+TEST(HttpTest, BodylessResponsesEndAtTheHeaderBoundary)
+{
+  for (const std::string header : {"HTTP/1.1 204 No Content\r\n",
+                                   "HTTP/1.1 304 Not Modified\r\n",
+                                   "HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n",
+                                   "HTTP/1.1 103 Early Hints\r\n"}) {
+    const auto result = ParseHttpResponse(header + "\r\nextra bytes");
+    ASSERT_TRUE(result.has_value()) << header;
+    EXPECT_TRUE(result.value().body.empty()) << header;
+  }
+}
+
 TEST(HttpTest, ParseMalformed)
 {
   EXPECT_FALSE(ParseHttpResponse("not http").has_value());
@@ -1802,6 +1814,25 @@ TEST(HttpTest, ExtraHeadersRecomputedPerRedirectHop)
   ASSERT_EQ(requests.size(), 2u);
   // The cookie header on the redirected request targets the final host.
   EXPECT_NE(requests[1].find("cookie: host="), std::string::npos);
+}
+
+TEST(HttpTest, RequestTargetOmitsClientSideRoutingState)
+{
+  TestHttpServer server;
+  ASSERT_TRUE(server.IsValid());
+  const auto base = url::Url::Parse("http://127.0.0.1:" + std::to_string(server.port()) + "/page");
+  ASSERT_TRUE(base.has_value());
+  for (const auto* reference : {"/page#tab?mode=local", "?q=visible#tab?mode=local"}) {
+    const auto target = url::Url::Parse(reference, base.value());
+    ASSERT_TRUE(target.has_value());
+    ASSERT_TRUE(HttpGet(target.value()).has_value());
+  }
+  const auto requests = server.Requests();
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_TRUE(requests[0].starts_with("GET /page HTTP/1.1\r\n"));
+  EXPECT_TRUE(requests[1].starts_with("GET /page?q=visible HTTP/1.1\r\n"));
+  for (const auto& request : requests)
+    EXPECT_EQ(request.find("mode=local"), std::string::npos);
 }
 
 TEST(HttpTest, RequestTargetIsPercentEncoded)

@@ -225,6 +225,61 @@ TEST(LayoutTest, BlockFillsContainingBlock)
   EXPECT_FLOAT_EQ(div->width, 784.0f);
 }
 
+TEST(LayoutTest, LegacyAlignmentPositionsTablesAndPreservesAutoMargins)
+{
+  Page page = Build("<body style='margin:0'><center><form>"
+                    "<table style='width:400px'><tr><td align=RIGHT>"
+                    "<div id=rhs style='width:80px'>end</div></td></tr></table>"
+                    "<div id=auto style='width:100px;margin-right:auto'>start</div>"
+                    "<div id=css style='text-align:center'><div id=child style='width:100px'>"
+                    "centered text</div></div></form></center></body>");
+  const LayoutBox* table = FindBox(*page.root, "table", *page.doc);
+  const LayoutBox* rhs = FindBox(*page.root, "#rhs", *page.doc);
+  const LayoutBox* start = FindBox(*page.root, "#auto", *page.doc);
+  const LayoutBox* child = FindBox(*page.root, "#child", *page.doc);
+  ASSERT_NE(table, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(start, nullptr);
+  ASSERT_NE(child, nullptr);
+  EXPECT_FLOAT_EQ(table->x, 200);
+  EXPECT_FLOAT_EQ(rhs->x, 520);
+  EXPECT_FLOAT_EQ(start->x, 0);
+  EXPECT_FLOAT_EQ(child->x, 0);
+}
+
+TEST(LayoutTest, CellAlignmentIsInheritedAndAuthorStyleCanOverrideIt)
+{
+  Page page = Build("<body style='margin:0'><table align=center style='width:400px'>"
+                    "<tr align=right><td><div id=a style='width:40px'>X</div></td></tr>"
+                    "<tr><td align=middle><div id=b style='width:40px'>Y</div></td></tr>"
+                    "<tr><td align=right style='text-align:left'>"
+                    "<div id=c style='width:40px'>Z</div></td></tr></table></body>");
+  const LayoutBox* a = FindBox(*page.root, "#a", *page.doc);
+  const LayoutBox* b = FindBox(*page.root, "#b", *page.doc);
+  const LayoutBox* c = FindBox(*page.root, "#c", *page.doc);
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(c, nullptr);
+  EXPECT_FLOAT_EQ(a->x, 560);
+  EXPECT_FLOAT_EQ(b->x, 380);
+  EXPECT_FLOAT_EQ(c->x, 200);
+}
+
+TEST(LayoutTest, BlockButtonRetainsLabelPositionWhenItsBoxIsAligned)
+{
+  Page page = Build("<body style='margin:0'><div align=center>"
+                    "<input type=submit value=Go style='display:block;box-sizing:border-box;"
+                    "width:140px;height:40px;margin:4px;padding:0;border:none'></div></body>");
+  const LayoutBox* button = FindBox(*page.root, "input", *page.doc);
+  ASSERT_NE(button, nullptr);
+  ASSERT_EQ(button->lines.size(), 1u);
+  ASSERT_EQ(button->lines.front().runs.size(), 1u);
+  const TextRun& label = button->lines.front().runs.front();
+  EXPECT_FLOAT_EQ(button->x, 330);
+  EXPECT_FLOAT_EQ(label.x + label.width / 2, 400);
+  EXPECT_FLOAT_EQ(label.y + label.font_size / 2, button->y + 20);
+}
+
 // margin: 0 auto centers a block with a definite width (CSS 2.1 §10.3.3).
 TEST(LayoutTest, MarginAutoCentersBlock)
 {
@@ -462,6 +517,42 @@ TEST(LayoutTest, NowrapCollapsesWhitespace)
       joined += ' ';
   }
   EXPECT_EQ(joined, "alpha beta gamma");
+}
+
+TEST(LayoutTest, AtomicBreaksUseCommonAncestorWhiteSpace)
+{
+  Page page = Build("<body><style>div{width:90px}i{display:inline-block;width:60px;"
+                    "height:12px;white-space:normal}</style>"
+                    "<div id=a style='white-space:nowrap'><span><i></i></span><i></i></div>"
+                    "<div id=b><span style='white-space:pre'><i></i><i></i></span></div>"
+                    "<div id=c><i></i><i style='white-space:nowrap'></i></div></body>");
+  const LayoutBox* a = FindBox(*page.root, "#a", *page.doc);
+  const LayoutBox* b = FindBox(*page.root, "#b", *page.doc);
+  const LayoutBox* c = FindBox(*page.root, "#c", *page.doc);
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(c, nullptr);
+  ASSERT_EQ(a->lines.size(), 1u);
+  EXPECT_EQ(a->lines.front().boxes.size(), 2u);
+  EXPECT_EQ(b->lines.size(), 1u);
+  EXPECT_EQ(c->lines.size(), 2u);
+}
+
+TEST(LayoutTest, InlineBlockContributesConstrainedBorderBoxToParent)
+{
+  Page page = Build("<body><div id=row style='display:inline-block'>"
+                    "<i style='display:inline-block;width:36px;height:20px'></i>"
+                    "<a style='display:inline-block;box-sizing:border-box;min-width:90px;"
+                    "margin:0 8px;padding:2px 12px;min-height:40px' id=link>X</a>"
+                    "<b style='display:inline-block;width:100px;max-width:30px'></b>"
+                    "</div></body>");
+  const LayoutBox* row = FindControl(page, "#row");
+  const LayoutBox* link = FindControl(page, "#link");
+  ASSERT_NE(row, nullptr);
+  ASSERT_NE(link, nullptr);
+  EXPECT_FLOAT_EQ(row->width, 36 + 90 + 16 + 30);
+  EXPECT_EQ(row->lines.size(), 1u);
+  EXPECT_FLOAT_EQ(link->height, 40);
 }
 
 TEST(LayoutTest, NowrapAfterAtomicInlineBoxDoesNotWrapToSecondLine)
@@ -970,6 +1061,59 @@ TEST(LayoutTest, AbsoluteUsesNearestPositionedAncestor)
   EXPECT_FLOAT_EQ(abs->y, rel->content_y() + 5.0f);
 }
 
+TEST(LayoutTest, ResponsiveImagesRespectSizeLimitsAndIntrinsicRatio)
+{
+  struct Images : ImageProvider
+  {
+    image::Image image;
+    const neko::image::Image* Find(const dom::Element&) const override
+    {
+      return &image;
+    }
+  } images;
+  images.image.width = 1024;
+  images.image.height = 512;
+  auto doc = html::Parser(R"HTML(
+    <style>
+      div { width: 160px }
+      img { max-width: 100%; height: auto }
+    </style>
+    <div id="inline"><img></div>
+    <div id="block"><img style="display:block;width:400px"></div>
+    <div id="tall"><img style="max-height:60px"></div>
+    <div id="fixed"><img style="width:250px;height:75px"></div>
+    <div id="small"><img style="width:64px"></div>
+    <div id="padded"><img style="width:100%;box-sizing:border-box;padding:10px"></div>
+    <div id="bounded"><img style="box-sizing:border-box;padding:10px"></div>
+    <div id="min"><img style="min-width:180px"></div>)HTML")
+                 .Parse();
+  style::StyleEngine styles;
+  styles.ApplyStyles(*doc);
+  LayoutEngine engine(styles, nullptr, &images);
+  auto root = engine.BuildLayoutTree(*doc, 800);
+  const auto check = [&](std::string_view selector, float width, float height) {
+    const LayoutBox* box = FindBox(*root, selector, *doc);
+    ASSERT_NE(box, nullptr);
+    ASSERT_EQ(box->lines.size(), 1u);
+    ASSERT_EQ(box->lines.front().boxes.size(), 1u);
+    const InlineBox& img = box->lines.front().boxes.front();
+    EXPECT_FLOAT_EQ(img.width, width) << selector;
+    EXPECT_FLOAT_EQ(img.height, height) << selector;
+  };
+  check("#inline", 160, 80);
+  check("#tall", 120, 60);
+  check("#fixed", 160, 75);
+  check("#small", 64, 32);
+  // The 160px border box contains a 140x70 image plus padding.
+  check("#padded", 160, 90);
+  check("#bounded", 160, 90);
+  check("#min", 180, 90);
+  const auto* block = FindBox(*root, "#block img", *doc);
+  ASSERT_NE(block, nullptr);
+  EXPECT_FLOAT_EQ(block->width, 160);
+  EXPECT_FLOAT_EQ(block->height, 80);
+}
+
 // kaom.net min_z_sinotibetan.php: the hero <img style="width: 100%;
 // display: block"> is laid out with a percentage width and must derive its
 // height from the intrinsic ratio (the rendered page stretched it vertically).
@@ -1201,6 +1345,72 @@ TEST(LayoutTest, TableExplicitCellWidthFixesColumn)
   // First column is fixed at 100px; the second takes the remaining 300px.
   EXPECT_FLOAT_EQ(row->children[0]->width, 100.0f);
   EXPECT_FLOAT_EQ(row->children[1]->width, 300.0f);
+}
+
+TEST(LayoutTest, AutoTableReservesPercentageColumnsAroundAnIntrinsicControl)
+{
+  constexpr std::string_view html =
+      "<body style='margin:0'><center><form><table><tr>"
+      "<td width='25%'>A</td><td align=center nowrap>"
+      "<input style='box-sizing:border-box;width:240px'></td>"
+      "<td width='25%' align=left>More</td></tr></table></form></center></body>";
+  for (float viewport : {800.0f, 320.0f}) {
+    SCOPED_TRACE(viewport);
+    Page page = Build(html, viewport);
+    const LayoutBox* table = FindBox(*page.root, "table", *page.doc);
+    const LayoutBox* field = FindControl(page, "input");
+    ASSERT_NE(table, nullptr);
+    ASSERT_NE(field, nullptr);
+    ASSERT_EQ(table->children.size(), 1u);
+    const auto& cells = table->children.front()->children;
+    ASSERT_EQ(cells.size(), 3u);
+    EXPECT_FLOAT_EQ(table->width, viewport == 800 ? 480 : 320);
+    EXPECT_FLOAT_EQ(table->x + table->width / 2, viewport / 2);
+    EXPECT_FLOAT_EQ(cells[1]->width, 240);
+    EXPECT_FLOAT_EQ(cells[2]->x, cells[1]->x + field->width);
+    EXPECT_FLOAT_EQ(cells[2]->x + cells[2]->width, table->x + table->width);
+    if (viewport == 800) {
+      EXPECT_FLOAT_EQ(cells[0]->width, 120);
+      EXPECT_FLOAT_EQ(cells[2]->width, 120);
+      EXPECT_FLOAT_EQ(field->x + field->width / 2, viewport / 2);
+    } else {
+      ASSERT_FALSE(cells[2]->lines.empty());
+      ASSERT_FALSE(cells[2]->lines.front().runs.empty());
+      EXPECT_GE(cells[2]->width, cells[2]->lines.front().runs.front().width);
+    }
+  }
+}
+
+TEST(LayoutTest, ExcessPercentageRequestsDoNotOverflowTheTable)
+{
+  Page page = Build("<body style='margin:0'><table width=400><tr>"
+                    "<td id=a width='75%'></td><td id=b width='80%'></td></tr>"
+                    "</table></body>");
+  const LayoutBox* a = FindBox(*page.root, "#a", *page.doc);
+  const LayoutBox* b = FindBox(*page.root, "#b", *page.doc);
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  EXPECT_FLOAT_EQ(a->width, 300);
+  EXPECT_FLOAT_EQ(b->x, 300);
+  EXPECT_FLOAT_EQ(b->width, 100);
+}
+
+TEST(LayoutTest, TableColumnWidthsIncludeCellPaddingOnce)
+{
+  Page page = Build("<body style='margin:0'><table width='50%'><tr>"
+                    "<td id=a style='width:25%;padding:0 8px;box-sizing:border-box'>A</td>"
+                    "<td id=b width=80>B</td><td id=c>C</td></tr></table></body>");
+  const LayoutBox* a = FindBox(*page.root, "#a", *page.doc);
+  const LayoutBox* b = FindBox(*page.root, "#b", *page.doc);
+  const LayoutBox* c = FindBox(*page.root, "#c", *page.doc);
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(c, nullptr);
+  EXPECT_FLOAT_EQ(a->width, 100);
+  EXPECT_FLOAT_EQ(b->width, 80);
+  EXPECT_FLOAT_EQ(b->x, a->x + a->width);
+  EXPECT_FLOAT_EQ(c->x, b->x + b->width);
+  EXPECT_FLOAT_EQ(c->x + c->width, 400);
 }
 
 TEST(LayoutTest, TableColspanSpansColumns)
@@ -1453,6 +1663,31 @@ TEST(LayoutTest, BlockChildSpecifiedWidthWidensTheShrinkToFitParent)
   const LayoutBox* u = FindInlineBlock(*page.root, u_element, holder);
   ASSERT_NE(u, nullptr);
   EXPECT_FLOAT_EQ(u->width, 130.0f);
+}
+
+TEST(LayoutTest, NestedInlineSplitsAroundInFlowBlocksInSourceOrder)
+{
+  Page page = Build("<body style='margin:0'><span style='font-size:12px'>before"
+                    "<em><div id=first style='height:32px'>row</div>"
+                    "<div id=hidden style='display:none'>hidden</div>"
+                    "<p id=second style='margin:0;height:20px'>details</p></em>"
+                    "after</span></body>");
+  const auto* body = FindBox(*page.root, "body", *page.doc);
+  const auto* first = FindBox(*page.root, "#first", *page.doc);
+  const auto* second = FindBox(*page.root, "#second", *page.doc);
+  ASSERT_NE(body, nullptr);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(FindBox(*page.root, "#hidden", *page.doc), nullptr);
+  ASSERT_EQ(body->lines.size(), 2u);
+  ASSERT_EQ(body->lines[0].runs.size(), 1u);
+  ASSERT_EQ(body->lines[1].runs.size(), 1u);
+  EXPECT_EQ(body->lines[0].runs[0].text, "before");
+  EXPECT_EQ(body->lines[1].runs[0].text, "after");
+  EXPECT_FLOAT_EQ(body->lines[1].runs[0].font_size, 12);
+  EXPECT_LT(body->lines[0].runs[0].y, first->y);
+  EXPECT_FLOAT_EQ(first->y + first->height, second->y);
+  EXPECT_GE(body->lines[1].runs[0].y, second->y + second->height);
 }
 
 TEST(LayoutTest, InlineBlockHoldsBlockChildren)
@@ -2081,6 +2316,49 @@ TEST(FlexLayoutTest, AlignItemsCenter)
   ASSERT_EQ(flex->children.size(), 1u);
   // Single line stretches to the container height; the item is centered.
   EXPECT_FLOAT_EQ(flex->children[0]->y, 8.0f + (100.0f - 20.0f) / 2.0f);
+}
+
+TEST(FlexLayoutTest, SingleLineCrossAlignmentUsesConstrainedHeight)
+{
+  Page page = Build(R"HTML(
+    <style>
+      .row { display:flex; min-height:300px; align-items:center }
+      #mixed { height:100%; min-height:200px }
+    </style>
+    <div class="row"><div id="short" style="height:60px"></div></div>
+    <div class="row" id="mixed"><div id="tall" style="height:250px"></div></div>
+    <div class="row" id="last" style="height:120px"><div id="min" style="height:40px"></div></div>
+  )HTML");
+  const auto check = [&](std::string_view parent, std::string_view selector, float offset) {
+    const auto* item = FindBox(*page.root, selector, *page.doc);
+    ASSERT_NE(item, nullptr);
+    const auto* row = FindBox(*page.root, parent, *page.doc);
+    ASSERT_NE(row, nullptr);
+    EXPECT_FLOAT_EQ(item->y - row->content_y(), offset);
+  };
+  check(".row", "#short", 120);
+  check("#mixed", "#tall", 0);
+  check("#last", "#min", 130);
+}
+
+TEST(FlexLayoutTest, StretchedColumnLaysOutItsChildrenAtTheUsedHeight)
+{
+  Page page = Build(R"HTML(
+    <div style="display:flex;height:320px">
+      <div id="rail" style="display:flex;flex-direction:column;padding:10px">
+        <div style="height:60px"></div>
+        <div id="fill" style="flex:1"></div>
+        <div id="end" style="height:20px"></div>
+      </div>
+    </div>)HTML");
+  const auto* rail = FindBox(*page.root, "#rail", *page.doc);
+  const auto* fill = FindBox(*page.root, "#fill", *page.doc);
+  const auto* end = FindBox(*page.root, "#end", *page.doc);
+  ASSERT_NE(rail, nullptr);
+  ASSERT_NE(fill, nullptr);
+  ASSERT_NE(end, nullptr);
+  EXPECT_FLOAT_EQ(fill->height, 220);
+  EXPECT_FLOAT_EQ(end->y + end->height, rail->content_y() + rail->content_height());
 }
 
 TEST(FlexLayoutTest, AlignItemsStretchDefault)
@@ -3323,6 +3601,54 @@ TEST(LayoutTest, FormControlTextUsesSanitizedInputValue)
   ASSERT_FALSE(url->lines.empty());
   ASSERT_FALSE(url->lines.front().runs.empty());
   EXPECT_EQ(url->lines.front().runs.front().text, "https://x.test/a");
+}
+
+TEST(LayoutTest, AutoSizedControlsContributeTheirUsedWidthInsideInlineBlocks)
+{
+  for (const std::string control : {"<input id='c' type='submit' value='Find images'>",
+                                    "<input id='c' type='reset'>",
+                                    "<input id='c' type='button' value='查找'>",
+                                    "<input id='c' size='7'>",
+                                    "<textarea id='c' cols='8'></textarea>",
+                                    "<select id='c'><option>longer</option></select>",
+                                    "<input id='c' type='checkbox'>",
+                                    "<input id='c' type='color'>",
+                                    "<input id='c' type='range'>",
+                                    "<input id='c' type='file'>"}) {
+    SCOPED_TRACE(control);
+    const auto page = Build("<style>body{margin:0}span{display:inline-block}"
+                            "b{display:block;border:1px solid}</style><body>"
+                            "<span id='wrap'><b>" +
+                            control + "</b></span><span id='next'>after</span></body>");
+    const auto* wrap = FindControl(page, "#wrap");
+    const auto* widget = FindControl(page, "#c");
+    const auto* next = FindControl(page, "#next");
+    ASSERT_NE(wrap, nullptr);
+    ASSERT_NE(widget, nullptr);
+    ASSERT_NE(next, nullptr);
+    EXPECT_FLOAT_EQ(wrap->width, widget->width + 2);
+    EXPECT_GE(next->x, widget->x + widget->width);
+  }
+}
+
+TEST(LayoutTest, ButtonInputAlignsItsLabelInsideTheContentBox)
+{
+  const auto page = Build("<style>input{font-size:12px;width:130px;height:36px;margin:5px;"
+                          "padding:2px 7px}</style><body>"
+                          "<input type='submit' id='c' value='Find'>"
+                          "<input type='button' id='r' value='More' style='text-align:right'>");
+  for (const bool centered : {true, false}) {
+    const auto* button = FindControl(page, centered ? "#c" : "#r");
+    ASSERT_NE(button, nullptr);
+    ASSERT_FALSE(button->lines.empty());
+    ASSERT_FALSE(button->lines.front().runs.empty());
+    const auto& label = button->lines.front().runs.front();
+    EXPECT_FLOAT_EQ(label.x,
+                    button->content_x() +
+                        (button->content_width() - label.width) * (centered ? 0.5f : 1));
+    EXPECT_FLOAT_EQ(label.y + label.font_size / 2,
+                    button->content_y() + button->content_height() / 2);
+  }
 }
 
 // §15.5.4 / §15.5.12: <button> and input[type=submit|reset|button] are buttons;

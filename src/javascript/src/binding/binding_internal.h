@@ -12,6 +12,8 @@
 
 #include "neko/javascript/dom_binding.h"
 
+#include "native_class_id.h"
+
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -41,12 +43,12 @@ extern JSClassID g_node_class_id;
 extern std::mutex g_class_mutex;
 extern std::unordered_set<JSRuntime*> g_class_registered;
 
-// Opaque data attached to every node wrapper (also reused for style objects,
-// whose opaque carries the owning element).
+// Opaque data attached to every node wrapper.
 struct NodeWrapper
 {
   Impl* impl = nullptr;
   dom::Node* node = nullptr; // null when detached
+  bool is_node = false;      // ancillary objects such as classList carry their element
 };
 
 // Registers the "Node" wrapper class on |rt| when not yet registered.
@@ -165,6 +167,7 @@ JSValue ResolveProxyReceiver(JSContext* ctx, JSValueConst val);
 Impl* ImplFor(JSContext* ctx, JSValueConst this_val);
 
 dom::Node* UnwrapNode(JSContext* ctx, JSValueConst this_val);
+dom::Node* UnwrapNodeArgument(JSContext* ctx, JSValueConst value);
 dom::Element* AsElement(dom::Node* node);
 int32_t NodeTypeNumber(dom::NodeType type);
 
@@ -181,6 +184,9 @@ std::string NodeNameOf(const dom::Node& node);
 // Converts an argument to a string (JS ToString semantics).  On conversion
 // failure a pending exception is cleared and false is returned.
 std::string ArgString(JSContext* ctx, JSValueConst value, bool* ok);
+// Web IDL USVString. Replace unmatched UTF-16 surrogates, preserve NULs,
+// and leave any exception from JS string conversion pending.
+std::optional<std::string> ToUsvString(JSContext* ctx, JSValueConst value);
 
 std::string ToLower(std::string s);
 std::string ToUpper(std::string s);
@@ -189,6 +195,8 @@ bool IsAncestorOf(const dom::Node* ancestor, const dom::Node* node);
 
 // Deep or shallow clone of a node (cloneNode).  Documents cannot be cloned.
 std::unique_ptr<dom::Node> CloneNodeImpl(const dom::Node& source, bool deep);
+
+void LogErrorToConsole(JSContext* ctx, JSValueConst text);
 
 // Throws a DOMException with the given WebIDL exception name (DOM spec §4.4,
 // WebIDL §3.5).  DOM tree operations report NotFoundError, HierarchyRequestError,
@@ -203,80 +211,10 @@ bool IsNullishListener(JSValueConst value);
 JSValue CallEventListener(
     JSContext* ctx, JSValueConst listener, JSValueConst this_val, int argc, JSValueConst* argv);
 
-// CORS (Fetch §4.1): a cross-origin response may only be exposed when it
-// grants access via Access-Control-Allow-Origin ("*" or the page's own
-// origin).  Same-origin responses pass unconditionally.  Returns an error
-// (a network error in fetch terms) when the response may not be read.
-// Preflight (§4.2) and Access-Control-Expose-Headers filtering are NOT
-// IMPLEMENTED -- documented in the compatibility matrix.
-// Fetch §2.2.3: the Origin header rides on cross-origin requests (POSTs and
-// cross-origin alike).  Returns the request headers a call to |request_url|
-// from page |page_url| must send -- currently just the Origin header, and
-// empty for same-origin requests.
-std::vector<std::pair<std::string, std::string>> CorsRequestHeaders(const std::string& page_url,
-                                                                    const std::string& request_url);
-
-base::Result<void> CheckCorsAccess(const std::string& page_url,
-                                   const std::string& request_url,
-                                   const FetchResponse& response);
-
 // ---------------------------------------------------------------------------
-// Inline style attribute helpers (backing CSSStyleDeclaration); defined in
-// style_binding.cpp.
-// ---------------------------------------------------------------------------
-
-struct InlineDecl
-{
-  std::string property; // lowercased
-  std::string value;    // trimmed, without !important
-  bool important = false;
-};
-
-std::vector<InlineDecl> ParseInlineStyle(std::string_view attr);
-std::string SerializeInlineStyle(const std::vector<InlineDecl>& decls);
-std::string CurrentStyleAttr(const dom::Element& element);
-void SetStyleAttr(dom::Element& element, const std::string& value);
-
-// The CSS property names reachable through the direct style accessors.  The
-// magic value of a getter/setter indexes this table.
-// The properties Element.style mirrors as direct camelCase accessors.  Shorthand
-// names are included on purpose: the binding only has to write the declaration
-// into the inline style attribute, and the CSS engine's declaration parser is
-// what expands `margin: 4px 8px` or `background: #f00` (the same parser that
-// handles a stylesheet).  Before this they were silently ignored -- `style.
-// background = '#ff0000'` in a click handler changed nothing, which is invisible
-// to the page and to the developer.
-inline constexpr std::array<std::string_view, 28> kStyleProps = {
-    "width",
-    "height",
-    "color",
-    "background-color",
-    "font-size",
-    "font-family",
-    "line-height",
-    "text-align",
-    "display",
-    "margin-top",
-    "margin-right",
-    "margin-bottom",
-    "margin-left",
-    "padding-top",
-    "padding-right",
-    "padding-bottom",
-    "padding-left",
-    "zoom",
-    // Shorthands (expanded by the cascade, not here).
-    "margin",
-    "padding",
-    "background",
-    "border",
-    "border-color",
-    "border-width",
-    "border-style",
-    "font",
-    "inset",
-    "gap",
-};
+// CSSStyleDeclaration wrappers are distinct from node wrappers.
+JSValue ElementGetStyle(JSContext* ctx, JSValueConst this_val);
+JSValue ElementSetStyle(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 
 // ---------------------------------------------------------------------------
 // Accessor/method registration helpers.
@@ -397,7 +335,28 @@ NodeRemoveEventListener(JSContext* ctx, JSValueConst this_val, int argc, JSValue
 JSValue NodeDispatchEvent(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 dom::Node* SiblingOf(dom::Node* node, int offset);
 
-// Shared insertion core (node_binding.cpp) for appendChild/insertBefore and the
+enum class InsertionMethod
+{
+  kAppend,
+  kPrepend,
+  kReplaceChildren,
+  kBefore,
+  kAfter,
+  kReplaceWith
+};
+JSValue InsertVariadic(
+    JSContext* ctx, JSValueConst receiver, int argc, JSValueConst* argv, InsertionMethod method);
+// Range must validate before splitting a text node.
+bool CheckPreInsertion(JSContext* ctx, dom::Node* parent, dom::Node* node, dom::Node* reference);
+// Parser-created fragments and text have no JS wrapper. Scripts parsed by
+// innerHTML / insertAdjacentHTML stay inert even if a later move connects them.
+JSValue InsertFreshContent(Impl& impl,
+                           dom::Node* parent,
+                           std::unique_ptr<dom::Node> node,
+                           dom::Node* reference,
+                           bool replace_all);
+
+// Shared insertion core (node_insertion.cpp) for appendChild/insertBefore and the
 // modern insertion methods (prepend/before/after/replaceWith) plus
 // Element.insertAdjacentElement: validates the insertion, adopts |child|
 // (removing it from its previous parent), inserts it before |reference|
@@ -408,7 +367,8 @@ JSValue InsertNodeChecked(JSContext* ctx,
                           dom::Node* parent,
                           dom::Node* child,
                           dom::Node* reference,
-                          const char* operation);
+                          const char* operation,
+                          dom::Node* replaced = nullptr);
 
 // event_binding.cpp — maps an event type to its global handler property name
 // ("click" -> "onclick"); used by Impl::FireEventHandler (impl.cpp).
@@ -496,16 +456,8 @@ JSValue AttrSetNodeValue(JSContext* ctx, JSValueConst this_val, JSValueConst val
 JSValue AttrGetOwnerElement(JSContext* ctx, JSValueConst this_val);
 
 // ui_binding.cpp — referenced by DefineElementPrototype (element_binding.cpp).
-enum class AnchorUrlPart
-{
-  kProtocol,
-  kHost,
-  kHostname,
-  kPort,
-  kPathname,
-  kSearch,
-  kHash,
-};
+void DefineHyperlinkAccessors(JSContext* ctx, JSValue prototype);
+void DefineLocationAccessors(JSContext* ctx, JSValue location);
 JSValue
 ElementGetBoundingClientRect(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue ElementGetOffsetWidth(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
@@ -617,6 +569,9 @@ JSValue ElementSetDownload(JSContext* ctx, JSValueConst this_val, JSValueConst v
 JSValue ElementGetPing(JSContext* ctx, JSValueConst this_val);
 JSValue ElementSetPing(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 JSValue ElementGetAnchorUrlPart(JSContext* ctx, JSValueConst this_val, int magic);
+JSValue
+ElementSetAnchorUrlPart(JSContext* ctx, JSValueConst this_val, JSValueConst value, int magic);
+JSValue AnchorToString(JSContext* ctx, JSValueConst this_val, int, JSValueConst*);
 JSValue ElementGetTarget(JSContext* ctx, JSValueConst this_val);
 JSValue ElementSetTarget(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 JSValue ElementGetRel(JSContext* ctx, JSValueConst this_val);
@@ -712,8 +667,10 @@ void EnsureUrlSearchParamsClassRegistered(JSRuntime* rt);
 void ForgetUrlSearchParamsRuntime(JSRuntime* rt);
 
 // platform_binding.cpp — TextEncoder/TextDecoder, atob/btoa, queueMicrotask,
-// structuredClone, reportError and CSS (escape/supports).
+// reportError and CSS (escape/supports).
 void DefinePlatformGlobals(JSContext* ctx);
+void InstallStructuredClone(Impl& impl, JSValue global);
+JSValue CloneScriptValue(Impl& impl, JSValueConst value, JSValueConst transfer = JS_UNDEFINED);
 void ForgetPlatformRuntime(JSRuntime* rt);
 void InstallUrlSearchParamsGlobal(JSContext* ctx, JSValue global);
 void InstallUrlGlobal(JSContext* ctx, JSValue global);
@@ -745,9 +702,6 @@ void InstallIntersectionObserverGlobal(JSContext* ctx, JSValue global, Impl& imp
 bool RefreshIntersectionObservers(JSContext* ctx);
 void ForgetIntersectionObserverRuntime(JSRuntime* rt);
 void InstallHeadersGlobal(JSContext* ctx, JSValue global);
-void ForgetHeadersRuntime(JSRuntime* rt);
-JSValue MakeHeaders(JSContext* ctx,
-                    const std::vector<std::pair<std::string, std::string>>& entries);
 void InstallResponseGlobal(JSContext* ctx, JSValue global);
 JSValue MakeResponse(JSContext* ctx, const FetchResponse& response, std::string_view request_url);
 JSValue HistoryBack(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
@@ -780,6 +734,7 @@ JSValue UIEventConstructor(JSContext* ctx, JSValueConst this_val, int argc, JSVa
 JSValue LocationHrefGetter(JSContext* ctx, JSValueConst this_val);
 JSValue LocationHrefSetter(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 JSValue LocationPropGetter(JSContext* ctx, JSValueConst this_val, int magic);
+JSValue LocationPropSetter(JSContext* ctx, JSValueConst this_val, JSValueConst value, int magic);
 JSValue LocationAssign(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue LocationReplace(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue LocationReload(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
@@ -812,7 +767,7 @@ JSValue ImageConstructor(JSContext* ctx, JSValueConst new_target, int argc, JSVa
 struct XhrWrapper
 {
   Impl* impl = nullptr;
-  std::string method; // uppercased by open()
+  std::string method; // normalized by open()
   std::string url;    // absolute after open() resolution
   bool async_requested = true;
   std::vector<std::pair<std::string, std::string>> request_headers;
@@ -822,12 +777,8 @@ struct XhrWrapper
   std::string response_text;
   std::string response_url;
   std::string response_type;
-  // The XMLHttpRequest withCredentials / timeout IDL attributes are
-  // writable; both are accepted-but-inert for now (the engine sends no
-  // cookies/none per same-origin fetch rules yet — see the compatibility
-  // matrix).  jQuery's transport assigns xhrFields entries onto the object
-  // (withCredentials: true), so a read-only property broke bilibili's
-  // tracker script with "no setter for property".
+  // withCredentials selects the include mode for CORS requests. timeout
+  // is reflected, but does not yet interrupt a synchronous transport.
   bool with_credentials = false;
   double timeout_ms = 0;
   std::vector<std::pair<std::string, std::string>> response_headers;
@@ -837,17 +788,10 @@ struct XhrWrapper
   JSValue on_abort = JS_UNDEFINED;
   // addEventListener("load"|"error"|"readystatechange"|"abort", fn) entries.
   std::vector<std::pair<std::string, JSValue>> listeners;
-  // Deferred (async) completion: send() already fetched the response into the
-  // pending_* payload, but the DONE transition and the readystatechange/
-  // load|error events wait for the next Impl::RunPendingTimers pump so
-  // handlers assigned after send() observe them (browser task semantics).
+  // A completion already in the pump's snapshot must not publish to an XHR
+  // reopened by another callback in the same turn.
+  std::uint64_t generation = 0;
   bool pending_delivery = false;
-  bool pending_network_error = false;
-  int pending_status = 0;
-  std::string pending_status_text;
-  std::string pending_response_text;
-  std::string pending_response_url;
-  std::vector<std::pair<std::string, std::string>> pending_response_headers;
 };
 
 void EnsureXhrClassRegistered(JSRuntime* rt);
@@ -884,6 +828,7 @@ struct Impl
   dom::Document& document;
   ScriptEngine engine;
   JSContext* ctx = nullptr;
+  JSAtom iterator_symbol = JS_ATOM_NULL;
 
   // Prototypes (own references, freed in the destructor).
   JSValue node_proto = JS_UNDEFINED;
@@ -895,6 +840,7 @@ struct Impl
   JSValue document_proto = JS_UNDEFINED;
   JSValue fragment_proto = JS_UNDEFINED;
   JSValue style_proto = JS_UNDEFINED;
+  std::unordered_map<const dom::Element*, JSValue> inline_styles;
   JSValue event_proto = JS_UNDEFINED;
   JSValue custom_event_proto = JS_UNDEFINED;
   JSValue message_event_proto = JS_UNDEFINED;
@@ -922,6 +868,7 @@ struct Impl
   JSValue html_base_element_proto = JS_UNDEFINED;
   JSValue html_script_element_proto = JS_UNDEFINED;
   JSValue html_anchor_element_proto = JS_UNDEFINED;
+  JSValue html_area_element_proto = JS_UNDEFINED;
   JSValue html_iframe_element_proto = JS_UNDEFINED;
   JSValue html_form_element_proto = JS_UNDEFINED;
   JSValue html_button_element_proto = JS_UNDEFINED;
@@ -941,11 +888,14 @@ struct Impl
   JSValue css_style_sheet_proto = JS_UNDEFINED;
   JSValue css_rule_proto = JS_UNDEFINED;
   JSValue window = JS_UNDEFINED;
+  // Private built-ins captured before scripts can replace constructors and accessors.
+  JSValue clone_intrinsics = JS_UNDEFINED;
 
   struct MessagePortTask
   {
     std::weak_ptr<void> endpoint;
-    std::vector<uint8_t> serialized_data;
+    // A fully cloned value in this port's realm. Owned until delivery or close.
+    JSValue data = JS_UNDEFINED;
     // Strong reference to the receiving port's JS object.  A pending message
     // must keep its port alive even when nothing else references the
     // MessageChannel (San's nextTick and other schedulers create a channel,
@@ -960,6 +910,9 @@ struct Impl
   // Wrapper registry: node -> kept-alive wrapper (JS_DupValue'd).  Wrappers
   // live for the binder's lifetime so a detached node can never dangle.
   std::unordered_map<const dom::Node*, JSValue> wrappers;
+  // Stable order for disconnected trees within this binder. Never expose
+  // native address order through compareDocumentPosition().
+  std::unordered_map<const dom::Node*, std::size_t> root_order;
   std::unordered_map<const dom::Element*, JSValue> canvas_contexts;
 
   // setCustomValidity messages, keyed by the element.  Nodes are kept alive by
@@ -983,6 +936,15 @@ struct Impl
   // element pointer: nodes stay alive for the binder's lifetime (|created| or
   // |retained|), so a removed-and-reinserted script is still recognised.
   std::unordered_set<const dom::Element*> started_scripts;
+
+  // Same lifetime as started_scripts. Only the result is captured here,
+  // listeners are looked up at dispatch time, even if the script was removed.
+  struct ScriptCompletion
+  {
+    dom::Element* element;
+    bool success;
+  };
+  std::vector<ScriptCompletion> script_completions;
 
   // Live NodeList/HTMLCollection objects (childNodes, children,
   // getElementsByTagName/ClassName, document.forms/images/links/scripts).
@@ -1063,7 +1025,7 @@ struct Impl
   // without this set that timer would still fire -- and, since a deferred timer
   // is put back into |timers|, a cancelled one would even be resurrected.
   // Cleared at the start of every turn.
-  std::unordered_set<int> cleared_timer_ids;
+  std::unordered_set<int64_t> cleared_timer_ids;
   int64_t next_raf_id = 1;
 
   // Async XMLHttpRequest completions queued by send() (the transport itself
@@ -1075,7 +1037,8 @@ struct Impl
   {
     XhrWrapper* wrapper = nullptr;
     JSValue self = JS_UNDEFINED;
-    bool network_error = false;
+    std::uint64_t generation = 0;
+    std::optional<FetchResponse> response; // absent for network errors
   };
   std::vector<PendingXhrCompletion> pending_xhr_completions;
 
@@ -1141,20 +1104,32 @@ struct Impl
     std::vector<dom::Node*> added_nodes;
     std::vector<dom::Node*> removed_nodes;
     std::string attribute_name;
+    std::optional<std::string> old_value = std::nullopt;
+    dom::Node* previous_sibling = nullptr;
+    dom::Node* next_sibling = nullptr;
   };
-  struct MutationObserver
+  struct MutationOptions
   {
-    JSValue callback = JS_UNDEFINED;
-    JSValue self = JS_UNDEFINED;
     dom::Node* target = nullptr;
     bool child_list = false;
     bool attributes = false;
     bool character_data = false;
     bool subtree = false;
+    bool attribute_old_value = false;
+    bool character_data_old_value = false;
+    std::optional<std::unordered_set<std::string>> attribute_filter;
+  };
+  struct MutationObserver
+  {
+    JSValue callback = JS_UNDEFINED;
+    JSValue self = JS_UNDEFINED;
+    std::vector<MutationOptions> registrations;
     std::vector<MutationRecord> records;
+    // takeRecords() empties the queue but leaves the observer in the notify set.
+    bool pending = false;
   };
   std::vector<MutationObserver> mutation_observers;
-  bool delivering_mutation_observers = false;
+  bool mutation_job_queued = false;
   // Set while a selectionchange event is being dispatched.  The Selection API
   // queues the event as a task and coalesces changes; this synchronous
   // approximation (see selection_binding.cpp) uses the flag to keep a listener
@@ -1163,9 +1138,18 @@ struct Impl
 
   void RecordChildListMutation(dom::Node* target,
                                std::vector<dom::Node*> added,
-                               std::vector<dom::Node*> removed);
-  void RecordAttributeMutation(dom::Node* target, std::string attribute_name);
+                               std::vector<dom::Node*> removed,
+                               dom::Node* previous = nullptr,
+                               dom::Node* next = nullptr);
+  // Call before the mutation. Only observers requesting the old value need a copy.
+  void RecordAttributeMutation(dom::Element* target, std::string_view attribute_name);
+  // Plain reflected attributes. nullopt removes, an empty string is a value.
+  void SetReflectedAttribute(dom::Element& element,
+                             std::string_view name,
+                             std::optional<std::string_view> value);
   void RecordCharacterDataMutation(dom::Node* target);
+  void QueueMutation(const MutationRecord& record,
+                     std::optional<std::string_view> old_value = std::nullopt);
   void DeliverMutationObservers();
 
   // Set whenever a JS DOM mutation runs (textContent/attribute/style/node
@@ -1187,6 +1171,14 @@ struct Impl
   // and re-running the full restyle+relayout for each assignment froze real
   // pages (measured >600 ms per pass on bilibili).
   bool style_dirty_ = false;
+  bool style_flushed_ = false;
+  void EnsureLayoutForRead()
+  {
+    if (style_dirty_ && !style_flushed_ && apis.flush_layout) {
+      apis.flush_layout(full_restyle_ || style_dirty_roots_.empty(), style_dirty_roots_);
+      style_flushed_ = true;
+    }
+  }
   // Scoped-restyle tracking (see StyleEngine::RestyleAffected).  An
   // attribute mutation whose attribute can only affect the CASCADE (class,
   // style, id, ...) records its element in |style_dirty_roots_|; every other
@@ -1205,6 +1197,7 @@ struct Impl
   {
     dom_dirty_ = true;
     style_dirty_ = true;
+    style_flushed_ = false;
     full_restyle_ = true;
     ++dom_mutation_version_;
     RefreshLiveCollections(mutated);
@@ -1226,6 +1219,7 @@ struct Impl
     }
     dom_dirty_ = true;
     style_dirty_ = true;
+    style_flushed_ = false;
     ++dom_mutation_version_;
     if (element != nullptr) {
       style_dirty_roots_.push_back(element);
@@ -1279,9 +1273,11 @@ struct Impl
   {
     DomBinder::StyleDirtyScope out;
     out.dirty = style_dirty_;
+    out.already_applied = style_flushed_;
     out.full_restyle = full_restyle_;
     out.roots = std::move(style_dirty_roots_);
     style_dirty_ = false;
+    style_flushed_ = false;
     full_restyle_ = false;
     style_dirty_roots_.clear();
     return out;
@@ -1331,6 +1327,10 @@ struct Impl
   // prefer this over calling apis.location_href() (which returns the captured
   // page-load URL and would go stale).
   std::string document_url;
+  // Current entry only. Owned by this realm and stable across getter calls.
+  JSValue history_state = JS_NULL;
+  [[nodiscard]] std::string ResolvePageUrl(const std::string& raw) const;
+  [[nodiscard]] std::string ResolveResourceUrl(const std::string& raw) const;
 
   // document.domain after a script relaxed it (empty = not relaxed).  The
   // legacy setter only accepts a suffix of the document's host; the value is
@@ -1462,6 +1462,7 @@ struct Impl
   bool DispatchPropagated(dom::Node* target, JSValue event);
 
   void TakeOwnership(dom::Node* node, std::unique_ptr<dom::Node> owned);
+  std::unique_ptr<dom::Node> DetachChild(dom::Node& child);
   std::unique_ptr<dom::Node> ReleaseOwned(dom::Node* node);
 
   int RunPendingTimers(DomBinder::TurnBreakdown* breakdown = nullptr);

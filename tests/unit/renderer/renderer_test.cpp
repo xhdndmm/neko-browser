@@ -237,6 +237,28 @@ TEST(PageTest, InlineSvgRasterizesAtItsUsedCssSize)
   EXPECT_EQ(image.pixels()[offset + 2], 0);
 }
 
+TEST(PageTest, InlineSvgWithViewBoxFitsContentAndResizesAfterRasterization)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml("<body style='margin:0'><div style='padding:8px'>"
+                            "<svg viewBox='0 0 12 12' style='vertical-align:top'>"
+                            "<rect width='12' height='12' fill='#2277aa'/>"
+                            "</svg></div></body>")
+                  .has_value());
+  for (int width : {40, 64, 36}) {
+    SCOPED_TRACE(width);
+    page.Layout(static_cast<float>(width), 80);
+    const auto image = page.Rasterize(80, 80);
+    const auto red = [&](int x, int y) {
+      return image.pixels()[static_cast<std::size_t>(y * 80 + x) * 4];
+    };
+    EXPECT_EQ(red(9, 9), 0x22);
+    EXPECT_EQ(red(width - 10, width - 10), 0x22);
+    EXPECT_EQ(red(width - 6, 10), 255);
+    EXPECT_EQ(red(10, width - 6), 255);
+  }
+}
+
 TEST(PageTest, InlineSvgHonorsCssFillAndFillNone)
 {
   // Stylesheet `fill` participates in inline-SVG painting (attribute values
@@ -567,6 +589,30 @@ TEST(PageTest, RepeatedGeometryQueriesDoNotRelayout)
   EXPECT_FLOAT_EQ(after->width, 80.0f);
 }
 
+TEST(PageTest, LinksInBlockChildrenOfInlineWrappersRemainHitTestable)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml("<body style='margin:0;text-align:center'><span>"
+                            "<div><a href='a' id=a style='display:inline-block'>About</a></div>"
+                            "<p style='margin:16px 0'><a href='b' id=b>Terms</a></p>"
+                            "</span></body>")
+                  .has_value());
+  page.Layout(640, 200);
+  const auto* a = dom::QuerySelector(*page.document(), "#a");
+  const auto* b = dom::QuerySelector(*page.document(), "#b");
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  const auto first = page.ElementBoxGeometry(*a);
+  const auto second = page.ElementBoxGeometry(*b);
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(second);
+  EXPECT_FLOAT_EQ(first->x + first->width / 2, 320);
+  EXPECT_FLOAT_EQ(second->x + second->width / 2, 320);
+  EXPECT_GE(second->y, first->y + first->height + 16);
+  EXPECT_EQ(page.ElementAt(320, first->y + first->height / 2), a);
+  EXPECT_EQ(page.ElementAt(320, second->y + second->height / 2), b);
+}
+
 // pointer-events: none (CSS UI 4 §6.6): decorative overlays must be
 // transparent to hit testing so clicks reach the real control underneath.
 // baidu.com's chat-input wrapper layers (box-shadow/border/anime) cover the
@@ -674,6 +720,50 @@ TEST(PageTest, FixedContentStaysPinnedWhenScrolled)
 // Hit-testing speaks document coordinates (screen + scroll); a fixed box is
 // laid out at its scroll-0 viewport position, so it must be found at
 // viewport y + scroll.
+TEST(PageTest, HitTestingFollowsStackingOrderAcrossNestedContexts)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <style>
+      body {margin:0}
+      #back {position:fixed; top:0; left:0; z-index:-1; width:100vw; height:100vh}
+      main {width:200px; height:100px}
+      .overlay {position:absolute; top:0; left:50px; width:40px; height:40px}
+    </style>
+    <div id="back"></div>
+    <main id="menu"></main>
+    <div class="overlay" style="z-index:5" id="front"></div>
+    <div class="overlay" style="z-index:2">
+      <div id="nested" style="position:absolute;z-index:20;width:40px;height:40px"></div>
+    </div>)HTML")
+                  .has_value());
+  page.Layout(300, 150);
+  EXPECT_EQ(page.ElementAt(20, 20), dom::QuerySelector(*page.document(), "#menu"));
+  EXPECT_EQ(page.ElementAt(60, 20), dom::QuerySelector(*page.document(), "#front"));
+  EXPECT_EQ(page.ElementAt(250, 125), dom::QuerySelector(*page.document(), "#back"));
+}
+
+TEST(PageTest, HitTestingSkipsClippedAndInvisibleContent)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <body style="margin:0">
+    <div id="outer" style="width:120px;height:120px">
+      <div style="width:40px;height:40px;overflow:hidden">
+        <div id="wide" style="width:100px;height:100px"></div>
+      </div>
+      <div style="visibility:hidden;width:100px;height:50px">
+        <div id="visible" style="visibility:visible;width:20px;height:20px"></div>
+      </div>
+    </div>)HTML")
+                  .has_value());
+  page.Layout(300, 150);
+  EXPECT_EQ(page.ElementAt(10, 10), dom::QuerySelector(*page.document(), "#wide"));
+  EXPECT_EQ(page.ElementAt(80, 10), dom::QuerySelector(*page.document(), "#outer"));
+  EXPECT_EQ(page.ElementAt(80, 50), dom::QuerySelector(*page.document(), "#outer"));
+  EXPECT_EQ(page.ElementAt(10, 50), dom::QuerySelector(*page.document(), "#visible"));
+}
+
 TEST(PageTest, FixedContentHitTestsAtViewportPlusScroll)
 {
   Page page;
@@ -693,6 +783,33 @@ TEST(PageTest, FixedContentHitTestsAtViewportPlusScroll)
   const dom::Element* miss = page.ElementAt(5, 5);
   ASSERT_NE(miss, nullptr);
   EXPECT_NE(miss->GetAttribute("id").value_or(""), "fx");
+}
+
+TEST(PageTest, ViewportUnitsAndMediaQueriesFollowTheCssViewport)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <style>
+      body { margin: 0 }
+      #box { width: 50vw; height: calc(100vh - 10px) }
+      @media only screen and (max-width: 600px) { #box { width: 75vw } }
+    </style>
+    <div id="box"></div>)HTML")
+                  .has_value());
+  dom::Element* box = dom::QuerySelector(*page.document(), "#box");
+  ASSERT_NE(box, nullptr);
+  const auto check = [&](float width, float height, float expected_width, float expected_height) {
+    page.Layout(width, height);
+    const auto rect = page.ElementBoxGeometry(*box);
+    ASSERT_TRUE(rect.has_value());
+    EXPECT_FLOAT_EQ(rect->width, expected_width);
+    EXPECT_FLOAT_EQ(rect->height, expected_height);
+  };
+  check(1280, 860, 640, 850);
+  check(480, 720, 360, 710);
+  check(960, 720, 480, 710);
+  page.SetDeviceScaleFactor(2.0f);
+  check(960, 720, 720, 700);
 }
 
 TEST(PageTest, DeviceScaleFactorScalesTheFrameButNotTheCssViewport)
@@ -1018,6 +1135,29 @@ image::Image SolidImage(int w, int h, uint8_t r, uint8_t g, uint8_t b)
   return img;
 }
 
+TEST(PageTest, FixedAndFlexBoxesPaintDecodedBackgrounds)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <style>
+      body {margin:0;display:flex}
+      #wall {position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:-1;
+             background-image:url(wall.png);background-repeat:no-repeat}
+      #card {width:40px;height:30px;background-image:url(card.png)}
+    </style><div id="wall"></div><div id="card"></div>)HTML")
+                  .has_value());
+  auto* wall = dom::QuerySelector(*page.document(), "#wall");
+  auto* card = dom::QuerySelector(*page.document(), "#card");
+  ASSERT_NE(wall, nullptr);
+  ASSERT_NE(card, nullptr);
+  page.SetElementImage(*wall, SolidImage(4, 3, 10, 20, 30));
+  page.SetElementImage(*card, SolidImage(2, 2, 70, 80, 90));
+  page.Layout(200, 150);
+  const auto raster = page.Rasterize(200, 150);
+  EXPECT_EQ(raster.pixels()[(100 * 200 + 100) * 4], 10);
+  EXPECT_EQ(raster.pixels()[(10 * 200 + 10) * 4], 70);
+}
+
 // A 3-frame 2x1 video strip whose frames are solid shades of red.
 renderer::Page::VideoStrip MakeTestVideoStrip()
 {
@@ -1161,6 +1301,45 @@ TEST(PageTest, VideoPlayPauseSeekAndDuration)
   // Resuming from frame 0 after a seek plays forward again.
   page.PlayVideo(*video);
   EXPECT_TRUE(page.IsVideoPlaying(*video));
+}
+
+TEST(PageTest, PaddedInlineImageReservesItsBorderBoxAndPaintsOnlyInsidePadding)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml("<body style='margin:0;text-align:center'>"
+                            "<img width=40 height=20 style='vertical-align:top;padding:8px 4px;"
+                            "margin:3px 2px;border:2px solid #0044cc;background:#cccccc'>"
+                            "<div id=next>below</div></body>")
+                  .has_value());
+  dom::Element* img = dom::QuerySelector(*page.document(), "img");
+  dom::Element* next = dom::QuerySelector(*page.document(), "#next");
+  ASSERT_NE(img, nullptr);
+  ASSERT_NE(next, nullptr);
+  page.Layout(100, 100);
+  const auto bounds = page.ElementBoxGeometry(*img);
+  ASSERT_TRUE(bounds);
+  EXPECT_FLOAT_EQ(bounds->x, 24);
+  EXPECT_FLOAT_EQ(bounds->y, 3);
+  EXPECT_FLOAT_EQ(bounds->width, 52);
+  EXPECT_FLOAT_EQ(bounds->height, 40);
+  EXPECT_FLOAT_EQ(bounds->client_height, 36);
+  const auto following = page.ElementBoxGeometry(*next);
+  ASSERT_TRUE(following);
+  EXPECT_FLOAT_EQ(following->y, 46);
+
+  page.SetElementImage(*img, SolidImage(4, 2, 192, 64, 0));
+  const auto frame = page.Rasterize(100, 100);
+  auto red = [&](int x, int y) {
+    return frame.pixels()[static_cast<std::size_t>(100 * y + x) * 4];
+  };
+  EXPECT_EQ(red(50, 1), 255);
+  EXPECT_EQ(red(50, 3), 0);
+  EXPECT_EQ(red(50, 8), 204);
+  EXPECT_EQ(red(50, 13), 192);
+  EXPECT_EQ(red(50, 32), 192);
+  EXPECT_EQ(red(50, 33), 204);
+  EXPECT_EQ(red(28, 18), 204);
+  EXPECT_EQ(red(31, 18), 192);
 }
 
 TEST(PageTest, RendersElementImageAtIntrinsicSize)
@@ -1564,6 +1743,36 @@ std::tuple<int, int, int> RgbAt(const paint::Rasterizer& image, int x, int y)
 {
   const std::size_t offset = (static_cast<std::size_t>(y) * 400 + static_cast<std::size_t>(x)) * 4;
   return {image.pixels()[offset], image.pixels()[offset + 1], image.pixels()[offset + 2]};
+}
+
+TEST(PageTest, BackgroundPositionSelectsTheRequestedRowsAndRepeatsOnOneAxis)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <style>body{margin:0}
+      div{width:16px;height:4px;background:url(sprite.png) 0 -2px repeat-x}
+      #next{background-position:-20001px 1px}
+    </style><div id="first"></div><div id="next"></div>)HTML")
+                  .has_value());
+  for (const auto* selector : {"#first", "#next"}) {
+    auto* div = dom::QuerySelector(*page.document(), selector);
+    ASSERT_NE(div, nullptr);
+    auto tile = SolidImage(2, 4, 240, 10, 10);
+    for (std::size_t i = 0; i < 8; ++i) {
+      tile.rgba[i * 4] = i < 4 ? 240 : 0;
+      tile.rgba[i * 4 + 2] = i % 2 == 0 ? 10 : 210;
+    }
+    page.SetElementImage(*div, std::move(tile));
+  }
+  page.Layout(400, 300);
+  const auto image = page.Rasterize(400, 300);
+  EXPECT_EQ(RgbAt(image, 0, 0), std::make_tuple(0, 10, 10));
+  EXPECT_EQ(RgbAt(image, 15, 1), std::make_tuple(0, 10, 210));
+  EXPECT_EQ(RgbAt(image, 5, 2), std::make_tuple(255, 255, 255));
+  EXPECT_EQ(RgbAt(image, 5, 4), std::make_tuple(255, 255, 255));
+  EXPECT_EQ(RgbAt(image, 0, 5), std::make_tuple(240, 10, 210));
+  EXPECT_EQ(RgbAt(image, 15, 7), std::make_tuple(0, 10, 10));
+  EXPECT_EQ(RgbAt(image, 15, 8), std::make_tuple(255, 255, 255));
 }
 
 bool HasColor(const paint::Rasterizer& image, int r, int g, int b)

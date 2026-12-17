@@ -3,7 +3,22 @@
 #include "neko/layout/layout_tree.h"
 #include "neko/paint/display_list.h"
 
+#include <vector>
+
 namespace neko::paint {
+
+// Shared by painting (back to front) and hit testing (front to back).
+// Units borrow boxes from the layout tree and cannot outlive it.
+bool IsPositioned(const layout::LayoutBox& box);
+bool CreatesStackingContext(const layout::LayoutBox& box);
+
+struct StackingOrder
+{
+  explicit StackingOrder(const layout::LayoutBox& root);
+  std::vector<const layout::LayoutBox*> negative;
+  std::vector<const layout::LayoutBox*> zero;
+  std::vector<const layout::LayoutBox*> positive;
+};
 
 // Converts a laid-out page into a display list.
 //
@@ -60,13 +75,6 @@ private:
   // replaced image); the caller gates this on visibility and handles the
   // clipping + child recursion.
   void PaintBoxSelf(const layout::LayoutBox& box, DisplayList& list) const;
-
-  // Collects the positioned units belonging to |box|'s stacking context into
-  // the negative / zero / positive z-index tiers, in tree order within each.
-  void CollectUnits(const layout::LayoutBox& box,
-                    std::vector<const layout::LayoutBox*>& neg,
-                    std::vector<const layout::LayoutBox*>& zero,
-                    std::vector<const layout::LayoutBox*>& pos) const;
 
   const layout::LayoutBox* root_;
 };

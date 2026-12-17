@@ -6,16 +6,19 @@
 // IDL interface-constructor support, and the Impl constructor/destructor
 // plus its methods (wrapping, timers, event dispatch).
 
+#include "neko/base/logging.h"
 #include "neko/base/status.h"
 #include "neko/base/string_util.h"
+#include "neko/base/utf8.h"
 #include "neko/base/version.h"
-#include "neko/base/logging.h"
 #include "neko/dom/element.h"
 #include "neko/dom/node.h"
 #include "neko/javascript/script_engine_internal.h"
-#include "neko/security/origin.h"
+#include "neko/url/url.h"
 
 #include "binding_internal.h"
+#include "fetch_internal.h"
+#include "iterable.h"
 
 #include <algorithm>
 #include <cstring>
@@ -37,6 +40,7 @@ void DefineGeneratedImplDocumentTypeProto(JSContext* ctx, Impl& impl);
 void DefineGeneratedImplHtmlScriptElementProto(JSContext* ctx, Impl& impl);
 void DefineGeneratedImplHtmlBaseElementProto(JSContext* ctx, Impl& impl);
 void DefineGeneratedImplHtmlAnchorElementProto(JSContext* ctx, Impl& impl);
+void DefineGeneratedImplHtmlAreaElementProto(JSContext* ctx, Impl& impl);
 void DefineGeneratedImplHtmlIframeElementProto(JSContext* ctx, Impl& impl);
 void DefineGeneratedImplHtmlFormElementProto(JSContext* ctx, Impl& impl);
 void DefineGeneratedImplHtmlButtonElementProto(JSContext* ctx, Impl& impl);
@@ -58,8 +62,8 @@ void DefineGeneratedImplStorageProto(JSContext* ctx, JSValue storage_proto);
 //
 // Every DomBinder creates its own runtime, but the node-wrapper class id and
 // the ctx -> Impl registry are shared across runtimes.  The class id is
-// assigned once (JS_NewClassID is idempotent for a non-zero output) and the
-// class is registered once per runtime.
+// assigned once across all types (native_class_id.h) and the class is
+// registered once per runtime.
 // ---------------------------------------------------------------------------
 
 JSClassID g_node_class_id = 0;
@@ -79,7 +83,7 @@ void NodeFinalizer(JSRuntime* /*rt*/, JSValue obj)
 void EnsureNodeClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_class_mutex);
-  JS_NewClassID(rt, &g_node_class_id);
+  EnsureNativeClassId(rt, g_node_class_id);
   // A reused JSRuntime address must not skip registration (see
   // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
   if (!JS_IsRegisteredClass(rt, g_node_class_id)) {
@@ -101,7 +105,7 @@ void AttrFinalizer(JSRuntime* /*rt*/, JSValue obj)
 void EnsureAttrClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_attr_class_mutex);
-  JS_NewClassID(rt, &g_attr_class_id);
+  EnsureNativeClassId(rt, g_attr_class_id);
   // A reused JSRuntime address must not skip registration (see
   // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
   if (!JS_IsRegisteredClass(rt, g_attr_class_id)) {
@@ -159,6 +163,15 @@ dom::Node* UnwrapNode(JSContext* ctx, JSValueConst this_val)
   JSValue receiver = ResolveProxyReceiver(ctx, this_val);
   auto* w = static_cast<NodeWrapper*>(JS_GetOpaque(receiver, g_node_class_id));
   dom::Node* node = w != nullptr ? w->node : nullptr;
+  JS_FreeValue(ctx, receiver);
+  return node;
+}
+
+dom::Node* UnwrapNodeArgument(JSContext* ctx, JSValueConst value)
+{
+  JSValue receiver = ResolveProxyReceiver(ctx, value);
+  auto* wrapper = static_cast<NodeWrapper*>(JS_GetOpaque(receiver, g_node_class_id));
+  dom::Node* node = wrapper != nullptr && wrapper->is_node ? wrapper->node : nullptr;
   JS_FreeValue(ctx, receiver);
   return node;
 }
@@ -272,6 +285,31 @@ std::string ArgString(JSContext* ctx, JSValueConst value, bool* ok)
   return out;
 }
 
+std::optional<std::string> ToUsvString(JSContext* ctx, JSValueConst value)
+{
+  std::size_t length = 0;
+  const auto* units = JS_ToCStringLenUTF16(ctx, &length, value);
+  if (!units)
+    return std::nullopt;
+  std::string text;
+  text.reserve(length);
+  for (std::size_t i = 0; i < length; ++i) {
+    char32_t cp = units[i];
+    if (cp < 0x80) {
+      text.push_back(static_cast<char>(cp));
+      continue;
+    }
+    if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < length && units[i + 1] >= 0xDC00 &&
+        units[i + 1] <= 0xDFFF) {
+      cp = 0x10000U + ((cp - 0xD800U) << 10U) + (units[++i] - 0xDC00U);
+    }
+    // EncodeUtf8 also maps unpaired surrogate code units to U+FFFD.
+    text += base::EncodeUtf8(cp);
+  }
+  JS_FreeCStringUTF16(ctx, units);
+  return text;
+}
+
 // ASCII case conversion for the binding layer.  The implementation is
 // neko::base's (one copy in the tree); these wrappers keep the
 // binding-internal call sites terse.
@@ -354,54 +392,6 @@ std::unique_ptr<dom::Node> CloneNodeImpl(const dom::Node& source, bool deep)
 // Throws a DOMException with the given WebIDL exception name (DOM spec §4.4,
 // WebIDL §3.5).  DOM tree operations report NotFoundError, HierarchyRequestError,
 // InvalidNodeTypeError, etc. rather than a plain TypeError.
-std::vector<std::pair<std::string, std::string>> CorsRequestHeaders(const std::string& page_url,
-                                                                    const std::string& request_url)
-{
-  std::vector<std::pair<std::string, std::string>> headers;
-  const base::Result<url::Url> page = url::Url::Parse(page_url);
-  const base::Result<url::Url> request = url::Url::Parse(request_url);
-  if (!page.has_value() || !request.has_value()) {
-    return headers;
-  }
-  const security::Origin page_origin = security::Origin::FromUrl(page.value());
-  const security::Origin request_origin = security::Origin::FromUrl(request.value());
-  if (!page_origin.IsSameOrigin(request_origin)) {
-    headers.emplace_back("origin", page_origin.Serialize());
-  }
-  return headers;
-}
-
-base::Result<void> CheckCorsAccess(const std::string& page_url,
-                                   const std::string& request_url,
-                                   const FetchResponse& response)
-{
-  const base::Result<url::Url> page = url::Url::Parse(page_url);
-  const base::Result<url::Url> request = url::Url::Parse(request_url);
-  if (!page.has_value() || !request.has_value()) {
-    return base::Ok(); // unparseable: nothing meaningful to compare
-  }
-  const security::Origin page_origin = security::Origin::FromUrl(page.value());
-  const security::Origin request_origin = security::Origin::FromUrl(request.value());
-  if (page_origin.IsSameOrigin(request_origin)) {
-    return base::Ok(); // same-origin reads need no CORS grant
-  }
-  // Cross-origin: the response must grant access (Fetch §4.1 "CORS check").
-  // With credentials modeled as always-on in this engine, "*" is treated as
-  // granting (Access-Control-Allow-Credentials is NOT IMPLEMENTED; the
-  // matrix discloses it).
-  std::string allow;
-  for (const auto& [name, value] : response.headers) {
-    if (base::ToLower(name) == "access-control-allow-origin") {
-      allow = value;
-    }
-  }
-  if (allow == "*" || allow == page_origin.Serialize()) {
-    return base::Ok();
-  }
-  return base::Err(
-      base::Error::Io("CORS: response has no Access-Control-Allow-Origin for this origin"));
-}
-
 JSValue ThrowDomException(JSContext* ctx, std::string_view name, std::string_view message)
 {
   JSValue err = JS_NewError(ctx);
@@ -479,6 +469,29 @@ void DefineInterface(
 // Impl definition.
 // ---------------------------------------------------------------------------
 
+std::string Impl::ResolvePageUrl(const std::string& raw) const
+{
+  if (apis.resolve_url)
+    return apis.resolve_url(raw);
+  if (document_url.empty())
+    return raw; // A standalone binder may have no browsing context.
+  const auto base = url::Url::Parse(document_url);
+  auto url = base ? url::Url::Parse(raw, base.value()) : url::Url::Parse(raw);
+  if (!url)
+    return {};
+  url.value().NormalizeWebComponents();
+  return url.value().Serialize(/*include_fragment=*/true);
+}
+
+std::string Impl::ResolveResourceUrl(const std::string& raw) const
+{
+  auto value = ResolvePageUrl(raw);
+  // Fragment data is visible to script navigation, never to a resource transport.
+  if (const auto hash = value.find('#'); hash != std::string::npos)
+    value.resize(hash);
+  return value;
+}
+
 Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(page_apis)
 {
   if (apis.location_href) {
@@ -494,31 +507,20 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   }
 
   // ES module loading (<script type="module">): remote module sources come
-  // through the same PageApis::fetch path as window.fetch (network stack
-  // with cookies).  HTTP error statuses reject the load — a 404 HTML body
+  // through the same per-hop policy as window.fetch (including credentials
+  // and CORS).  HTTP error statuses reject the load — a 404 HTML body
   // would only surface as a confusing SyntaxError otherwise.  QuickJS caches
   // compiled modules by URL, so repeated imports of the same specifier hit
   // the network once.
-  if (apis.fetch) {
-    engine.SetModuleFetcher([this](const std::string& url) -> base::Result<std::string> {
-      // Cross-origin module requests carry Origin (Fetch §2.2.3).
-      const base::Result<FetchResponse> response =
-          this->apis.fetch(url, CorsRequestHeaders(document_url, url));
-      if (!response.has_value()) {
-        return base::Err(response.error());
-      }
-      // Module scripts are fetched with CORS semantics (Fetch §4.1): a
-      // cross-origin module must grant access before it may be evaluated.
-      const base::Result<void> cors = CheckCorsAccess(document_url, url, response.value());
-      if (!cors.has_value()) {
-        return base::Err(cors.error());
-      }
-      if (response.value().status >= 400) {
-        return base::Err(base::Error::Javascript("HTTP " + std::to_string(response.value().status) +
-                                                 " " + response.value().status_text));
-      }
-      return base::Ok(std::move(response.value().body));
-    });
+  if (apis.request || apis.fetch) {
+    engine.SetModuleSourceFetcher(
+        [this](const std::string& url) -> base::Result<ScriptEngine::ModuleSource> {
+          auto response = LoadModuleScript(*this, url);
+          if (!response)
+            return base::Err(response.error());
+          return ScriptEngine::ModuleSource{std::move(response.value().body),
+                                            std::move(response.value().final_url)};
+        });
   }
 
   JSRuntime* rt = JS_GetRuntime(ctx);
@@ -580,6 +582,7 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   html_base_element_proto = JS_NewObjectProto(ctx, element_proto);
   html_script_element_proto = JS_NewObjectProto(ctx, element_proto);
   html_anchor_element_proto = JS_NewObjectProto(ctx, element_proto);
+  html_area_element_proto = JS_NewObjectProto(ctx, element_proto);
   html_iframe_element_proto = JS_NewObjectProto(ctx, element_proto);
   html_form_element_proto = JS_NewObjectProto(ctx, element_proto);
   html_button_element_proto = JS_NewObjectProto(ctx, element_proto);
@@ -594,7 +597,6 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   html_canvas_element_proto = JS_NewObjectProto(ctx, element_proto);
   svg_element_proto = JS_NewObjectProto(ctx, element_proto);
 
-  DefineNodePrototype(ctx, *this);
   DefineElementPrototype(ctx, *this);
   DefineCanvasPrototype(ctx, *this);
   DefineDocumentPrototype(ctx, *this);
@@ -616,6 +618,14 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   // `window._w = ...` (bare `_w` read back as undefined, then _G,
   // EventsToDuplicate, sj_evt, ... all failed downstream).
   JSValue global = JS_GetGlobalObject(ctx);
+  // Capture the well-known symbol before page scripts can replace Symbol.
+  {
+    LocalValue symbol(ctx, JS_GetPropertyStr(ctx, global, "Symbol"));
+    LocalValue iterator(ctx, JS_GetPropertyStr(ctx, symbol.get(), "iterator"));
+    iterator_symbol = JS_ValueToAtom(ctx, iterator.get());
+    InstallPairIterator(ctx, iterator_symbol);
+  }
+  InstallStructuredClone(*this, global);
   JSValue doc_wrap = WrapNode(&document);
   JS_SetPropertyStr(ctx, doc_wrap, "visibilityState", JS_NewString(ctx, "visible"));
   JS_SetPropertyStr(ctx, global, "document", doc_wrap); // steals doc_wrap
@@ -682,10 +692,19 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   // of undefined" when it writes jQuery.fn.lazyload.  Pages that need jQuery
   // load it themselves, exactly as they do in Chrome or Firefox.
 
-  // window.history: a minimal History object (script-visible session length
-  // plus no-op traversal/mutation; the browser's navigation stack is separate
-  // and not script-exposed yet — documented).
+  // Keep the current entry's clone in this realm. Length and traversal
+  // remain on the browser's script-visible history, separate from UI history.
   {
+    if (apis.history_state_get) {
+      const auto json = apis.history_state_get();
+      if (!json.empty()) {
+        LocalValue initial(ctx, JS_ParseJSON(ctx, json.c_str(), json.size(), "<history state>"));
+        if (initial.failed())
+          JS_FreeValue(ctx, JS_GetException(ctx));
+        else
+          history_state = initial.release();
+      }
+    }
     JSValue history_proto = JS_NewObject(ctx);
     DefineGeneratedImplHistoryProto(ctx, history_proto);
 
@@ -729,6 +748,7 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   // DefineInterface above).  HTMLElement shares Element's prototype but does
   // not overwrite Element.prototype.constructor.
   DefineInterface(ctx, global, "Node", node_proto);
+  DefineNodePrototype(ctx, *this);
   DefineInterface(ctx, global, "Document", document_proto);
   // CharacterData.data is shared by Text and Comment.
   DefineGeneratedImplCharacterDataProto(ctx, *this);
@@ -764,8 +784,11 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
 
   DefineInterface(ctx, global, "HTMLBaseElement", html_base_element_proto);
   DefineGeneratedImplHtmlAnchorElementProto(ctx, *this);
-
+  DefineHyperlinkAccessors(ctx, html_anchor_element_proto);
   DefineInterface(ctx, global, "HTMLAnchorElement", html_anchor_element_proto);
+  DefineGeneratedImplHtmlAreaElementProto(ctx, *this);
+  DefineHyperlinkAccessors(ctx, html_area_element_proto);
+  DefineInterface(ctx, global, "HTMLAreaElement", html_area_element_proto);
   DefineGeneratedImplHtmlIframeElementProto(ctx, *this);
 
   DefineInterface(ctx, global, "HTMLIFrameElement", html_iframe_element_proto);
@@ -1291,23 +1314,14 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   JS_SetPropertyStr(ctx, window, "parent", JS_DupValue(ctx, window));
   JS_SetPropertyStr(ctx, window, "frames", JS_DupValue(ctx, window));
 
-  // window.location: href (get/set), read-only URL parts, assign()/replace()/
+  // window.location: href and URL components, assign()/replace()/
   // reload()/toString().  Navigation requests are deferred to the browser
   // layer via the PageApis callbacks (see dom_binding.h); scripts that assign
   // location.href (e.g. Baidu's anti-bot redirect page) trigger a navigation
   // that the controller acts on after the script run.
   if (apis.location_href || apis.navigate || apis.reload) {
     JSValue location = JS_NewObject(ctx);
-    // Magic values shared with LocationPropGetter.
-    static constexpr std::array<const char*, 8> kLocationMagic = {
-        "protocol", "host", "hostname", "port", "pathname", "search", "hash", "origin"};
-    for (int i = 0; i < static_cast<int>(kLocationMagic.size()); ++i) {
-      DefineGetter(
-          ctx,
-          location,
-          kLocationMagic[static_cast<std::size_t>(i)],
-          MakeGetterMagic(ctx, kLocationMagic[static_cast<std::size_t>(i)], LocationPropGetter, i));
-    }
+    DefineLocationAccessors(ctx, location);
     DefineAccessor(ctx,
                    location,
                    "href",
@@ -1346,7 +1360,7 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
     JS_SetPropertyStr(ctx, global, "sessionStorage", session_storage_object);
     JS_FreeValue(ctx, storage_proto);
   }
-  if (apis.fetch) {
+  if (apis.request || apis.fetch) {
     InstallResponseGlobal(ctx, global);
     JSValue response_ctor = JS_GetPropertyStr(ctx, global, "Response");
     JS_SetPropertyStr(ctx, window, "Response", response_ctor);
@@ -1354,7 +1368,7 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
     JS_SetPropertyStr(ctx, window, "fetch", JS_DupValue(ctx, fetch_fn)); // steals
     JS_SetPropertyStr(ctx, global, "fetch", fetch_fn);                   // steals
   }
-  if (apis.xhr_request) {
+  if (apis.request || apis.xhr_request) {
     InstallXhrGlobal(ctx, *this);
   }
   // WebSocket is always available (connects directly via neko::network).
@@ -1368,10 +1382,10 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   JSValue image_ctor = JS_NewCFunction2(ctx, ImageConstructor, "Image", 2, JS_CFUNC_constructor, 0);
   JS_SetPropertyStr(ctx, window, "Image", JS_DupValue(ctx, image_ctor)); // steals
   JS_SetPropertyStr(ctx, global, "Image", image_ctor);                   // steals
+  InstallUrlSearchParamsGlobal(ctx, global);
   InstallUrlGlobal(ctx, global);
   JSValue url_constructor = JS_GetPropertyStr(ctx, global, "URL");
   JS_SetPropertyStr(ctx, window, "URL", url_constructor);
-  InstallUrlSearchParamsGlobal(ctx, global);
   InstallFormDataGlobal(ctx, global);
   InstallHeadersGlobal(ctx, global);
   if (apis.idb_current_version) {
@@ -1486,6 +1500,9 @@ Impl::~Impl()
     JS_FreeValue(ctx, entry.second);
   }
   wrappers.clear();
+  for (const auto& [_, style] : inline_styles)
+    JS_FreeValue(ctx, style);
+  inline_styles.clear();
   for (const auto& entry : canvas_contexts) {
     JS_FreeValue(ctx, entry.second);
   }
@@ -1668,6 +1685,7 @@ Impl::~Impl()
   JS_FreeValue(ctx, html_base_element_proto);
   JS_FreeValue(ctx, html_script_element_proto);
   JS_FreeValue(ctx, html_anchor_element_proto);
+  JS_FreeValue(ctx, html_area_element_proto);
   JS_FreeValue(ctx, html_iframe_element_proto);
   JS_FreeValue(ctx, html_form_element_proto);
   JS_FreeValue(ctx, html_button_element_proto);
@@ -1692,6 +1710,9 @@ Impl::~Impl()
   }
   mutation_observers.clear();
   JS_FreeValue(ctx, window);
+  JS_FreeAtom(ctx, iterator_symbol);
+  JS_FreeValue(ctx, clone_intrinsics);
+  JS_FreeValue(ctx, history_state);
 
   // Free the IndexedDB object-model references (databases/transactions/stores).
   for (auto& handle : idb_handles) {
@@ -1739,7 +1760,6 @@ Impl::~Impl()
   ForgetUrlSearchParamsRuntime(rt);
   ForgetPlatformRuntime(rt);
   ForgetFormDataRuntime(rt);
-  ForgetHeadersRuntime(rt);
   ForgetMessageChannelRuntime(rt);
   ForgetEventTargetRuntime(rt);
   ForgetAbortRuntime(rt);
@@ -1761,7 +1781,7 @@ JSValue Impl::WrapNode(dom::Node* node)
   if (it != wrappers.end()) {
     return JS_DupValue(ctx, it->second);
   }
-  auto* w = new NodeWrapper{this, node};
+  auto* w = new NodeWrapper{this, node, true};
   JSValue obj = JS_NewObjectClass(ctx, g_node_class_id);
   JS_SetOpaque(obj, w);
   JS_SetPrototype(ctx, obj, PrototypeFor(node));
@@ -1801,6 +1821,8 @@ JSValue Impl::PrototypeFor(const dom::Node* node) const
     if (element->tag_name() == "a") {
       return html_anchor_element_proto;
     }
+    if (element->tag_name() == "area")
+      return html_area_element_proto;
     if (element->tag_name() == "iframe") {
       return html_iframe_element_proto;
     }
@@ -2041,116 +2063,6 @@ void Impl::DetachLiveCollections()
   live_collections.clear();
 }
 
-void Impl::RecordChildListMutation(dom::Node* target,
-                                   std::vector<dom::Node*> added,
-                                   std::vector<dom::Node*> removed)
-{
-  for (MutationObserver& observer : mutation_observers) {
-    if (observer.target == nullptr || !observer.child_list) {
-      continue;
-    }
-    bool matches = target == observer.target;
-    if (!matches && observer.subtree) {
-      for (dom::Node* ancestor = target->parent(); ancestor != nullptr;
-           ancestor = ancestor->parent()) {
-        if (ancestor == observer.target) {
-          matches = true;
-          break;
-        }
-      }
-    }
-    if (matches) {
-      observer.records.push_back(
-          MutationRecord{"childList", target, std::move(added), std::move(removed), {}});
-    }
-  }
-}
-
-void Impl::RecordAttributeMutation(dom::Node* target, std::string attribute_name)
-{
-  for (MutationObserver& observer : mutation_observers) {
-    if (observer.target == nullptr || !observer.attributes) {
-      continue;
-    }
-    bool matches = target == observer.target;
-    if (!matches && observer.subtree) {
-      for (dom::Node* ancestor = target->parent(); ancestor != nullptr;
-           ancestor = ancestor->parent()) {
-        if (ancestor == observer.target) {
-          matches = true;
-          break;
-        }
-      }
-    }
-    if (matches) {
-      observer.records.push_back(
-          MutationRecord{"attributes", target, {}, {}, std::move(attribute_name)});
-    }
-  }
-}
-
-void Impl::RecordCharacterDataMutation(dom::Node* target)
-{
-  for (MutationObserver& observer : mutation_observers) {
-    if (observer.target == nullptr || !observer.character_data) {
-      continue;
-    }
-    bool matches = target == observer.target;
-    if (!matches && observer.subtree) {
-      for (dom::Node* ancestor = target->parent(); ancestor != nullptr;
-           ancestor = ancestor->parent()) {
-        if (ancestor == observer.target) {
-          matches = true;
-          break;
-        }
-      }
-    }
-    if (matches) {
-      observer.records.push_back(MutationRecord{"characterData", target, {}, {}, {}});
-    }
-  }
-}
-
-void Impl::DeliverMutationObservers()
-{
-  if (delivering_mutation_observers) {
-    return;
-  }
-  delivering_mutation_observers = true;
-  for (MutationObserver& observer : mutation_observers) {
-    if (observer.records.empty()) {
-      continue;
-    }
-    JSValue records = JS_NewArray(ctx);
-    for (std::size_t i = 0; i < observer.records.size(); ++i) {
-      const MutationRecord& record = observer.records[i];
-      JSValue item = JS_NewObject(ctx);
-      JS_SetPropertyStr(ctx, item, "type", JS_NewString(ctx, record.type.c_str()));
-      JS_SetPropertyStr(ctx, item, "target", WrapNode(record.target));
-      JS_SetPropertyStr(ctx,
-                        item,
-                        "attributeName",
-                        record.attribute_name.empty()
-                            ? JS_NULL
-                            : JS_NewString(ctx, record.attribute_name.c_str()));
-      JS_SetPropertyStr(ctx, item, "addedNodes", MakeNodeArray(record.added_nodes));
-      JS_SetPropertyStr(ctx, item, "removedNodes", MakeNodeArray(record.removed_nodes));
-      JS_SetPropertyUint32(ctx, records, static_cast<uint32_t>(i), item);
-    }
-    observer.records.clear();
-    JSValue args[2] = {records, JS_DupValue(ctx, observer.self)};
-    JSValue result = JS_Call(ctx, observer.callback, JS_UNDEFINED, 2, args);
-    JS_FreeValue(ctx, args[1]);
-    JS_FreeValue(ctx, records);
-    if (JS_IsException(result)) {
-      JS_FreeValue(ctx, JS_GetException(ctx));
-    } else {
-      JS_FreeValue(ctx, result);
-    }
-  }
-  delivering_mutation_observers = false;
-}
-
 void Impl::TakeOwnership(dom::Node* node, std::unique_ptr<dom::Node> owned)
 {
   if (owned == nullptr) {
@@ -2240,6 +2152,15 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
       ++it;
     }
   }
+  // The other task queues can also cancel a timer in the due snapshot.
+  cleared_timer_ids.clear();
+  // Loaders often insert the next script from the previous one's handler.
+  // Snapshot the queue so those completions wait for the following turn.
+  std::vector<ScriptCompletion> scripts;
+  scripts.swap(script_completions);
+  for (const auto& completion : scripts) {
+    DispatchNonBubblingToNode(completion.element, completion.success ? "load" : "error");
+  }
   const auto ports_start = std::chrono::steady_clock::now();
   const int ports = RunPendingMessagePortTasks(*this);
   const auto sockets_start = std::chrono::steady_clock::now();
@@ -2254,8 +2175,7 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
     breakdown->xhr_ms += ElapsedMs(xhr_start);
     breakdown->xhr += static_cast<std::size_t>(xhr);
   }
-  int ran = ports + sockets + xhr;
-  cleared_timer_ids.clear();
+  int ran = ports + sockets + xhr + static_cast<int>(scripts.size());
   const auto turn_begin = std::chrono::steady_clock::now();
   // Budgeted microtask drain for the interactive pump: the exhaustive checkpoint
   // is kept when no turn budget is set (the load path must see a final
@@ -2280,8 +2200,8 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
       continue;
     }
     if (turn_budget_ms > 0 && ran > 0 &&
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - turn_begin)
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                              turn_begin)
                 .count() >= turn_budget_ms) {
       for (std::size_t rest = timer_index; rest < due.size(); ++rest) {
         if (due[rest].repeating || cleared_timer_ids.contains(due[rest].id)) {
@@ -2383,12 +2303,13 @@ int Impl::RunPendingRaf()
     // needs at least one callback to have run, so a single slow frame still
     // makes progress instead of livelocking the queue.
     if (turn_budget_ms > 0 && ran > 0 &&
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - turn_start)
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                              turn_start)
                 .count() >= turn_budget_ms) {
-      raf_queue.insert(raf_queue.begin(),
-                       std::make_move_iterator(raf_pending.begin() + static_cast<std::ptrdiff_t>(i)),
-                       std::make_move_iterator(raf_pending.end()));
+      raf_queue.insert(
+          raf_queue.begin(),
+          std::make_move_iterator(raf_pending.begin() + static_cast<std::ptrdiff_t>(i)),
+          std::make_move_iterator(raf_pending.end()));
       raf_pending.resize(i);
       break;
     }
@@ -2421,6 +2342,9 @@ int Impl::RunPendingRaf()
 
 std::optional<std::chrono::steady_clock::time_point> Impl::NextTimerDeadline() const
 {
+  if (!script_completions.empty()) {
+    return std::chrono::steady_clock::now();
+  }
   std::optional<std::chrono::steady_clock::time_point> next;
   for (const Timer& timer : timers) {
     if (!next.has_value() || timer.due < next.value()) {

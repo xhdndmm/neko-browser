@@ -171,7 +171,7 @@ void DecodeUtf8(std::string_view bytes, std::string& out)
     if (invalid) {
       // Error with the offending byte restored (reprocessed as a new lead).
       AppendUtf8(out, kReplacementCp);
-      ++i;
+      i = pos;
       continue;
     }
     AppendUtf8(out, cp);
@@ -1179,6 +1179,13 @@ std::optional<Charset> CharsetFromHttpHeader(std::string_view content_type)
     pos = semi + 1;
   }
   return std::nullopt;
+}
+
+std::string DecodeUtf8WithoutBom(std::string_view bytes)
+{
+  std::string out;
+  DecodeUtf8(bytes, out);
+  return out;
 }
 
 std::string DecodeToUtf8(std::string_view bytes, Charset charset)

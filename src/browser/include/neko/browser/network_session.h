@@ -2,6 +2,7 @@
 
 #include "neko/base/status.h"
 #include "neko/browser/network_protocol.h"
+#include "neko/browser/request_context.h"
 #include "neko/ipc/subprocess.h"
 #include "neko/network/http.h"
 #include "neko/url/url.h"
@@ -22,12 +23,12 @@ namespace neko::browser {
 // address space, so a crash there surfaces as a failed fetch instead of
 // taking the browser down.
 //
-// Cookies stay browser-side: the child asks for the cookies of each hop
-// (including redirects) through |lookup|, so HttpOnly cookies never exist in
-// the child at all.
+// The cookie jar stays browser-side. The child receives the selected Cookie
+// field for a single request or asks the browser for each navigation hop.
 //
-// Threading: not thread-safe; the owning controller uses it from its worker
-// thread only.
+// Threading: externally serialized. BrowserController holds network_mutex_
+// across an entire exchange, including cookie replies, for both the worker
+// and subresource threads. A standalone caller must also serialize use.
 class NetworkSession
 {
 public:
@@ -52,6 +53,11 @@ public:
                                             std::string_view method = "GET",
                                             std::string_view body = {},
                                             std::string_view content_type = {});
+
+  // Sends exactly one request with the supplied headers and cookie field.
+  // Returns a redirect response unchanged so the caller can recheck policy.
+  base::Result<network::HttpResponse>
+  FetchOnce(const url::Url& url, std::string_view cookie_header, const RequestContext& context);
 
   // Sends kShutdown and reaps the child.  Safe to call more than once.
   void Shutdown();

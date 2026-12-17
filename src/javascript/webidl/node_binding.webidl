@@ -30,6 +30,10 @@ interface NodeBindingNodeProto {
   [CFunction=NodeHasChildNodes] void hasChildNodes();
   [CFunction=NodeCloneNode] void cloneNode(any a0);
   [CFunction=NodeContains] void contains(any a0);
+  [CFunction=NodeGetRootNode] any getRootNode();
+  [CFunction=NodeIsSameNode] boolean isSameNode(any other);
+  [CFunction=NodeIsEqualNode] boolean isEqualNode(any other);
+  [CFunction=NodeCompareDocumentPosition] any compareDocumentPosition(any other);
   [CFunction=NodeNormalize] void normalize();
   [CFunction=NodeAddEventListener] void addEventListener(any a0, any a1);
   [CFunction=NodeRemoveEventListener] void removeEventListener(any a0, any a1);

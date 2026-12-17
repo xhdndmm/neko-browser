@@ -196,6 +196,38 @@ TEST(UiSmokeTest, SteadyStateDrivesTheGuiCadence)
   EXPECT_GE(stats.pump.breakdown.raf, 1u);
 }
 
+// Page scripts run on the navigation thread. With the default macOS worker
+// stack, even a finite tree walk could exhaust the native stack in Debug
+// before QuickJS reached its own stack limit.
+TEST(UiSmokeTest, NavigatesAfterNestedPageScriptCalls)
+{
+  TempProfile tp;
+  const std::string nested = tp.path() + "/nested.html";
+  const std::string next = tp.path() + "/next.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(nested, R"HTML(
+    <!doctype html><title>Loading</title><body><script>
+      const root = {};
+      let node = root;
+      for (let i = 0; i < 64; ++i) {
+        node.child = {};
+        node = node.child;
+      }
+      function count(node) {
+        return node.child ? 1 + count(node.child) : 1;
+      }
+      document.title = count(root) + ' nodes';
+    </script></body>
+  )HTML")
+                  .has_value());
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(next, "<title>Next page</title>").has_value());
+
+  neko::ui::BrowserWorker worker(QString::fromStdString(tp.path()));
+  worker.NewTab(QString::fromStdString(nested), /*activate=*/true);
+  ASSERT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "65 nodes"; }));
+  worker.NavigateActive(QString::fromStdString(next));
+  EXPECT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "Next page"; }));
+}
+
 TEST(UiSmokeTest, RendersLocalHtmlPage)
 {
   TempProfile tp;
@@ -213,8 +245,7 @@ TEST(UiSmokeTest, RendersLocalHtmlPage)
 
   // Navigate through the worker (same path the address bar uses).
   worker.NavigateActive(QString::fromStdString(html_file));
-  // The offscreen platform keeps the address bar focused, which suppresses
-  // URL sync; drop focus to mimic the user clicking the page.
+  // Exercise navigation with focus outside the address bar.
   window.AddressBar()->clearFocus();
 
   // Wait until the GUI has refreshed and shows the page title in the tab
@@ -257,18 +288,40 @@ TEST(UiSmokeTest, NavigationUpdatesAddressBarAndHistory)
 
   worker.NavigateActive(QString::fromStdString(html_file));
 
-  // The address bar is updated on the GUI thread after navigation.  In the
-  // offscreen platform the address bar keeps focus, which suppresses the
-  // URL sync (the real GUI loses focus when the user clicks the page); mimic
-  // that by dropping focus so the refresh can write the URL.  Wait for the
-  // navigation to commit (history entry) first: the address-bar text and the
-  // history snapshot are published separately, so waiting on the text alone
-  // raced the history update under the offscreen platform.
+  // The GUI text and worker history are published separately. Wait for
+  // both, with focus outside the bar as after a page click.
   window.AddressBar()->clearFocus();
   ASSERT_TRUE(WaitFor([&] { return worker.SnapshotHistory().size() == 1; }));
   ASSERT_TRUE(WaitFor([&] { return window.AddressBar()->text().contains("nav.html"); }));
   ASSERT_EQ(worker.SnapshotHistory().size(), 1u);
   EXPECT_NE(window.AddressBar()->text().toStdString().find("nav.html"), std::string::npos);
+}
+
+TEST(UiSmokeTest, FocusAloneDoesNotHideACommittedUrl)
+{
+  TempProfile tp;
+  const std::string path = tp.path() + "/focused.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(path, "<title>Focused</title>").has_value());
+  neko::ui::BrowserWorker worker(QString::fromStdString(tp.path()));
+  neko::ui::MainWindow window(&worker);
+  window.show();
+  QLineEdit* address = window.AddressBar();
+  address->setFocus();
+  ASSERT_TRUE(WaitFor([&] { return address->hasFocus(); }));
+  worker.NavigateActive(QString::fromStdString(path));
+  ASSERT_TRUE(WaitFor([&] { return worker.SnapshotHistory().size() == 1; }));
+  ASSERT_TRUE(WaitFor([&] { return address->text().contains("focused.html"); }));
+
+  // A pending user edit takes priority over background navigation.
+  address->setFocus();
+  address->selectAll();
+  QTest::keyClicks(address, "draft");
+  ASSERT_EQ(address->text(), QStringLiteral("draft"));
+  const std::string next = tp.path() + "/next.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(next, "<title>Next</title>").has_value());
+  worker.NavigateActive(QString::fromStdString(next));
+  ASSERT_TRUE(WaitFor([&] { return window.windowTitle().contains("Next"); }));
+  EXPECT_EQ(address->text(), QStringLiteral("draft"));
 }
 
 TEST(UiSmokeTest, BackUpdatesAddressBar)
@@ -287,8 +340,7 @@ TEST(UiSmokeTest, BackUpdatesAddressBar)
   neko::ui::MainWindow window(&worker);
   window.show();
 
-  // The offscreen platform keeps the address bar focused, which suppresses
-  // URL sync; drop focus to mimic the user clicking the page.
+  // Exercise navigation with focus outside the address bar.
   auto lose_focus = [&] { window.AddressBar()->clearFocus(); };
 
   worker.NavigateActive(QString::fromStdString(a));
@@ -645,11 +697,13 @@ TEST(UiSmokeTest, MultiTabNavigationWorks)
   window.TabBarWidget()->setCurrentIndex(0);
   worker.NavigateActive(QString::fromStdString(a));
   ASSERT_TRUE(WaitFor([&] { return window.TabBarWidget()->tabText(0).contains("TabA"); }));
+  ASSERT_TRUE(window.AddressBar()->text().contains("tab_a.html"));
 
   worker.NewTab("", true);
   ASSERT_TRUE(WaitFor([&] { return window.TabBarWidget()->count() >= 2; }));
   ASSERT_EQ(window.TabBarWidget()->count(), 2);
   ASSERT_EQ(window.TabBarWidget()->currentIndex(), 1);
+  EXPECT_TRUE(window.AddressBar()->text().isEmpty());
   worker.NavigateActive(QString::fromStdString(b));
   ASSERT_TRUE(WaitFor([&] { return window.TabBarWidget()->tabText(1).contains("TabB"); }));
 

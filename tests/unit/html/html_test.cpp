@@ -1100,6 +1100,32 @@ TEST(HtmlTest, TableStructure)
   EXPECT_EQ(table->TextContent(), "CapABC");
 }
 
+TEST(HtmlTest, ReturnsToCellAfterScriptRawTextAndRcdata)
+{
+  for (const std::string tag : {"script", "style", "textarea", "title"}) {
+    SCOPED_TRACE(tag);
+    const auto doc = ParseDoc("<table><tr><td>one</td><td><span><" + tag + ">a < b</" + tag +
+                              "></span></td><td><a href='/more'>more</a></td></tr>"
+                              "<tr><th>next</th></tr></table><p>after</p>");
+    const auto cells = dom::QuerySelectorAll(*doc, "tr > td");
+    ASSERT_EQ(cells.size(), 3u);
+    EXPECT_EQ(cells[1]->TextContent(), "a < b");
+    EXPECT_EQ(cells[2]->TextContent(), "more");
+    EXPECT_NE(dom::QuerySelector(*doc, "td > a"), nullptr);
+    EXPECT_NE(dom::QuerySelector(*doc, "tr > th"), nullptr);
+    EXPECT_NE(dom::QuerySelector(*doc, "body > p"), nullptr);
+  }
+}
+
+TEST(HtmlTest, CaptionRestoresTableModeAfterTextElement)
+{
+  const auto doc = ParseDoc("<table><caption><style>b{color:red}</style>Caption</caption>"
+                            "<tr><td>cell</td></tr></table>");
+  const auto* cell = dom::QuerySelector(*doc, "table > tbody > tr > td");
+  ASSERT_NE(cell, nullptr);
+  EXPECT_EQ(cell->TextContent(), "cell");
+}
+
 TEST(HtmlTest, TableWithTheadTbodyTfoot)
 {
   auto doc = ParseDoc("<table><thead><tr><th>H</th></tr></thead>"
@@ -1393,6 +1419,43 @@ std::unique_ptr<dom::DocumentFragment> ParseFragment(std::string_view html,
 {
   dom::Element context(context_tag);
   return Parser(html, context).ParseFragment();
+}
+
+TEST(HtmlTest, ReconsumesFinalCharactersAndPreservesTrailingLessThan)
+{
+  auto doc = ParseDoc("<body><p>left <3");
+  ASSERT_NE(Body(*doc), nullptr);
+  EXPECT_EQ(Body(*doc)->TextContent(), "left <3");
+  for (const std::string tag : {"div", "title", "style", "script"}) {
+    for (const std::string text : {"a <3", "a <", "a </3"}) {
+      const auto fragment = ParseFragment(text, tag);
+      EXPECT_EQ(fragment->TextContent(), text) << tag << " " << text;
+    }
+  }
+}
+
+TEST(HtmlTest, LongRunsPreserveReferencesQuotesAndRawTextBoundaries)
+{
+  const std::string run = std::string(8192, 'z') + "中文";
+  const auto doc =
+      ParseDoc("<body><p title='" + run + "&amp;1' data-v=\"" + run + "&quot;2\">" + run +
+               "\r\n&amp;" + run + std::string(1, '\0') + "end</p><script>" + run +
+               "<2 && a<!-- x -->" + run + "</script><style>" + run + " &amp; <2</style>");
+  const auto* p = dom::QuerySelector(*doc, "p");
+  const auto* script = dom::QuerySelector(*doc, "script");
+  const auto* style = dom::QuerySelector(*doc, "style");
+  ASSERT_NE(p, nullptr);
+  ASSERT_NE(script, nullptr);
+  ASSERT_NE(style, nullptr);
+  EXPECT_EQ(p->GetAttribute("title").value_or(""), run + "&1");
+  EXPECT_EQ(p->GetAttribute("data-v").value_or(""), run + "\"2");
+  EXPECT_EQ(p->TextContent(),
+            run + "\n&" + run +
+                "\xEF\xBF\xBD"
+                "end");
+  EXPECT_EQ(script->TextContent(), run + "<2 && a<!-- x -->" + run);
+  EXPECT_EQ(style->TextContent(), run + " &amp; <2");
+  EXPECT_EQ(ParseFragment(run + "&lt;3", "textarea")->TextContent(), run + "<3");
 }
 
 TEST(HtmlTest, FragmentTableContextBuildsRowAndCell)

@@ -8,40 +8,6 @@
       box.form_control_disabled = box.element->HasAttribute("disabled");
     }
 
-    // Average and maximum character width of |style|'s primary font, in CSS
-    // pixels -- the two numbers of §15.5.6's converting-a-character-width-to-
-    // pixels algorithm.  The standard leaves the character set behind them to
-    // the UA and browsers disagree widely (Firefox 156 measures a 13px average
-    // for a 13.33px field font, ~1em); this engine measures the printable ASCII
-    // range.  Without a font registry the monospace fallback model applies, so
-    // both values are the font size.
-    void
-    AverageAndMaxCharWidth(const style::ComputedStyle& style, float& average, float& widest) const
-    {
-      if (registry == nullptr) {
-        average = style.font_size;
-        widest = style.font_size;
-        return;
-      }
-      float total = 0;
-      float widest_char = 0;
-      int count = 0;
-      for (int code = 0x20; code <= 0x7E; ++code) {
-        const char c = static_cast<char>(code);
-        const float width = MeasureTextWidth(registry,
-                                             style.font_family,
-                                             style.font_weight,
-                                             style.font_italic,
-                                             std::string_view(&c, 1),
-                                             style.font_size);
-        total += width;
-        widest_char = std::max(widest_char, width);
-        ++count;
-      }
-      average = total / static_cast<float>(count);
-      widest = widest_char;
-    }
-
     // Lays out a form control as an atomic widget box.  <input>, <textarea> and
     // <select> reach this path; ClassifyFormControl says which widget it is.
     // Geometry follows WHATWG HTML §15.5 Widgets: a text-entry control takes its
@@ -68,9 +34,7 @@
         return nullptr;
       }
 
-      auto box = std::make_unique<LayoutBox>();
-      box->element = &element;
-      box->style = styles.StyleFor(element);
+      auto box = CreateElementBox(element);
       ResolveBoxEdges(*box, containing_width);
       SetFormControlState(*box, kind);
 
@@ -89,25 +53,19 @@
       // the engine's line box convention of 1.2 * font-size.
       const float line_h = std::max(1.0f, box->style.font_size * 1.2f);
 
-      float content_width = 0;
       float content_height = line_h;
-      // The text the control shows.  A widget that is drawn rather than written
-      // in (checkbox, radio, file control) shows no text run: its content
-      // belongs to the paint layer.  Range and colour well have no drawn
-      // innards in this engine yet, so they show the sanitized value as a text
-      // run (the slider/colour well chrome itself is still NOT IMPLEMENTED).
       std::string text;
+      float content_width =
+          ControlContentWidth(element, box->style, registry, kind, border_padding_w, &text);
       switch (kind) {
       case FormControlKind::kCheckbox:
       case FormControlKind::kRadio:
         // §15.5.10: a native box of its own size, with the tick / dot painted
         // inside it.  Stated as a border-box size (see form_control.h).
-        content_width = std::max(0.0f, kCheckboxBoxSize - border_padding_w);
         content_height = std::max(0.0f, kCheckboxBoxSize - border_padding_h);
         break;
       case FormControlKind::kRange:
         // §15.5.8: an inline-block slider; the track and thumb are painted.
-        content_width = std::max(0.0f, kRangeWidthEm * box->style.font_size - border_padding_w);
         content_height = std::max(0.0f, kRangeHeightEm * box->style.font_size - border_padding_h);
         // The value is clamped and step-aligned by the value sanitization
         // algorithm, so e.g. min=10 max=20 value=99 shows "20".
@@ -115,19 +73,12 @@
         break;
       case FormControlKind::kColor:
         // §15.5.9: a colour well, painted from the element's value.
-        content_width = std::max(0.0f, kColorWellWidth - border_padding_w);
         content_height = std::max(0.0f, kColorWellHeight - border_padding_h);
         // The sanitized simple colour ("#rrggbb", lowercase) is the visible
         // value until the colour well is painted.
         text = html::InputValue(element);
         break;
       case FormControlKind::kText: {
-        float average = 0;
-        float widest = 0;
-        AverageAndMaxCharWidth(box->style, average, widest);
-        // §15.5.6: (size - 1) * avg + max, with `size` defaulting to 20.
-        const int characters = FieldSizeAttribute(element, "size").value_or(kDefaultFieldSizeChars);
-        content_width = static_cast<float>(characters - 1) * average + widest;
         // The current (sanitized) value: an <input type=number value=abc>
         // reads as empty, a URL is trimmed, and so on.
         text = html::InputValue(element);
@@ -139,36 +90,12 @@
         break;
       }
       case FormControlKind::kTextArea: {
-        float average = 0;
-        float widest = 0;
-        AverageAndMaxCharWidth(box->style, average, widest);
-        // §15.5.17: effective width = character width (cols) * avg + scrollbar
-        // width; effective height = the block size of the `rows` lines.  The
-        // engine renders no scrollbars, so the scrollbar term is zero.
-        const int cols = FieldSizeAttribute(element, "cols").value_or(kDefaultTextAreaCols);
         const int rows = FieldSizeAttribute(element, "rows").value_or(kDefaultTextAreaRows);
-        content_width = static_cast<float>(cols) * average;
         content_height = static_cast<float>(rows) * box->style.line_height;
         text = CollapseWhitespace(element.TextContent());
         break;
       }
       case FormControlKind::kSelect: {
-        std::vector<const dom::Element*> options;
-        CollectOptions(element, options);
-        // §15.5.16: the inline size is the width of the select's labels.  The
-        // drop-down arrow's area is reserved here and painted by the paint
-        // layer -- the standard does not fix its size.
-        float labels = 0;
-        for (const dom::Element* option : options) {
-          labels = std::max(labels,
-                            MeasureTextWidth(registry,
-                                             box->style.font_family,
-                                             box->style.font_weight,
-                                             box->style.font_italic,
-                                             OptionLabel(*option),
-                                             box->style.font_size));
-        }
-        content_width = labels + kSelectArrowWidthEm * box->style.font_size;
         const std::optional<int> display_size = FieldSizeAttribute(element, "size");
         // A list box shows `size` rows, or four when the attribute is absent or
         // invalid; a drop-down box is one row (the popup itself is NOT
@@ -179,27 +106,10 @@
         const int rows =
             list_box ? display_size.value_or(kDefaultListBoxRows) : kDefaultSelectDisplaySize;
         content_height = static_cast<float>(rows) * box->style.line_height;
-        if (const dom::Element* shown = SelectedOption(options); shown != nullptr) {
-          text = OptionLabel(*shown);
-        }
         break;
       }
       case FormControlKind::kButton:
-        // §15.5.3 button layout: the box shrink-wraps its label.
-        text = ButtonLabel(element);
-        content_width = MeasureTextWidth(registry,
-                                         box->style.font_family,
-                                         box->style.font_weight,
-                                         box->style.font_italic,
-                                         text,
-                                         box->style.font_size);
-        break;
       case FormControlKind::kFile:
-        // §15.5.11: the selected filename(s) followed by the file selector
-        // button.  Nothing is selected without a file dialog, and the button
-        // (its implementation-defined "Choose file" text) is painted, so no text
-        // run is produced here.
-        content_width = std::max(0.0f, kFileWidthEm * box->style.font_size - border_padding_w);
         break;
       case FormControlKind::kNone:
       case FormControlKind::kHidden:
@@ -261,6 +171,15 @@
         run.visible = box->style.visibility != style::Visibility::kHidden;
         run.width = MeasureTextWidth(
             registry, run.font_family, run.font_weight, run.font_italic, run.text, run.font_size);
+        if (kind == FormControlKind::kButton) {
+          const float spare = std::max(0.0f, content_width - run.width);
+          if (box->style.text_align == style::TextAlign::kCenter) {
+            run.x += spare / 2;
+          } else if (box->style.text_align == style::TextAlign::kRight) {
+            run.x += spare;
+          }
+          run.y += std::max(0.0f, content_height - run.font_size) / 2;
+        }
         run.element = &element;
         Line line;
         line.height = line_h;

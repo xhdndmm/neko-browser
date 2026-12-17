@@ -4,6 +4,7 @@
 
 #include <array>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -14,6 +15,17 @@ namespace neko::image {
 // declaration followed by <svg, or directly with <svg, after optional
 // whitespace/BOM).
 bool IsSvg(std::string_view data);
+
+// Shared by replaced-element sizing and rasterization. A valid zero-area
+// viewBox disables rendering and has no intrinsic aspect ratio.
+struct SvgViewBox
+{
+  double x = 0;
+  double y = 0;
+  double width = 0;
+  double height = 0;
+};
+std::optional<SvgViewBox> ParseSvgViewBox(std::string_view text);
 
 // One edge of a glyph outline supplied by a SvgTextShaper, in pixels at the
 // requested pixel size, with the origin at the pen position on the baseline and

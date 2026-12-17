@@ -2,7 +2,7 @@
 //
 // Part of the dom_binding split (see binding/binding_internal.h): the Event
 // wrapper class and its opaque state helpers, the Event/CustomEvent
-// constructors and accessors, MutationObserver, the element global event
+// constructors and accessors, the element global event
 // handler attributes (onclick/oninput/...), and DefineEventPrototype.
 
 #include "binding_internal.h"
@@ -69,119 +69,6 @@ bool EventTypeOf(JSContext* ctx, JSValueConst value, std::string* out)
 bool IsEvent(JSValueConst value)
 {
   return UnwrapEvent(value) != nullptr;
-}
-
-int MutationObserverIndex(JSContext* ctx, JSValueConst value)
-{
-  JSValue index = JS_GetPropertyStr(ctx, value, "_nekoMutationObserver");
-  int32_t out = -1;
-  if (!JS_IsUndefined(index)) {
-    (void)JS_ToInt32(ctx, &out, index);
-  }
-  JS_FreeValue(ctx, index);
-  return out;
-}
-
-JSValue MutationObserverObserve(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
-{
-  Impl* impl = ImplFor(ctx, this_val);
-  const int index = MutationObserverIndex(ctx, this_val);
-  if (impl == nullptr || index < 0 || index >= static_cast<int>(impl->mutation_observers.size())) {
-    return JS_ThrowTypeError(ctx, "not a MutationObserver");
-  }
-  if (argc < 2) {
-    return JS_ThrowTypeError(ctx, "observe requires target and options");
-  }
-  dom::Node* target = UnwrapNode(ctx, argv[0]);
-  if (target == nullptr) {
-    return JS_ThrowTypeError(ctx, "observe target is not a Node");
-  }
-  auto read_flag = [&](const char* name) {
-    JSValue value = JS_GetPropertyStr(ctx, argv[1], name);
-    const int result = JS_ToBool(ctx, value);
-    JS_FreeValue(ctx, value);
-    return result > 0;
-  };
-  Impl::MutationObserver& observer = impl->mutation_observers[static_cast<std::size_t>(index)];
-  observer.target = target;
-  observer.child_list = read_flag("childList");
-  observer.attributes = read_flag("attributes");
-  observer.character_data = read_flag("characterData");
-  observer.subtree = read_flag("subtree");
-  if (!observer.child_list && !observer.attributes && !observer.character_data) {
-    return JS_ThrowTypeError(ctx, "observe options must enable a mutation type");
-  }
-  return JS_UNDEFINED;
-}
-
-JSValue MutationObserverDisconnect(JSContext* ctx,
-                                   JSValueConst this_val,
-                                   int /*argc*/,
-                                   JSValueConst* /*argv*/)
-{
-  Impl* impl = ImplFor(ctx, this_val);
-  const int index = MutationObserverIndex(ctx, this_val);
-  if (impl == nullptr || index < 0 || index >= static_cast<int>(impl->mutation_observers.size())) {
-    return JS_ThrowTypeError(ctx, "not a MutationObserver");
-  }
-  Impl::MutationObserver& observer = impl->mutation_observers[static_cast<std::size_t>(index)];
-  observer.target = nullptr;
-  observer.records.clear();
-  return JS_UNDEFINED;
-}
-
-JSValue MutationObserverTakeRecords(JSContext* ctx,
-                                    JSValueConst this_val,
-                                    int /*argc*/,
-                                    JSValueConst* /*argv*/)
-{
-  Impl* impl = ImplFor(ctx, this_val);
-  const int index = MutationObserverIndex(ctx, this_val);
-  if (impl == nullptr || index < 0 || index >= static_cast<int>(impl->mutation_observers.size())) {
-    return JS_ThrowTypeError(ctx, "not a MutationObserver");
-  }
-  Impl::MutationObserver& observer = impl->mutation_observers[static_cast<std::size_t>(index)];
-  JSValue records = JS_NewArray(ctx);
-  for (std::size_t i = 0; i < observer.records.size(); ++i) {
-    const Impl::MutationRecord& record = observer.records[i];
-    JSValue item = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, item, "type", JS_NewString(ctx, record.type.c_str()));
-    JS_SetPropertyStr(ctx, item, "target", impl->WrapNode(record.target));
-    JS_SetPropertyStr(
-        ctx,
-        item,
-        "attributeName",
-        record.attribute_name.empty() ? JS_NULL : JS_NewString(ctx, record.attribute_name.c_str()));
-    JSValue added = impl->MakeNodeArray(record.added_nodes);
-    JSValue removed = impl->MakeNodeArray(record.removed_nodes);
-    JS_SetPropertyStr(ctx, item, "addedNodes", added);
-    JS_SetPropertyStr(ctx, item, "removedNodes", removed);
-    JS_SetPropertyUint32(ctx, records, static_cast<uint32_t>(i), item);
-  }
-  observer.records.clear();
-  return records;
-}
-
-JSValue
-MutationObserverConstructor(JSContext* ctx, JSValueConst new_target, int argc, JSValueConst* argv)
-{
-  Impl* impl = ImplFor(ctx, JS_UNDEFINED);
-  if (impl == nullptr || argc < 1 || !JS_IsFunction(ctx, argv[0])) {
-    return JS_ThrowTypeError(ctx, "MutationObserver callback must be a function");
-  }
-  JSValue prototype = JS_GetPropertyStr(ctx, new_target, "prototype");
-  if (JS_IsException(prototype)) {
-    return prototype;
-  }
-  JSValue observer = JS_NewObjectProto(ctx, prototype);
-  JS_FreeValue(ctx, prototype);
-  const int index = static_cast<int>(impl->mutation_observers.size());
-  JS_SetPropertyStr(ctx, observer, "_nekoMutationObserver", JS_NewInt32(ctx, index));
-  Impl::MutationObserver state;
-  state.callback = JS_DupValue(ctx, argv[0]);
-  state.self = JS_DupValue(ctx, observer);
-  impl->mutation_observers.push_back(std::move(state));
-  return observer;
 }
 
 JSValue EventConstructor(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
@@ -837,7 +724,7 @@ void DomBinder::PerformFocusUpdate(dom::Element* previous, dom::Element* next)
 void EnsureEventClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_event_class_mutex);
-  JS_NewClassID(rt, &g_event_class_id);
+  EnsureNativeClassId(rt, g_event_class_id);
   // A reused JSRuntime address must not skip registration (see
   // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
   if (!JS_IsRegisteredClass(rt, g_event_class_id)) {

@@ -123,8 +123,7 @@ bool BrowserController::RunFormSubmission(Tab& tab,
         prepared.reset();
       } else {
         taken = PreparedFormSubmission();
-        if (!PrepareFormSubmissionData(document_url, *request.form, request.submitter,
-                                       &*taken)) {
+        if (!PrepareFormSubmissionData(document_url, *request.form, request.submitter, &*taken)) {
           return false;
         }
       }

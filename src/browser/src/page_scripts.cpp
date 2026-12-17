@@ -37,6 +37,24 @@
 #include <vector>
 
 namespace neko::browser {
+base::Result<network::HttpResponse>
+FetchScriptHop(const url::Url& url, const RequestContext& context, std::string_view cookie_header)
+{
+  const network::HeaderProvider provider = [&](const url::Url&) {
+    std::vector<network::HttpHeader> headers;
+    for (const auto& [name, value] : context.extra_headers)
+      headers.push_back({name, value});
+    if (context.send_credentials && !cookie_header.empty())
+      headers.push_back({"cookie", std::string(cookie_header)});
+    return headers;
+  };
+  if (context.method == "POST")
+    return network::HttpPost(url, context.body, context.content_type, 0, provider);
+  if (context.method == "GET")
+    return network::HttpGet(url, 0, provider);
+  return base::Err(base::Error::NotImplemented("unsupported script request method"));
+}
+
 namespace {
 
 bool HasHttpOnlyAttribute(std::string_view assignment)
@@ -59,70 +77,6 @@ bool HasHttpOnlyAttribute(std::string_view assignment)
     assignment.remove_prefix(separator + 1);
   }
   return false;
-}
-
-// Serializes an element's computed style as property -> resolved value
-// (kebab-case keys, px strings) for window.getComputedStyle().  Covers the
-// box model, fonts, text and layout-relevant properties the engine computes;
-// values are human-readable (StyleEngine's ToString forms).
-std::map<std::string, std::string> SerializeComputedStyle(const style::ComputedStyle& s)
-{
-  std::map<std::string, std::string> out;
-  const auto size = [](const std::optional<style::SizeSpec>& spec) {
-    return spec.has_value() ? style::ToString(spec.value()) : std::string("auto");
-  };
-  const auto size4 = [](const style::SizeSpec& a,
-                        const style::SizeSpec& b,
-                        const style::SizeSpec& c,
-                        const style::SizeSpec& d) {
-    return style::ToString(a) + " " + style::ToString(b) + " " + style::ToString(c) + " " +
-           style::ToString(d);
-  };
-  out["display"] = std::string(style::ToString(s.display));
-  out["position"] = std::string(style::ToString(s.position));
-  out["float"] = s.floating == style::Float::kLeft    ? "left"
-                 : s.floating == style::Float::kRight ? "right"
-                                                      : "none";
-  out["width"] = size(s.width);
-  out["height"] = size(s.height);
-  out["min-width"] = size(s.min_width);
-  out["max-width"] = size(s.max_width);
-  out["min-height"] = size(s.min_height);
-  out["max-height"] = size(s.max_height);
-  out["margin"] = size4(s.margin_top, s.margin_right, s.margin_bottom, s.margin_left);
-  out["padding"] = size4(s.padding_top, s.padding_right, s.padding_bottom, s.padding_left);
-  out["border-top-width"] = style::ToString(s.border_top);
-  out["border-right-width"] = style::ToString(s.border_right);
-  out["border-bottom-width"] = style::ToString(s.border_bottom);
-  out["border-left-width"] = style::ToString(s.border_left);
-  out["font-size"] = style::ToString(
-      style::SizeSpec{static_cast<float>(s.font_size), false, false, {}, false, false, false, {}});
-  out["font-family"] = s.font_family;
-  out["font-weight"] = std::to_string(s.font_weight);
-  out["line-height"] = std::to_string(s.line_height);
-  out["text-align"] = std::string(style::ToString(s.text_align));
-  out["color"] =
-      s.color.has_value() ? style::ToString(s.color.value()) : std::string("rgb(0, 0, 0)");
-  out["background-color"] = s.background_color.has_value()
-                                ? style::ToString(s.background_color.value())
-                                : std::string("rgba(0, 0, 0, 0)");
-  out["overflow"] = s.overflow == style::Overflow::kHidden   ? "hidden"
-                    : s.overflow == style::Overflow::kAuto   ? "auto"
-                    : s.overflow == style::Overflow::kScroll ? "scroll"
-                                                             : "visible";
-  out["white-space"] = s.white_space == style::WhiteSpace::kNowrap    ? "nowrap"
-                       : s.white_space == style::WhiteSpace::kPre     ? "pre"
-                       : s.white_space == style::WhiteSpace::kPreWrap ? "pre-wrap"
-                       : s.white_space == style::WhiteSpace::kPreLine ? "pre-line"
-                                                                      : "normal";
-  out["flex-direction"] = std::string(style::ToString(s.flex_direction));
-  out["flex-wrap"] = s.flex_wrap == style::FlexWrap::kWrap          ? "wrap"
-                     : s.flex_wrap == style::FlexWrap::kWrapReverse ? "wrap-reverse"
-                                                                    : "nowrap";
-  out["flex-grow"] = std::to_string(s.flex_grow);
-  out["flex-shrink"] = std::to_string(s.flex_shrink);
-  out["order"] = std::to_string(s.order);
-  return out;
 }
 
 // HTML §4.12.1.2 "script's character encoding" for an external classic
@@ -200,22 +154,13 @@ bool IsExecutableScriptType(const dom::Element& script)
       base::AsciiEqualsIgnoreCase(t, "importmap")) {
     return true; // handled by the module/import-map paths
   }
-  static constexpr std::string_view kJsTypes[] = {
-      "text/javascript",
-      "application/javascript",
-      "application/x-javascript",
-      "application/ecmascript",
-      "text/ecmascript",
-      "text/jscript",
-      "text/livescript",
-      "text/javascript1.x",
-  };
-  for (std::string_view js : kJsTypes) {
-    if (base::AsciiEqualsIgnoreCase(t, js)) {
-      return true;
-    }
-  }
-  return false;
+  return javascript::IsJavaScriptMimeTypeEssence(t);
+}
+
+bool UsesCredentials(const dom::Element& script)
+{
+  return base::AsciiEqualsIgnoreCase(script.GetAttribute("crossorigin").value_or(""),
+                                     "use-credentials");
 }
 
 // True when any element carries an event handler content attribute (onclick,
@@ -313,7 +258,7 @@ RunPageScripts(renderer::Page& page,
       return ns / 1000000;
     }
   };
-  // The page's own fetch()/XHR calls reach apis.fetch *after* RunPageScripts
+  // The page's own fetch()/XHR calls reach apis.request *after* RunPageScripts
   // returns (the binder outlives it), so anything that lambda touches must be
   // shared-owned: capturing a stack local by reference left a dangling reference,
   // and post-load fetches wrote into a dead frame (undefined behaviour).  |acc|
@@ -458,86 +403,46 @@ RunPageScripts(renderer::Page& page,
       return idb->GetAll(origin, db, store);
     };
   }
-  // Resolve relative URLs against the page's base URL.  Used by fetch() and
-  // window.location assignments.
+  // Only static script selection uses the initial base. The binder resolves
+  // dynamic references against its current URL, including history changes.
   const base::Result<url::Url> base = url::Url::Parse(base_url);
-  apis.resolve_url = [base](const std::string& raw) -> std::string {
-    const base::Result<url::Url> parsed =
-        base.has_value() ? url::Url::Parse(raw, base.value()) : url::Url::Parse(raw);
-    return parsed.has_value() ? parsed.value().Serialize() : std::string();
-  };
-  // XMLHttpRequest transport: same network path as external scripts (GET
-  // through the page fetcher, cookies included).  Non-GET methods are
-  // rejected until the transport grows method/body support.
-  if (fetch != nullptr) {
-    apis.xhr_request =
-        [fetch, page_site](const std::string& url,
-                           const std::string& method,
-                           const std::vector<std::pair<std::string, std::string>>& request_headers,
-                           const std::string& body) -> base::Result<javascript::FetchResponse> {
-      if (method != "GET" || !body.empty()) {
-        return base::Err(base::Error::InvalidArgument(
-            "XMLHttpRequest: only GET is supported by the current transport"));
-      }
-      const base::Result<url::Url> parsed = url::Url::Parse(url);
-      if (!parsed.has_value()) {
+  // The binding owns request policy. Each call corresponds to one exchange
+  // so that redirects cannot reuse cookies or authorization from a prior hop.
+  if (fetch) {
+    apis.request =
+        [fetch, page_site, elapsed_ns, acc_owner](
+            const javascript::FetchRequest& request) -> base::Result<javascript::FetchResponse> {
+      const auto parsed = url::Url::Parse(request.url);
+      if (!parsed)
         return base::Err(base::Error::InvalidArgument("invalid URL"));
-      }
-      // Request headers (the binder's Origin among them) now reach the wire.
+      if (request.method != "GET" && request.method != "POST")
+        return base::Err(base::Error::NotImplemented("unsupported script request method"));
       RequestContext context;
-      context.extra_headers = request_headers;
+      context.single_hop = true;
+      context.send_credentials = request.send_credentials;
       context.initiator_site = page_site;
-      const base::Result<network::HttpResponse> response = fetch(parsed.value(), context);
-      if (!response.has_value()) {
-        return base::Err(response.error());
+      context.extra_headers = request.headers;
+      context.method = request.method;
+      context.body = request.body;
+      for (const auto& [name, value] : request.headers) {
+        if (base::AsciiEqualsIgnoreCase(name, "content-type"))
+          context.content_type = value;
       }
-      javascript::FetchResponse out;
-      out.status = response.value().status_code;
-      out.status_text = response.value().reason;
-      out.final_url = response.value().final_url;
-      out.headers.reserve(response.value().headers.size());
-      for (const network::HttpHeader& header : response.value().headers) {
-        out.headers.emplace_back(header.name, header.value);
-      }
-      out.body = response.value().body;
-      return base::Ok(std::move(out));
-    };
-  }
-  if (fetch != nullptr) {
-    // Fetch through the same network path used for external scripts.  This is
-    // also the module loader's transport (Impl wires apis.fetch into
-    // ScriptEngine::SetModuleFetcher), and QuickJS calls it *synchronously* from
-    // inside EvaluateModule -- so this timer is what separates "waiting for
-    // module sources" from "compiling and running them" (see ScriptTimings).
-    apis.fetch = [fetch, page_site, elapsed_ns, acc_owner](
-                     const std::string& url,
-                     const std::vector<std::pair<std::string, std::string>>& extra_headers)
-        -> base::Result<javascript::FetchResponse> {
-      const base::Result<url::Url> parsed = url::Url::Parse(url);
-      if (!parsed.has_value()) {
-        return base::Err(base::Error::InvalidArgument("invalid URL"));
-      }
-      // Every caller lands here -- the module loader during evaluation and the
-      // page's own fetch() calls -- and each blocks the JS thread on the network.
       ++acc_owner->sync_fetch_calls;
       const auto fetch_start = std::chrono::steady_clock::now();
-      RequestContext context;
-      context.extra_headers = extra_headers;
-      context.initiator_site = page_site;
-      const base::Result<network::HttpResponse> response = fetch(parsed.value(), context);
+      auto response = fetch(parsed.value(), context);
       acc_owner->sync_fetch_ns += elapsed_ns(fetch_start);
-      if (!response.has_value()) {
+      if (!response)
         return base::Err(response.error());
-      }
+      auto& incoming = response.value();
       javascript::FetchResponse out;
-      out.status = response.value().status_code;
-      out.status_text = response.value().reason;
-      out.final_url = response.value().final_url;
-      out.headers.reserve(response.value().headers.size());
-      for (const network::HttpHeader& header : response.value().headers) {
-        out.headers.emplace_back(header.name, header.value);
-      }
-      out.body = response.value().body;
+      out.status = incoming.status_code;
+      out.status_text = std::move(incoming.reason);
+      out.final_url = std::move(incoming.final_url);
+      out.headers.reserve(incoming.headers.size());
+      for (auto& header : incoming.headers)
+        out.headers.emplace_back(std::move(header.name), std::move(header.value));
+      out.body = std::move(incoming.body);
       return base::Ok(std::move(out));
     };
   }
@@ -605,9 +510,17 @@ RunPageScripts(renderer::Page& page,
       return;
     }
     const bool is_module = IsModuleScript(script);
+    const bool external = script.HasAttribute("src");
+    const auto complete = [&](bool success) {
+      if (external) {
+        binder.QueueScriptCompletion(script, success);
+      } else {
+        binder.DispatchNonBubblingEvent(script, success ? "load" : "error");
+      }
+    };
     std::string filename = base_url;
     std::string source;
-    if (script.HasAttribute("src")) {
+    if (external) {
       const std::string src = std::string(script.GetAttribute("src").value_or(""));
       const base::Result<url::Url> document_base = url::Url::Parse(base_url);
       const base::Result<url::Url> target = document_base.has_value()
@@ -618,37 +531,40 @@ RunPageScripts(renderer::Page& page,
         if (error_sink) {
           error_sink("error", message);
         }
-        binder.DispatchNonBubblingEvent(script, "error");
+        complete(false);
       };
       if (!target.has_value()) {
         fail("script: cannot resolve src \"" + src + "\"");
         return;
       }
-      const std::string absolute = target.value().Serialize();
+      const std::string absolute = target.value().Serialize(/*include_fragment=*/is_module);
       if (!fetch) {
         fail("script: fetch failed for " + absolute + ": no script fetcher");
         return;
       }
-      // Same transport as parse-time external scripts: the page's cookies and
-      // request context, no extra headers (classic scripts are no-cors).
-      RequestContext internal_context;
-      internal_context.initiator_site = page_site;
-      const base::Result<network::HttpResponse> response = fetch(target.value(), internal_context);
-      if (!response.has_value()) {
-        fail("script: fetch failed for " + absolute + ": " + response.error().message());
-        return;
-      }
-      if (response.value().status_code >= 400) {
-        fail("script: HTTP " + std::to_string(response.value().status_code) + " for " + absolute);
-        return;
-      }
       if (is_module) {
-        // JavaScript modules are always UTF-8 (no charset attribute).
-        source = response.value().body;
+        auto response = binder.FetchModuleScript(absolute, UsesCredentials(script));
+        if (!response) {
+          fail("module script: fetch failed for " + absolute + ": " + response.error().message());
+          return;
+        }
+        source = std::move(response.value().body);
+        filename = std::move(response.value().final_url);
       } else {
+        RequestContext internal_context;
+        internal_context.initiator_site = page_site;
+        const auto response = fetch(target.value(), internal_context);
+        if (!response) {
+          fail("script: fetch failed for " + absolute + ": " + response.error().message());
+          return;
+        }
+        if (response.value().status_code >= 400) {
+          fail("script: HTTP " + std::to_string(response.value().status_code) + " for " + absolute);
+          return;
+        }
         source = DecodeExternalScript(script, response.value().body, document_charset);
+        filename = absolute;
       }
-      filename = absolute;
     } else {
       source = script.TextContent();
     }
@@ -666,11 +582,11 @@ RunPageScripts(renderer::Page& page,
         if (error_sink) {
           error_sink("error", "Uncaught [" + filename + "] " + result.error().message());
         }
-        binder.DispatchNonBubblingEvent(script, "error");
+        complete(false);
         binder.SetCurrentScript(previous);
         return;
       }
-      binder.DispatchNonBubblingEvent(script, "load");
+      complete(true);
       binder.SetCurrentScript(previous);
       return;
     }
@@ -689,11 +605,11 @@ RunPageScripts(renderer::Page& page,
       if (error_sink) {
         error_sink("error", "Uncaught [" + filename + "] " + result.error().message());
       }
-      binder.DispatchNonBubblingEvent(script, "error");
+      complete(false);
       binder.SetCurrentScript(previous);
       return;
     }
-    binder.DispatchNonBubblingEvent(script, "load");
+    complete(true);
     binder.SetCurrentScript(previous);
   };
 
@@ -701,11 +617,9 @@ RunPageScripts(renderer::Page& page,
   // pointers to the live tab state (worker thread).  back()/go() demand a
   // navigation to the target entry, recorded in out_navigation for the caller
   // to act on after the run (a full reload; no SPA no-reload traversal).
-  if (services.script_history != nullptr && services.script_history_index != nullptr &&
-      services.script_history_state != nullptr) {
+  if (services.script_history != nullptr && services.script_history_index != nullptr) {
     auto* history = services.script_history;
     auto* history_index = services.script_history_index;
-    auto* history_state = services.script_history_state;
     apis.history_push = [history, history_index](const std::string& url) {
       history->resize(*history_index + 1); // drop any forward entries
       history->push_back(url);
@@ -724,6 +638,8 @@ RunPageScripts(renderer::Page& page,
         out_navigation->url = (*history)[static_cast<std::size_t>(target)];
       }
     };
+  }
+  if (auto* history_state = services.script_history_state) {
     apis.history_state_get = [history_state]() { return *history_state; };
     apis.history_state_set = [history_state](const std::string& state) { *history_state = state; };
   }
@@ -762,16 +678,26 @@ RunPageScripts(renderer::Page& page,
   };
   apis.device_pixel_ratio = []() { return 1.0; };
 
+  // The page and DOM already belong to this script thread during a read.
+  // Keep the dirty notification for title, frame and late-resource handling.
+  apis.flush_layout = [&page](bool full, const std::vector<const dom::Element*>& roots) {
+    if (full)
+      page.ReapplyStyles();
+    else
+      page.ReapplyStylesFor(roots);
+  };
+
   // window.getComputedStyle(element): serialize the element's computed style
   // from the page's style engine (the engine keeps per-element styles after
   // ApplyStyles, which RunPageScripts re-runs after DOM mutations).
+  apis.layout_version = [&page] { return page.layout_version(); };
   apis.computed_style = [&page](const dom::Element* element) -> std::map<std::string, std::string> {
     style::ComputedStyle style;
     std::string tag_name;
     if (!page.TryGetComputedStyle(element, style, tag_name)) {
       return {};
     }
-    return SerializeComputedStyle(style);
+    return style::SerializeForCssom(style);
   };
 
   // Element layout geometry (getBoundingClientRect / offsetWidth etc): the
@@ -828,33 +754,7 @@ RunPageScripts(renderer::Page& page,
   {
     const auto* page_document = page.document();
     const std::size_t author_count = page.styles().author_sheets().size();
-    std::vector<std::string> external_hrefs;
-    {
-      std::function<void(const dom::Node&)> collect = [&](const dom::Node& n) {
-        for (dom::Node* c : n.ChildNodes()) {
-          if (c->node_type() == dom::NodeType::kElement) {
-            auto* el = static_cast<dom::Element*>(c);
-            if (el->tag_name() == "link") {
-              const auto rel = el->GetAttribute("rel");
-              if (rel.has_value() && *rel == "stylesheet") {
-                const auto href = el->GetAttribute("href");
-                if (href.has_value()) {
-                  const base::Result<url::Url> target = base.has_value()
-                                                            ? url::Url::Parse(*href, base.value())
-                                                            : url::Url::Parse(*href);
-                  external_hrefs.push_back(target.has_value() ? target.value().Serialize()
-                                                              : std::string(*href));
-                }
-              }
-            }
-            collect(*el);
-          }
-        }
-      };
-      if (page_document != nullptr) {
-        collect(*page_document);
-      }
-    }
+    // Linked sheet URLs are stored with the successful responses.
     auto collect_styles = [page_document](std::vector<dom::Element*>& out) {
       std::function<void(const dom::Node&)> walk = [&](const dom::Node& n) {
         for (dom::Node* c : n.ChildNodes()) {
@@ -874,16 +774,13 @@ RunPageScripts(renderer::Page& page,
     apis.stylesheet_count = [&page, author_count]() {
       return author_count + page.styles().external_sheets().size();
     };
-    // Copy the href list into the long-lived callback.  The local vector above
-    // belongs to RunPageScripts; capturing it by reference leaves a dangling
-    // reference as soon as this setup block exits.
-    apis.stylesheet_href = [author_count,
-                            external_hrefs = std::move(external_hrefs)](std::size_t index) {
+    apis.stylesheet_href = [&page, author_count](std::size_t index) {
       if (index < author_count) {
         return std::string();
       }
       const std::size_t external = index - author_count;
-      return external < external_hrefs.size() ? external_hrefs[external] : std::string();
+      const auto& sheets = page.styles().external_sheets();
+      return external < sheets.size() ? sheets[external].base_url : std::string();
     };
     apis.stylesheet_text = [&page, author_count](std::size_t index) {
       if (index < author_count) {
@@ -1086,9 +983,10 @@ RunPageScripts(renderer::Page& page,
       const bool prefetched_ready =
           prefetched_entry != prefetched.end() && prefetched_entry->second.valid();
       const auto fetch_start = std::chrono::steady_clock::now();
+      RequestContext context;
+      context.initiator_site = page_site;
       const base::Result<network::HttpResponse> response =
-          prefetched_ready ? prefetched_entry->second.get()
-                           : fetch(target.value(), /*extra_headers=*/{});
+          prefetched_ready ? prefetched_entry->second.get() : fetch(target.value(), context);
       ++acc.fetches;
       acc.fetch_ns += elapsed_ns(fetch_start);
       if (!response) {
@@ -1145,26 +1043,21 @@ RunPageScripts(renderer::Page& page,
         report_error("module script: cannot resolve src \"" + std::string(*src) + "\"");
         return;
       }
-      const std::string module_url = target.value().Serialize();
+      const std::string module_url = target.value().Serialize(/*include_fragment=*/true);
       if (!loaded_module_urls.insert(module_url).second) {
         return; // same-URL entry already evaluated
       }
-      // The entry fetch is part of the module segment, and is one of the
-      // synchronous fetches; |fetches| counts classic script bodies only.
-      ++acc.sync_fetch_calls;
-      const auto module_fetch_start = std::chrono::steady_clock::now();
-      RequestContext internal_context;
-      internal_context.initiator_site = page_site;
-      const auto response = fetch(target.value(), internal_context);
-      const long long entry_fetch_ns = elapsed_ns(module_fetch_start);
-      acc.modules_ns += entry_fetch_ns;
-      acc.sync_fetch_ns += entry_fetch_ns;
-      if (!response.has_value()) {
+      // The transport already records the synchronous wait for each hop.
+      const auto start = std::chrono::steady_clock::now();
+      const auto response = binder->FetchModuleScript(module_url, UsesCredentials(*script));
+      acc.modules_ns += elapsed_ns(start);
+      if (!response) {
         report_error("module script: fetch failed for " + module_url + ": " +
                      response.error().message());
+        binder->DispatchNonBubblingEvent(*script, "error");
         return;
       }
-      run_module_source(response.value().body, module_url);
+      run_module_source(response.value().body, response.value().final_url);
       return;
     }
     const std::string source = script->TextContent();

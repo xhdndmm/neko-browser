@@ -137,6 +137,9 @@ struct InlineItem
   float baseline_offset = 0; // baseline from this atomic box's top (for vertical-align)
   // For an inline-block atomic box: its inner block layout.
   std::unique_ptr<LayoutBox> block_box = nullptr;
+  // CSS Text 3 §5.1: the common ancestor controls soft wrapping between
+  // inline boxes. Unset means it is the block that owns this line.
+  std::optional<style::WhiteSpace> boundary_space = std::nullopt;
 };
 
 // An absolutely positioned child collected while laying out a parent's
@@ -385,6 +388,22 @@ float SpecToContent(const style::SizeSpec& spec,
   return resolved;
 }
 
+float ClampContentHeight(float height,
+                         const style::ComputedStyle& style,
+                         float border_padding,
+                         float percent_base)
+{
+  if (style.max_height && (!style.max_height->percent || percent_base > 0)) {
+    height = std::min(
+        height, SpecToContent(*style.max_height, percent_base, border_padding, style.box_sizing));
+  }
+  if (style.min_height && (!style.min_height->percent || percent_base > 0)) {
+    height = std::max(
+        height, SpecToContent(*style.min_height, percent_base, border_padding, style.box_sizing));
+  }
+  return std::max(0.0f, height);
+}
+
 // Border-box size that corresponds to a content-box size.
 [[maybe_unused]] float ContentToBox(float content, float borders_paddings)
 {
@@ -407,17 +426,16 @@ void CollectText(std::string_view text,
 // Percentages resolve against |containing_width| / |containing_height|; a
 // percentage height with an indefinite base (|containing_height| <= 0) is
 // treated as auto (CSS 2.2 §10.5), and the intrinsic ratio then carries it.
-// Defined after ParseNonNegativeInt; declared here for CollectInline.
+// |edges| supplies the resolved border and padding of a decorated box.
+// Plain inline images do not allocate a separate box.
 void ComputeReplacedSize(const style::ComputedStyle& style,
                          const dom::Element& element,
                          const image::Image* img,
                          float containing_width,
                          float containing_height,
                          float& out_w,
-                         float& out_h);
-
-// CollectInline is implemented as a Builder method (see BuildLayoutTree) so it
-// can lay out nested inline-blocks on demand; see the Builder struct below.
+                         float& out_h,
+                         const LayoutBox* edges);
 
 // Defined below; used by LayoutLines when placing an inline-block's inner box.
 void TranslateBox(LayoutBox& box, float dx, float dy);
@@ -752,7 +770,9 @@ void LayoutLines(std::vector<InlineItem>& items,
     if (item.atomic) {
       // Atomic inline box (<img> or inline-block): an indivisible box flowing
       // on the current line.
-      while (x + item.width > line_right) {
+      const auto space = item.boundary_space.value_or(container_style.white_space);
+      const bool may_wrap = space != style::WhiteSpace::kNowrap && space != style::WhiteSpace::kPre;
+      while (may_wrap && x + item.width > line_right) {
         const float prev_top = line_top;
         if (x > line_left) {
           flush_line();
@@ -908,14 +928,16 @@ struct IntrinsicWidths
 // Defined after MeasureContent; used here for the width attribute fallback.
 std::optional<std::int64_t> ParseNonNegativeInt(const dom::Element& element, std::string_view name);
 
-// Measures the min/max intrinsic content width of |element|, recursing through
-// the inline + block content model.  Replaced elements (img/input/...) use
-// their explicit CSS width, else the width presentational attribute, and zero
-// when neither applies (height-only replaced boxes keep their zero-width
-// contribution; they do not arise in the supported content).  Percentages,
-// floats and positioning are out of scope for this measurement.  Text is
-// measured through |registry| (real advances with per-character fallback)
-// when provided, else with the monospace fallback.
+// A widget contributes its natural content width to auto-sized ancestors.
+// Layout uses the same calculation with the resolved edges. It can also
+// reuse the selected option or button label for the text run.
+float ControlContentWidth(const dom::Element& element,
+                          const style::ComputedStyle& style,
+                          const graphics::FontRegistry* registry,
+                          FormControlKind kind,
+                          float border_padding,
+                          std::string* label = nullptr);
+
 // Horizontal space a box needs beyond its own content: its padding and border,
 // plus the marker gutter when it is a list item (the marker is drawn in a gutter
 // inside the item's content box).  Intrinsic-width bookkeeping must count this for
@@ -963,6 +985,29 @@ void ApplySpecifiedWidth(const style::ComputedStyle& style, IntrinsicWidths& wid
   }
 }
 
+// Intrinsic contributions are content-box sizes. Clamp against definite
+// constraints before adding margins and border/padding to the line once.
+void ClampIntrinsicWidth(const style::ComputedStyle& style, IntrinsicWidths& widths)
+{
+  const auto definite = [](const std::optional<style::SizeSpec>& spec) {
+    return spec && !spec->percent && !spec->is_calc && !spec->is_extremum;
+  };
+  if (definite(style.max_width)) {
+    const float limit =
+        SpecToContent(*style.max_width, 0, HorizontalBoxExtras(style), style.box_sizing);
+    widths.min = std::min(widths.min, limit);
+    widths.max = std::min(widths.max, limit);
+  }
+  if (definite(style.min_width)) {
+    const float limit =
+        SpecToContent(*style.min_width, 0, HorizontalBoxExtras(style), style.box_sizing);
+    widths.min = std::max(widths.min, limit);
+    widths.max = std::max(widths.max, limit);
+  }
+}
+
+// Measures intrinsic content widths. Percentage lengths are indefinite
+// here. Text uses the same advances and fallback fonts as line layout.
 IntrinsicWidths MeasureContent(const dom::Element& element,
                                const style::StyleEngine& styles,
                                const graphics::FontRegistry* registry)
@@ -988,6 +1033,12 @@ IntrinsicWidths MeasureContent(const dom::Element& element,
         w.min = w.max = specified;
       }
     } else if (!style.width.has_value()) {
+      if (element.tag_name() == "input" || element.tag_name() == "textarea" ||
+          element.tag_name() == "select") {
+        w.min = w.max = ControlContentWidth(
+            element, style, registry, ClassifyFormControl(element), HorizontalBoxExtras(style));
+        return w;
+      }
       if (const std::optional<std::int64_t> attr_w = ParseNonNegativeInt(element, "width");
           attr_w.has_value()) {
         // Presentational hint: a width attribute sizes the replaced box when
@@ -1278,6 +1329,9 @@ IntrinsicWidths MeasureContent(const dom::Element& element,
                           child_style.display == style::Display::kInlineFlex;
       IntrinsicWidths cw = MeasureContent(child_el, styles, registry);
       ApplySpecifiedWidth(child_style, cw, atomic);
+      if (atomic) {
+        ClampIntrinsicWidth(child_style, cw);
+      }
       line_min = std::max(line_min, cw.min + child_extras);
       line_max += cw.max + child_extras;
     }
@@ -1296,8 +1350,6 @@ struct CellInfo
   int colspan = 1;
   int rowspan = 1;
   bool grows_downward = false; // rowspan="0": spans to the end of the row group
-  float min_width = 0;
-  float max_width = 0;
   std::unique_ptr<LayoutBox> box;
 };
 
@@ -1449,6 +1501,103 @@ std::string ButtonLabel(const dom::Element& element)
   return {};
 }
 
+// Average and maximum character width of |style|'s primary font, in CSS
+// pixels -- the two numbers of §15.5.6's converting-a-character-width-to-
+// pixels algorithm.  The standard leaves the character set behind them to
+// the UA and browsers disagree widely (Firefox 156 measures a 13px average
+// for a 13.33px field font, ~1em); this engine measures the printable ASCII
+// range.  Without a font registry the monospace fallback model applies, so
+// both values are the font size.
+void AverageAndMaxCharWidth(const style::ComputedStyle& style,
+                            const graphics::FontRegistry* registry,
+                            float& average,
+                            float& widest)
+{
+  if (registry == nullptr) {
+    average = style.font_size;
+    widest = style.font_size;
+    return;
+  }
+  float total = 0;
+  float widest_char = 0;
+  int count = 0;
+  for (int code = 0x20; code <= 0x7E; ++code) {
+    const char c = static_cast<char>(code);
+    const float width = MeasureTextWidth(registry,
+                                         style.font_family,
+                                         style.font_weight,
+                                         style.font_italic,
+                                         std::string_view(&c, 1),
+                                         style.font_size);
+    total += width;
+    widest_char = std::max(widest_char, width);
+    ++count;
+  }
+  average = total / static_cast<float>(count);
+  widest = widest_char;
+}
+
+float ControlContentWidth(const dom::Element& element,
+                          const style::ComputedStyle& style,
+                          const graphics::FontRegistry* registry,
+                          FormControlKind kind,
+                          float border_padding,
+                          std::string* label)
+{
+  const auto measure = [&](std::string_view text) {
+    return MeasureTextWidth(
+        registry, style.font_family, style.font_weight, style.font_italic, text, style.font_size);
+  };
+  switch (kind) {
+  case FormControlKind::kText:
+  case FormControlKind::kTextArea: {
+    float average = 0;
+    float widest = 0;
+    AverageAndMaxCharWidth(style, registry, average, widest);
+    if (kind == FormControlKind::kTextArea) {
+      const int cols = FieldSizeAttribute(element, "cols").value_or(kDefaultTextAreaCols);
+      return static_cast<float>(cols) * average;
+    }
+    const int size = FieldSizeAttribute(element, "size").value_or(kDefaultFieldSizeChars);
+    return static_cast<float>(size - 1) * average + widest;
+  }
+  case FormControlKind::kSelect: {
+    std::vector<const dom::Element*> options;
+    CollectOptions(element, options);
+    float widest = 0;
+    for (const auto* option : options) {
+      widest = std::max(widest, measure(OptionLabel(*option)));
+    }
+    if (label != nullptr) {
+      if (const auto* selected = SelectedOption(options)) {
+        *label = OptionLabel(*selected);
+      }
+    }
+    return widest + kSelectArrowWidthEm * style.font_size;
+  }
+  case FormControlKind::kButton: {
+    auto text = ButtonLabel(element);
+    const float width = measure(text);
+    if (label != nullptr) {
+      *label = std::move(text);
+    }
+    return width;
+  }
+  case FormControlKind::kCheckbox:
+  case FormControlKind::kRadio:
+    return std::max(0.0f, kCheckboxBoxSize - border_padding);
+  case FormControlKind::kRange:
+    return std::max(0.0f, kRangeWidthEm * style.font_size - border_padding);
+  case FormControlKind::kColor:
+    return std::max(0.0f, kColorWellWidth - border_padding);
+  case FormControlKind::kFile:
+    return std::max(0.0f, kFileWidthEm * style.font_size - border_padding);
+  case FormControlKind::kNone:
+  case FormControlKind::kHidden:
+    return 0;
+  }
+}
+
 // <input type="password"> renders its value as U+2022 bullets (WHATWG
 // §15.5.6), one per UTF-8 code point -- a CJK character masks to one bullet,
 // not one per continuation byte.  The placeholder is never masked (browsers
@@ -1489,15 +1638,19 @@ void ComputeReplacedSize(const style::ComputedStyle& style,
                          float containing_width,
                          float containing_height,
                          float& out_w,
-                         float& out_h)
+                         float& out_h,
+                         const LayoutBox* edges)
 {
   // Intrinsic size: the decoded frame when available; <video>/<canvas>/<svg>
   // without one fall back to the CSS default replaced size 300x150 (an svg's
   // width/height attributes are handled below as presentational hints).
   float intrinsic_w = img != nullptr ? static_cast<float>(img->width) : 0.0f;
   float intrinsic_h = img != nullptr ? static_cast<float>(img->height) : 0.0f;
-  if (img == nullptr && (element.tag_name() == "video" || element.tag_name() == "canvas" ||
-                         element.tag_name() == "svg")) {
+  // An inline SVG bitmap is an output of the previous layout. It must
+  // never become the intrinsic size when the containing block changes.
+  const bool svg = element.tag_name() == "svg";
+  if (svg ||
+      (img == nullptr && (element.tag_name() == "video" || element.tag_name() == "canvas"))) {
     intrinsic_w = 300;
     intrinsic_h = 150;
   }
@@ -1510,34 +1663,85 @@ void ComputeReplacedSize(const style::ComputedStyle& style,
   // rendered picture stretched).  A percentage HEIGHT against an INDEFINITE
   // containing block height (|containing_height| <= 0) is auto per CSS 2.2
   // §10.5 -- it falls through and the ratio carries it.
+  const float extras_w = edges == nullptr ? 0
+                                          : edges->border_left + edges->border_right +
+                                                edges->padding_left + edges->padding_right;
+  const float extras_h = edges == nullptr ? 0
+                                          : edges->border_top + edges->border_bottom +
+                                                edges->padding_top + edges->padding_bottom;
+  const auto content_width = [&](const style::SizeSpec& width) {
+    return SpecToContent(width, containing_width, extras_w, style.box_sizing);
+  };
   std::optional<float> spec_w;
   std::optional<float> spec_h;
   if (style.width.has_value()) {
-    spec_w = ResolveSize(style.width.value(), containing_width);
+    spec_w = content_width(*style.width);
   } else if (const std::optional<std::int64_t> attr = ParseNonNegativeInt(element, "width")) {
     spec_w = static_cast<float>(attr.value());
+    if (style.box_sizing == style::BoxSizing::kBorderBox) {
+      spec_w = std::max(0.0f, *spec_w - extras_w);
+    }
   }
   if (style.height.has_value()) {
     const style::SizeSpec& height = style.height.value();
     if (!height.percent || containing_height > 0) {
-      spec_h = ResolveSize(height, height.percent ? containing_height : containing_width);
+      spec_h = SpecToContent(height,
+                             height.percent ? containing_height : containing_width,
+                             extras_h,
+                             style.box_sizing);
     }
   } else if (const std::optional<std::int64_t> attr = ParseNonNegativeInt(element, "height")) {
     spec_h = static_cast<float>(attr.value());
+    if (style.box_sizing == style::BoxSizing::kBorderBox) {
+      spec_h = std::max(0.0f, *spec_h - extras_h);
+    }
   }
 
-  if (spec_w.has_value() && spec_h.has_value()) {
-    out_w = spec_w.value();
-    out_h = spec_h.value();
-  } else if (spec_w.has_value()) {
-    out_w = spec_w.value();
-    out_h = intrinsic_w > 0 ? out_w * intrinsic_h / intrinsic_w : 0.0f;
-  } else if (spec_h.has_value()) {
-    out_h = spec_h.value();
-    out_w = intrinsic_h > 0 ? out_h * intrinsic_w / intrinsic_h : 0.0f;
-  } else {
-    out_w = intrinsic_w;
-    out_h = intrinsic_h;
+  // CSS 2.2 §§10.4, 10.7. Apply the constraints before deriving an auto
+  // dimension. Clamping the outer block afterwards leaves inline images
+  // unconstrained and distorts block images. Minimums take precedence.
+  const auto clamp_width = [&](float width) {
+    if (style.max_width) {
+      width = std::min(width, content_width(*style.max_width));
+    }
+    if (style.min_width) {
+      width = std::max(width, content_width(*style.min_width));
+    }
+    return std::max(0.0f, width);
+  };
+  const auto clamp_height = [&](float height) {
+    return ClampContentHeight(height, style, extras_h, containing_height);
+  };
+  // SVG 2 §8.12 and CSS 2.2 §10.3.2: a viewBox supplies a ratio, not
+  // pixel dimensions. With both axes auto, use the available content
+  // width in the containing block and transfer it through that ratio.
+  double ratio =
+      intrinsic_h > 0 ? static_cast<double>(intrinsic_w) / static_cast<double>(intrinsic_h) : 0;
+  if (svg && (!spec_w || !spec_h)) {
+    const auto view = image::ParseSvgViewBox(element.GetAttribute("viewBox").value_or(""));
+    if (view && view->width > 0 && view->height > 0) {
+      ratio = view->width / view->height;
+      intrinsic_w = std::max(0.0f,
+                             containing_width - ResolveSize(style.margin_left, containing_width) -
+                                 ResolveSize(style.margin_right, containing_width) - extras_w);
+    }
+  }
+  out_w = clamp_width(spec_w.value_or(intrinsic_w));
+  out_h = clamp_height(spec_h.value_or(intrinsic_h));
+  if (!(ratio > 0) || !std::isfinite(ratio)) {
+    return;
+  }
+  // Clamp dimensions derived from untrusted, arbitrarily small SVG units
+  // before narrowing them to layout coordinates.
+  const auto transfer = [svg](double length) {
+    return static_cast<float>(svg ? std::min(1'000'000.0, length) : length);
+  };
+  if (!spec_h) {
+    out_h = clamp_height(transfer(static_cast<double>(out_w) / ratio));
+  }
+  if (!spec_w) {
+    // Both auto: a tighter height constraint also limits the width.
+    out_w = clamp_width(transfer(static_cast<double>(out_h) * ratio));
   }
 }
 
@@ -1571,55 +1775,126 @@ void TranslateBox(LayoutBox& box, float dx, float dy)
   }
 }
 
-// Resolves per-column content widths for a table.  Columns carrying a cell
-// with an explicit width are fixed; the remaining table width is distributed
-// across auto columns proportionally to their measured max-content width.
-std::vector<float>
-ComputeColumnWidths(const std::vector<CellInfo>& cells, int ncols, float table_width)
+// CSS Tables 3 §3.8–3.9 (auto layout, single-column constraints). All
+// contributions and assigned widths are measured to the cell border edge.
+struct TableColumn
 {
-  const std::size_t n = static_cast<std::size_t>(std::max(ncols, 0));
-  std::vector<float> fixed(n, -1.0f);
-  std::vector<float> auto_max(n, 0.0f);
-  for (const CellInfo& cell : cells) {
-    if (cell.colspan != 1) {
-      continue; // a spanning cell's width is the sum of its columns
-    }
-    const std::size_t c = static_cast<std::size_t>(cell.col);
-    if (cell.style.width.has_value()) {
-      const float border_padding = ResolveSize(cell.style.border_left, table_width) +
-                                   ResolveSize(cell.style.border_right, table_width) +
-                                   ResolveSize(cell.style.padding_left, table_width) +
-                                   ResolveSize(cell.style.padding_right, table_width);
-      const float w = SpecToContent(
-          cell.style.width.value(), table_width, border_padding, cell.style.box_sizing);
-      fixed[c] = std::max(fixed[c], w);
-    } else {
-      auto_max[c] = std::max(auto_max[c], cell.max_width);
-    }
-  }
-  float fixed_sum = 0;
-  for (const float w : fixed) {
-    if (w >= 0) {
-      fixed_sum += w;
+  float minimum = 0;
+  float preferred = 0;
+  float percent = 0;
+  bool constrained = false;
+  bool has_cell = false;
+};
+
+IntrinsicWidths MeasureTableGrid(std::vector<TableColumn>& columns, float available)
+{
+  IntrinsicWidths grid;
+  float percent = 0;
+  float other = 0;
+  for (TableColumn& column : columns) {
+    // In LTR order percentages may claim at most the unclaimed fraction.
+    column.percent = std::min(column.percent, 100.0f - percent);
+    percent += column.percent;
+    grid.min += column.minimum;
+    grid.max += column.preferred;
+    if (column.percent == 0) {
+      other += column.preferred;
     }
   }
-  const float remainder = std::max(0.0f, table_width - fixed_sum);
-  float auto_total = 0;
-  std::size_t auto_count = 0;
-  for (std::size_t c = 0; c < n; ++c) {
-    if (fixed[c] < 0) {
-      auto_total += auto_max[c];
-      ++auto_count;
+  // A percentage is a constraint on the table's own shrink-to-fit size
+  // (CSS 2.2 §17.5.2.2). Leave enough room for each percentage column and
+  // the remaining columns together, up to the available space.
+  if (percent > 0) {
+    for (const TableColumn& column : columns) {
+      if (column.percent > 0) {
+        grid.max = std::max(grid.max, std::min(available, column.preferred * 100 / column.percent));
+      }
+    }
+    if (other > 0) {
+      const float needed = percent < 100 ? other * 100 / (100 - percent) : available;
+      grid.max = std::max(grid.max, std::min(available, needed));
     }
   }
-  std::vector<float> widths(n, 0.0f);
-  for (std::size_t c = 0; c < n; ++c) {
-    if (fixed[c] >= 0) {
-      widths[c] = fixed[c];
-    } else if (auto_count > 0) {
-      widths[c] = auto_total > 0 ? remainder * auto_max[c] / auto_total
-                                 : remainder / static_cast<float>(auto_count);
+  return grid;
+}
+
+std::vector<float> ComputeColumnWidths(const std::vector<TableColumn>& columns, float table_width)
+{
+  std::vector<float> widths;
+  widths.reserve(columns.size());
+  float remaining = table_width;
+  for (const TableColumn& column : columns) {
+    widths.push_back(column.minimum);
+    remaining -= column.minimum;
+  }
+
+  // Interpolate between successive sizing guesses, starting at min-content.
+  // Each step only increases one group. This keeps a percentage request
+  // from consuming another column's unbreakable content on narrow screens.
+  enum class Group
+  {
+    kPercent,
+    kSpecified,
+    kAuto
+  };
+  const auto group = [](const TableColumn& column) {
+    if (column.percent > 0) {
+      return Group::kPercent;
     }
+    return column.constrained ? Group::kSpecified : Group::kAuto;
+  };
+  const auto increase = [table_width](const TableColumn& column) {
+    const float target = column.percent > 0 ? table_width * column.percent / 100 : column.preferred;
+    return std::max(0.0f, target - column.minimum);
+  };
+  for (const Group step : {Group::kPercent, Group::kSpecified, Group::kAuto}) {
+    if (remaining <= 0) {
+      return widths;
+    }
+    float total = 0;
+    for (const TableColumn& column : columns) {
+      if (group(column) == step) {
+        total += increase(column);
+      }
+    }
+    if (total > 0) {
+      const float fraction = std::min(1.0f, remaining / total);
+      for (std::size_t i = 0; i < columns.size(); ++i) {
+        if (group(columns[i]) == step) {
+          widths[i] += increase(columns[i]) * fraction;
+        }
+      }
+      remaining -= total;
+    }
+  }
+
+  // Distribute any excess by preferred size (or evenly for empty cells).
+  // Columns created solely by a spanning cell are the last fallback.
+  if (remaining > 0 && !columns.empty()) {
+    for (const Group step : {Group::kAuto, Group::kSpecified, Group::kPercent}) {
+      float total = 0;
+      std::size_t count = 0;
+      const auto weight = [step](const TableColumn& column) {
+        return step == Group::kPercent ? column.percent : column.preferred;
+      };
+      for (const TableColumn& column : columns) {
+        if (column.has_cell && group(column) == step) {
+          total += weight(column);
+          ++count;
+        }
+      }
+      if (count == 0) {
+        continue;
+      }
+      for (std::size_t i = 0; i < columns.size(); ++i) {
+        if (columns[i].has_cell && group(columns[i]) == step) {
+          widths[i] += remaining *
+                       (total > 0 ? weight(columns[i]) / total : 1.0f / static_cast<float>(count));
+        }
+      }
+      return widths;
+    }
+    std::fill(widths.begin(), widths.end(), remaining / static_cast<float>(columns.size()));
   }
   return widths;
 }

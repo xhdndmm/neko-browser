@@ -76,6 +76,9 @@ public:
     }
     network::HttpResponse response;
     response.status_code = 200;
+    // The script fixture models a server delivering JavaScript resources.
+    if (url.path().ends_with(".js"))
+      response.headers.push_back({"content-type", "text/javascript"});
     response.body = answer.body;
     return base::Ok(std::move(response));
   }
@@ -148,6 +151,188 @@ std::shared_ptr<javascript::DomBinder> RunScripts(renderer::Page& page,
       {},
       nullptr,
       timings);
+}
+
+TEST(PageScriptsTest, InlinePriorityParticipatesInLiveCascade)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(0);
+  base::ThreadPool pool(2);
+  auto binder = RunScripts(page,
+                           R"HTML(
+    <html><head><style>#item { color: green !important; }</style></head><body>
+    <div id="item"></div><script>
+      const el = document.getElementById('item');
+      const computed = getComputedStyle(el);
+      el.style.color = 'red';
+      const values = [computed.color];
+      el.style.setProperty('color', 'red', 'important');
+      values.push(computed.color,el.style.getPropertyPriority('color'));
+      el.style.removeProperty('color');
+      values.push(computed.color,computed.getPropertyPriority('color'));
+    </script></body></html>
+  )HTML",
+                           recorder,
+                           pool);
+  ASSERT_NE(binder, nullptr);
+  const auto result = binder->Evaluate("values.join('|')");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "rgb(0, 128, 0)|rgb(255, 0, 0)|important|rgb(0, 128, 0)|");
+}
+
+TEST(PageScriptsTest, ComputedStyleSerializesCssValuesAndInheritedVariables)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(0);
+  base::ThreadPool pool(2);
+  auto binder = RunScripts(page,
+                           R"HTML(
+    <html><head><style>
+      .theme { --Token: #102030; --token: red; color: var(--Token); }
+      #item { width:91.5px; margin:2px 4px; padding:1px 3px 5px; font-size:12px;
+              line-height:16px; opacity:0.25; background-color:rgba(5,6,7,0.5);
+              position:relative;top:8px;box-sizing:border-box; z-index:3; }
+    </style></head><body><div id="item"></div>
+    <script>
+      const el = document.getElementById('item');
+      const view = getComputedStyle(el);
+      document.body.className='theme';
+      const values = [view.color,view.backgroundColor,view.width,view.margin,view.marginLeft,
+        view.padding,view.paddingBottom,view.fontSize,view.lineHeight,view.opacity,
+        view.boxSizing,view.zIndex,view.top,view.getPropertyValue('--Token'),view.getPropertyValue('--token')];
+      el.style.backgroundColor = '#ff0000';
+      values.push(view.backgroundColor);
+    </script></body></html>
+  )HTML",
+                           recorder,
+                           pool);
+  ASSERT_NE(binder, nullptr);
+  const auto result = binder->Evaluate("values.join('|')");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "rgb(16, 32, 48)|rgba(5, 6, 7, 0.5)|91.5px|2px 4px|4px|1px 3px 5px|5px|12px|16px|"
+            "0.25|border-box|3|8px|#102030|red|rgb(255, 0, 0)");
+}
+
+TEST(PageScriptsTest, ComputedStyleTracksConnectedDetachedAndReinsertedNodes)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(0);
+  base::ThreadPool pool(2);
+  auto binder = RunScripts(page,
+                           R"HTML(
+    <html><head><style>.hide { display:none; }</style></head><body>
+    <div id="item"></div><script>
+      const el=document.getElementById('item'), view=getComputedStyle(el);
+      const changes=[view.display];
+      el.className='hide';
+      changes.push(view.getPropertyValue('display'));
+      el.remove();
+      changes.push(view.display);
+      el.style.display='inline';
+      document.body.appendChild(el);
+      changes.push(view.display);
+    </script></body></html>
+  )HTML",
+                           recorder,
+                           pool);
+  ASSERT_NE(binder, nullptr);
+  const auto result = binder->Evaluate("changes.join('|')");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(), "block|none||inline");
+}
+
+TEST(PageScriptsTest, StyleAndGeometryReadsObserveEarlierWritesInTheSameScript)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(0);
+  base::ThreadPool pool(2);
+  auto binder = RunScripts(page,
+                           R"HTML(
+    <html><head><style>.collapsed #box { display: none; }</style></head>
+    <body><main id="wrap"><div id="box" style="width:30px;height:20px"></div></main>
+    <script>
+      const wrap=document.getElementById('wrap'), box=document.getElementById('box');
+      const sizes = [box.offsetWidth];
+      box.style.width='91px';
+      sizes.push(box.offsetWidth, box.getBoundingClientRect().width);
+      wrap.className='collapsed';
+      sizes.push(getComputedStyle(box).display, box.clientWidth);
+      wrap.className='';
+      const child=document.createElement('div');
+      child.style.width='42px'; child.style.height='17px'; wrap.append(child);
+      sizes.push(child.offsetWidth,child.clientHeight,box.offsetWidth);
+      child.remove();
+      sizes.push(child.offsetWidth);
+    </script></body></html>
+  )HTML",
+                           recorder,
+                           pool);
+  ASSERT_NE(binder, nullptr);
+  const auto values = binder->Evaluate("sizes.join('|')");
+  ASSERT_TRUE(values.has_value());
+  EXPECT_EQ(values.value().ToString().value(), "30|91|91|none|0|42|17|91|0");
+}
+
+TEST(PageScriptsTest, RelativeRoutesAndResourcesFollowTheLatestDocumentUrl)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(1);
+  base::ThreadPool pool(2);
+  auto binder = RunScripts(page,
+                           R"HTML(
+    <html><body><a id="go" href="detail">Details</a>
+    <script>
+      const link = document.getElementById('go');
+      const routes = [link.href];
+      history.pushState({}, '', '/store/items/page');
+      routes.push(link.href);
+      history.replaceState({}, '', 'other?q=two words#step');
+      history.replaceState({}, '', undefined);
+      routes.push(document.URL, link.baseURI === location.href);
+      link.href = '';
+      routes.push(link.href);
+      fetch('../api#client').then(r => routes.push(r.url));
+    </script></body></html>
+  )HTML",
+                           recorder,
+                           pool);
+  ASSERT_NE(binder, nullptr);
+  const auto result = binder->Evaluate("routes.join('|')");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "https://example.test/detail|https://example.test/store/items/detail|"
+            "https://example.test/store/items/other?q=two%20words#step|true|"
+            "https://example.test/store/items/other?q=two%20words|https://example.test/store/api");
+  EXPECT_EQ(recorder.urls(), std::vector<std::string>{"https://example.test/store/api"});
+}
+
+TEST(PageScriptsTest, ClientRoutingFragmentsStayInLinksAndOutOfFetch)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(1);
+  base::ThreadPool pool(2);
+  auto binder = RunScripts(page,
+                           R"HTML(
+    <html><body><a id="go" href="/view#tab?client=ok">View</a>
+    <script>
+      const link = document.getElementById('go');
+      const parts = [link.href, link.search, link.hash];
+      history.pushState({}, '', link.href);
+      parts.push(location.search, location.hash, location.href);
+      fetch('/resource?q=yes#tab?client=local').then(r => parts.push(r.url));
+    </script></body></html>
+  )HTML",
+                           recorder,
+                           pool);
+  ASSERT_NE(binder, nullptr);
+  const auto result = binder->Evaluate("parts.join('|')");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "https://example.test/view#tab?client=ok||#tab?client=ok||#tab?client=ok|"
+            "https://example.test/view#tab?client=ok|https://example.test/resource?q=yes");
+  EXPECT_EQ(recorder.urls(), std::vector<std::string>{"https://example.test/resource?q=yes"});
 }
 
 TEST(PageScriptsTest, FetchesExternalScriptsInParallelAndExecutesInDocumentOrder)
@@ -378,6 +563,174 @@ TEST(PageScriptsTest, RecordsScriptPhaseSegments)
 // The module segment is ~85% of the script phase on a real site, so it must be
 // covered: a module script must land in |modules| and in neither of the classic
 // segments, which is exactly the boundary the split claims.
+TEST(PageScriptsTest, ModuleEntriesAndImportsRequireSuccessCorsAndJavascriptMimeType)
+{
+  renderer::Page page;
+  base::ThreadPool pool(2);
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <html><head><title>safe</title>
+    <script type="module" src="https://other.test/no-grant"></script>
+    <script type="module" src="/failed"></script>
+    <script type="module" src="/wrong-type"></script>
+    <script type="module" src="/no-type"></script>
+    <script type="module">import '/not-js';</script>
+    <script type="module" src="https://other.test/ok"></script>
+    <script>
+      const dynamic = document.createElement('script');
+      dynamic.type = 'module';
+      dynamic.src = 'https://other.test/dynamic';
+      dynamic.onerror = () => window.dynamicError = true;
+      document.head.appendChild(dynamic);
+    </script>
+    </head></html>
+  )HTML")
+                  .has_value());
+  int cross_requests = 0;
+  auto binder = RunPageScripts(
+      page,
+      "https://page.test/app/",
+      [&](const url::Url& url, const RequestContext& context) {
+        network::HttpResponse response;
+        response.status_code = url.path() == "/failed" ? 404 : 200;
+        const bool wrong_type = url.path() == "/wrong-type" || url.path() == "/not-js";
+        if (url.path() != "/no-type")
+          response.headers.push_back(
+              {"content-type", wrong_type ? "text/plain" : "Text/JavaScript; charset=UTF-8"});
+        if (url.host() == "other.test") {
+          ++cross_requests;
+          EXPECT_FALSE(context.send_credentials);
+          EXPECT_TRUE(context.single_hop);
+          EXPECT_EQ(
+              context.extra_headers,
+              (std::vector<std::pair<std::string, std::string>>{{"origin", "https://page.test"}}));
+        }
+        if (url.path() == "/ok") {
+          response.headers.push_back({"Access-Control-Allow-Origin", "*"});
+          response.body = "document.title += '-ok';";
+        } else {
+          response.body = "document.title += '-unexpected';";
+        }
+        return base::Ok(std::move(response));
+      },
+      {},
+      pool);
+  ASSERT_NE(binder, nullptr);
+  (void)binder->RunPendingTimers();
+  EXPECT_EQ(cross_requests, 3);
+  EXPECT_EQ(page.document()->Title(), "safe-ok");
+  auto rejected = binder->Evaluate("window.dynamicError === true");
+  ASSERT_TRUE(rejected.has_value());
+  EXPECT_TRUE(rejected.value().ToBoolean().value_or(false));
+}
+
+TEST(PageScriptsTest, ImportedModuleRetainsCacheKeyAndUsesRedirectedBase)
+{
+  renderer::Page page;
+  base::ThreadPool pool(2);
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <script type="module">
+      import { value } from '/lib';
+      const same = await import('/lib');
+      document.title = same.value === value ? value : 'different';
+    </script>
+  )HTML")
+                  .has_value());
+  std::vector<std::string> paths;
+  auto binder = RunPageScripts(
+      page,
+      "https://page.test/app/",
+      [&](const url::Url& target, const RequestContext&) {
+        paths.push_back(target.path());
+        network::HttpResponse response;
+        response.status_code = 200;
+        response.headers = {{"content-type", "application/javascript"}};
+        if (target.path() == "/lib") {
+          response.status_code = 302;
+          response.headers = {{"location", "/assets/mod.js"}};
+        } else if (target.path() == "/assets/mod.js") {
+          response.body = "import { text } from './child.js'; export const value = text + ':' + "
+                          "import.meta.url;";
+        } else if (target.path() == "/assets/child.js") {
+          response.body = "export const text = 'ok';";
+        } else {
+          response.status_code = 404;
+        }
+        return base::Ok(std::move(response));
+      },
+      {},
+      pool);
+  ASSERT_NE(binder, nullptr);
+  EXPECT_EQ(page.document()->Title(), "ok:https://page.test/assets/mod.js");
+  EXPECT_EQ(paths, (std::vector<std::string>{"/lib", "/assets/mod.js", "/assets/child.js"}));
+}
+
+TEST(PageScriptsTest, ModuleFragmentsAreDistinctWithoutReachingTransport)
+{
+  renderer::Page page;
+  base::ThreadPool pool(2);
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <script type=module>
+      import {id as a} from './lib.js#one';
+      import {id as b} from './lib.js#two';
+      import {id as again} from 'https://PAGE.test:443/dir/../lib.js#one';
+      document.title = [a,b,again].join(',');
+    </script>
+  )HTML")
+                  .has_value());
+  int calls = 0;
+  auto binder = RunPageScripts(
+      page,
+      "https://page.test/",
+      [&](const url::Url& target, const RequestContext&) {
+        ++calls;
+        EXPECT_FALSE(target.has_fragment());
+        EXPECT_EQ(target.path(), "/lib.js");
+        network::HttpResponse response;
+        response.status_code = 200;
+        response.headers = {{"content-type", "text/javascript"}};
+        response.body = "export const id = import.meta.url.split('#')[1];";
+        return base::Ok(std::move(response));
+      },
+      {},
+      pool);
+  ASSERT_NE(binder, nullptr);
+  EXPECT_EQ(page.document()->Title(), "one,two,one");
+  EXPECT_EQ(calls, 2);
+}
+
+TEST(PageScriptsTest, RedirectedModuleResolvesImportsAndMetaUrlAtDestination)
+{
+  renderer::Page page;
+  base::ThreadPool pool(2);
+  ASSERT_TRUE(
+      page.LoadHtml("<title>before</title><script type=module src='/m'></script>").has_value());
+  auto binder = RunPageScripts(
+      page,
+      "https://page.test/app/",
+      [](const url::Url& url, const RequestContext&) {
+        network::HttpResponse response;
+        if (url.path() == "/m") {
+          response.status_code = 302;
+          response.headers = {{"location", "/dir/entry.js"}};
+        } else {
+          response.status_code = 200;
+          response.headers = {{"content-type", "application/javascript"}};
+          if (url.path() == "/dir/entry.js")
+            response.body =
+                "import {name} from './dep.js'; document.title = import.meta.url + ':' + name;";
+          else if (url.path() == "/dir/dep.js")
+            response.body = "export const name = 'dep';";
+          else
+            ADD_FAILURE() << url.Serialize();
+        }
+        return base::Ok(std::move(response));
+      },
+      {},
+      pool);
+  ASSERT_NE(binder, nullptr);
+  EXPECT_EQ(page.document()->Title(), "https://page.test/dir/entry.js:dep");
+}
+
 TEST(PageScriptsTest, ModuleScriptsAreNotCountedAsClassicScripts)
 {
   renderer::Page page;

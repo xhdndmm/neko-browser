@@ -107,6 +107,22 @@ TEST(EncodingTest, Utf8PassthroughAndInvalidReplacement)
             "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD");
 }
 
+TEST(EncodingTest, InvalidUtf8ReprocessesOnlyTheFirstNonContinuationByte)
+{
+  const std::string replacement = "\xEF\xBF\xBD";
+  EXPECT_EQ(DecodeToUtf8(B({0xE4, 0xB8, 0x41}), Charset::kUtf8), replacement + "A");
+  EXPECT_EQ(DecodeToUtf8(B({0xF0, 0x90, 0x80, 0x42}), Charset::kUtf8), replacement + "B");
+  EXPECT_EQ(DecodeToUtf8(B({0xE4, 0xB8, 0xC2, 0xA0}), Charset::kUtf8), replacement + "\xC2\xA0");
+}
+
+TEST(EncodingTest, Utf8FieldsPreserveBomAndNeverSwitchToUtf16)
+{
+  const auto bom = B({0xEF, 0xBB, 0xBF});
+  EXPECT_EQ(DecodeUtf8WithoutBom(bom + "q"), bom + "q");
+  EXPECT_EQ(DecodeUtf8WithoutBom(B({0xFF, 0xFE, 0x41})),
+            B({0xEF, 0xBF, 0xBD, 0xEF, 0xBF, 0xBD, 0x41}));
+}
+
 TEST(EncodingTest, Utf16Decoding)
 {
   // "A" + U+4E2D (中) + U+1F600 (😀) in UTF-16LE.

@@ -8,5 +8,9 @@ interface HeadersBindingPrototype {
   [CFunction=Get] void get(any a0);
   [CFunction=Has] void has(any a0);
   [CFunction=Delete] void delete(any a0);
-  [CFunction=Entries] void entries();
+  [CFunction=GetSetCookie] any getSetCookie();
+  [CFunction=Keys] any keys();
+  [CFunction=Values] any values();
+  [CFunction=Entries] any entries();
+  [CFunction=ForEach] void forEach(any callback);
 };

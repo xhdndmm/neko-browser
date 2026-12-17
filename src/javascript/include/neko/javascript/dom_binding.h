@@ -23,6 +23,21 @@ struct Impl;
 
 class DomBinder;
 
+// HTML script type attributes and module Content-Type share these essence names.
+bool IsJavaScriptMimeTypeEssence(std::string_view value);
+
+// A single transport exchange for fetch(), XMLHttpRequest or module scripts.
+// The binding validates each redirect, selects credentials per origin and
+// constructs Origin itself. The host must not follow redirects on its own.
+struct FetchRequest
+{
+  std::string url;
+  std::string method = "GET";
+  std::vector<std::pair<std::string, std::string>> headers;
+  std::string body;
+  bool send_credentials = false;
+};
+
 // The result of a JS fetch(): a minimal subset of the network response, kept
 // here so the javascript layer does not depend on the network types.
 struct FetchResponse
@@ -32,6 +47,8 @@ struct FetchResponse
   std::string final_url;
   std::vector<std::pair<std::string, std::string>> headers;
   std::string body;
+  bool redirected = false;
+  bool cors = false;
 };
 
 // Laid-out geometry of an element (border box origin/size in document
@@ -63,8 +80,12 @@ struct IdbStoreMeta
 // (see browser::RunPageScripts).
 struct PageApis
 {
-  // Resolves a (possibly relative) URL against the page base to an absolute
-  // URL, or returns empty when it cannot be parsed.
+  // Optional embedder override. By default relative URLs follow the binder's
+  // live document URL. Resolve a reference against the page base to an absolute
+  // URL including its fragment, or returns empty when it cannot be parsed.
+  // The binder removes fragments before handing a URL to fetch or XHR.
+  // Without location_href or resolve_url, a standalone native embedder
+  // resolves relative requests itself. Basic response filtering still applies.
   std::function<std::string(const std::string&)> resolve_url;
 
   // window.localStorage (per-origin; the caller scopes keys by origin).
@@ -85,6 +106,10 @@ struct PageApis
   std::function<void()> session_storage_clear;
   std::function<std::vector<std::string>()> session_storage_keys;
 
+  // Preferred transport. Return raw response fields, even on HTTP errors.
+  std::function<base::Result<FetchResponse>(const FetchRequest&)> request;
+
+  // Legacy standalone embedder hooks. These hosts own their cookie policy.
   // window.fetch: performs the request for the (absolute) URL string; an Err
   // result rejects the returned promise (network error).  |extra_headers|
   // is sent verbatim (the binder injects the CORS Origin header here).
@@ -144,8 +169,10 @@ struct PageApis
   // |history_replace| replaces the current entry.  |history_length| reports the
   // entry count; |history_go| traverses by a delta relative to the current
   // index (the browser layer navigates to and reloads the target URL — no SPA
-  // no-reload traversal).  |history_state_get|/|history_state_set| preserve
-  // history.state as JSON text (empty = null).
+  // no-reload traversal). The binder owns the current structured state. An
+  // embedder can optionally seed it once with JSON via |history_state_get|
+  // and request a best-effort JSON mirror via |history_state_set|. An empty
+  // mirror denotes an unavailable JSON representation.
   std::function<void(const std::string&)> history_push;
   std::function<void(const std::string&)> history_replace;
   std::function<int64_t()> history_length;
@@ -153,11 +180,18 @@ struct PageApis
   std::function<std::string()> history_state_get;
   std::function<void(std::string)> history_state_set;
 
+  // Synchronous style/layout barrier for script reads. Runs on the script
+  // thread under the page's DOM lock. Do not run scripts from this callback.
+  // The roots are borrowed for the call; full refresh ignores them.
+  std::function<void(bool full, const std::vector<const dom::Element*>& roots)> flush_layout;
+
   // window.getComputedStyle(element): serialized computed style of an element
   // (property -> resolved px value, kebab-case keys).  Wired by the browser
   // layer from the renderer's style engine; when absent, getComputedStyle
-  // returns an empty object.
+  // returns a read-only declaration with empty values. The optional
+  // layout_version allows consecutive reads to share one serialization.
   std::function<std::map<std::string, std::string>(const dom::Element*)> computed_style;
+  std::function<std::uint64_t()> layout_version;
 
   // Element layout geometry (getBoundingClientRect / offsetWidth / offsetTop
   // etc).  Wired by the browser layer from the renderer's layout tree; when
@@ -447,6 +481,11 @@ public:
   // currentScript is null while it executes.
   base::Result<ScriptValue> EvaluateModule(std::string_view source, std::string_view url);
 
+  // Loads an external entry using the same checks as imported JS modules.
+  // The response body is UTF-8 source. Use final_url as the module base.
+  base::Result<FetchResponse> FetchModuleScript(const std::string& url,
+                                                bool include_credentials = false);
+
   // Redirects console output from page scripts.  Default: dropped.
   void SetConsoleSink(ScriptEngine::ConsoleSink sink);
 
@@ -516,7 +555,7 @@ public:
   void SetTurnBudgetMs(int budget_ms);
   int turn_budget_ms() const;
 
-  // The deadline of the next pending timer, or nullopt when none.
+  // The next wake-up deadline (immediate for queued resource completions).
   [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> NextTimerDeadline() const;
 
   // Dispatches a synthetic event of |type| to |element|; registered listeners
@@ -529,6 +568,10 @@ public:
   // do not).  Used for the image "load"/"error" events browsers fire from
   // their network layer.
   void DispatchNonBubblingEvent(dom::Element& element, std::string_view type);
+
+  // External script handlers may be registered just after insertion. Deliver
+  // the completion on a later turn of this document's event loop.
+  void QueueScriptCompletion(dom::Element& script, bool success);
 
   // Recomputes every live IntersectionObserver of this binder.  Browsers
   // re-evaluate intersections on scroll and as layout changes; the browser
@@ -622,6 +665,7 @@ public:
     bool dirty = false;
     bool full_restyle = false;
     std::vector<const dom::Element*> roots;
+    bool already_applied = false; // script read forced this restyle
   };
   StyleDirtyScope TakeStyleDirtyScope();
 

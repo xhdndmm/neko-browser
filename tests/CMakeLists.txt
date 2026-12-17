@@ -15,6 +15,11 @@
 
 add_subdirectory(unit)
 
+# Explicitly requested by developers. Timing is evidence, never a CTest gate.
+add_executable(neko_parse_bench EXCLUDE_FROM_ALL parse_bench.cpp)
+target_link_libraries(neko_parse_bench PRIVATE neko::html neko::css)
+apply_compiler_warnings(neko_parse_bench)
+
 # -----------------------------------------------------------------------------
 # The checked-in WebIDL-generated bindings must match their .webidl sources
 # (tools/webidl/gen.py).  The generator runs clang-format so the output also
@@ -22,6 +27,12 @@ add_subdirectory(unit)
 # meaningful, so it is skipped rather than failed.
 # -----------------------------------------------------------------------------
 find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND AND TARGET neko_browser)
+  add_test(NAME HeadlessNavigation.RedirectedDocument
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/integration/headless_navigation.py"
+            "$<TARGET_FILE:neko_browser>")
+  set_tests_properties(HeadlessNavigation.RedirectedDocument PROPERTIES TIMEOUT 45)
+endif()
 find_program(NEKO_CLANG_FORMAT NAMES clang-format clang-format-18)
 if(Python3_Interpreter_FOUND AND NEKO_CLANG_FORMAT)
   add_test(

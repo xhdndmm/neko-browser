@@ -21,6 +21,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <iterator>
+#include <latch>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -1155,8 +1156,9 @@ TEST(BrowserControllerTest, ScriptedFormSubmitSnapshotsEntryListAtCallTime)
                                // the page, so the scripted submit() below runs.
                                "<script>document.title='loaded';</script>"
                                "</body></html>"});
-  fetch.Add("http://example.com/s",
-            FakeFetcher::Route{200, {{"content-type", "text/html"}}, "<html><body>ok</body></html>"});
+  fetch.Add(
+      "http://example.com/s",
+      FakeFetcher::Route{200, {{"content-type", "text/html"}}, "<html><body>ok</body></html>"});
   BrowserController controller(tp.path(), std::ref(fetch));
   controller.NewTab();
   ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
@@ -1167,17 +1169,16 @@ TEST(BrowserControllerTest, ScriptedFormSubmitSnapshotsEntryListAtCallTime)
   // Set the value, submit, then schedule a timer that clears it.  The timer is
   // due before the queued submission is drained.
   EXPECT_EQ(EvaluatePageString(*tab,
-                                "document.getElementById('kw').value='hello';"
-                                "document.getElementById('form').submit();"
-                                "setTimeout(function(){"
-                                "document.getElementById('kw').value='';},0);"
-                                "'submitted'"),
+                               "document.getElementById('kw').value='hello';"
+                               "document.getElementById('form').submit();"
+                               "setTimeout(function(){"
+                               "document.getElementById('kw').value='';},0);"
+                               "'submitted'"),
             "submitted");
   controller.PumpScriptTimers();
 
   const std::vector<std::string> requests = fetch.Requests();
-  const auto it =
-      std::find(requests.begin(), requests.end(), "http://example.com/s?wd=hello");
+  const auto it = std::find(requests.begin(), requests.end(), "http://example.com/s?wd=hello");
   EXPECT_NE(it, requests.end())
       << "form.submit() must snapshot the entry list at call time; recorded: "
       << testing::PrintToString(requests);
@@ -1207,8 +1208,9 @@ TEST(BrowserControllerTest, ScriptedFormSubmitFromClickSnapshotsEntryList)
                                "kw.value='';"
                                "});"
                                "</script></body></html>"});
-  fetch.Add("http://example.com/s",
-            FakeFetcher::Route{200, {{"content-type", "text/html"}}, "<html><body>ok</body></html>"});
+  fetch.Add(
+      "http://example.com/s",
+      FakeFetcher::Route{200, {{"content-type", "text/html"}}, "<html><body>ok</body></html>"});
   BrowserController controller(tp.path(), std::ref(fetch));
   controller.NewTab();
   ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
@@ -3699,57 +3701,33 @@ TEST(BrowserControllerTest, FrameProductionIsImmuneToSharedPoolStarvation)
   Tab* tab = controller.ActiveTab();
   ASSERT_NE(tab, nullptr);
   ASSERT_NE(tab->page, nullptr);
-  // Make the frame stale so the pump below produces one.
-  controller.SetTabScrollOffset(tab->id, 1.0F);
-
   const std::shared_ptr<renderer::Page> page = tab->page;
+  // Finish any navigation work before occupying exactly one task per worker.
+  // Each worker announces itself before blocking on the DOM lock. The pump
+  // re-enters that lock recursively, but cannot use the saturated pool.
+  controller.pool().WaitIdle();
   const std::size_t workers = controller.pool().thread_count();
-  std::atomic<int> trying{0};
-  std::atomic<bool> release{false};
-
-  // Hold the DOM lock on this thread (the pump re-enters it recursively)...
-  std::unique_lock<std::recursive_mutex> dom_lock = page->AcquireDomLock();
-  // ...and saturate the shared pool with tasks that block on that same lock,
-  // exactly like a subresource task that wakes while the pump is running.
-  for (std::size_t i = 0; i < workers * 2; ++i) {
-    controller.pool().Post([&trying, &release, page]() {
-      ++trying;
-      const std::unique_lock<std::recursive_mutex> lock = page->AcquireDomLock();
-      while (!release.load()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      }
-    });
-  }
-  // Every worker is now occupied by a task that cannot proceed until this
-  // thread drops the lock: the shared pool has no capacity left.
-  // Wait until the pool can no longer start work: every thread is taken by a
-  // task blocked on the lock this thread holds, and tasks are still queued.
-  // (Other navigation-time tasks may already occupy a few threads, so a fixed
-  // count would be wrong.)
+  std::latch started(static_cast<std::ptrdiff_t>(workers));
+  const auto previous = controller.SnapshotActiveTab().frame;
   {
-    int previous = -1;
-    for (;;) {
-      const int now = trying.load();
-      if (now == previous && controller.pool().PendingCount() > 0) {
-        break;
-      }
-      previous = now;
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto dom_lock = page->AcquireDomLock();
+    for (std::size_t i = 0; i < workers; ++i) {
+      controller.pool().Post([&started, page]() {
+        started.count_down();
+        const auto lock = page->AcquireDomLock();
+      });
     }
+    started.wait();
+    // Scrolling now repaints synchronously. Invalidate the page itself to
+    // require a full raster (not a scroll blit) during the next pump.
+    page->ReapplyStyles();
+    controller.PumpScriptTimers();
   }
-
-  // Frame production must not need the shared pool: with the bands there this
-  // call never returned (its own thread holds the lock every worker wants).
-  // Returning at all is the assertion -- the frame itself is published under
-  // the controller mutex for the GUI's snapshot.
-  controller.PumpScriptTimers();
-
-  release.store(true);
-  dom_lock.unlock();
-  // Drain before the pool is destroyed (the tasks finish once released).
-  while (controller.pool().PendingCount() > 0) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
+  // An empty queue alone says nothing about the workers still executing.
+  controller.pool().WaitIdle();
+  const auto frame = controller.SnapshotActiveTab().frame;
+  ASSERT_NE(frame, nullptr);
+  EXPECT_NE(frame, previous);
 }
 
 // RFC 6265bis §5.4.2: a cross-site subresource request carries no Lax or
@@ -4018,25 +3996,24 @@ TEST(BrowserControllerTest, FirstPaintHappensBeforePageScriptsRun)
   // The observing fetch needs the controller it belongs to; it is constructed
   // right after, and every fetch this test makes happens after that.
   BrowserController* controller_ptr = nullptr;
-  BrowserController controller(tp.path(),
-                              [&fetch, &controller_ptr, &frame_before_script,
-                               &published_before_script](const url::Url& request,
-                                                         std::string_view cookie,
-                                                         const RequestContext& context) {
-                                if (controller_ptr != nullptr &&
-                                    request.Serialize() == "http://example.com/slow.js") {
-                                  // Snapshot* is the GUI's own thread-safe read
-                                  // path: what the window could draw right now.
-                                  const TabSnapshot snapshot = controller_ptr->SnapshotActiveTab();
-                                  frame_before_script = snapshot.frame != nullptr;
-                                  published_before_script = snapshot.page != nullptr;
-                                }
-                                return fetch(request, cookie, context);
-                              });
+  BrowserController controller(
+      tp.path(),
+      [&fetch, &controller_ptr, &frame_before_script, &published_before_script](
+          const url::Url& request, std::string_view cookie, const RequestContext& context) {
+        if (controller_ptr != nullptr && request.Serialize() == "http://example.com/slow.js") {
+          // Snapshot* is the GUI's own thread-safe read
+          // path: what the window could draw right now.
+          const TabSnapshot snapshot = controller_ptr->SnapshotActiveTab();
+          frame_before_script = snapshot.frame != nullptr;
+          published_before_script = snapshot.page != nullptr;
+        }
+        return fetch(request, cookie, context);
+      });
   controller_ptr = &controller;
   ASSERT_TRUE(controller.NewTab() >= 0);
   ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
-  EXPECT_TRUE(published_before_script.load()) << "the document was not published before its scripts ran";
+  EXPECT_TRUE(published_before_script.load())
+      << "the document was not published before its scripts ran";
   EXPECT_TRUE(frame_before_script.load()) << "no frame was painted before the page's scripts ran";
 
   // The load still finishes on the same document.
@@ -4673,6 +4650,76 @@ TEST(BrowserControllerTest, SendsCookiesToAuthenticatedSubresources)
   EXPECT_NE(CookieForRequest(fetch, image_url).find("session=abc"), std::string::npos);
 }
 
+TEST(BrowserControllerTest, StylesheetPassReusesOnlySheetsFromTheCurrentDocument)
+{
+  renderer::Page page;
+  constexpr auto html = R"HTML(<link rel="stylesheet" href="main.css"><p>x</p>)HTML";
+  ASSERT_TRUE(page.LoadHtml(html).has_value());
+  base::ThreadPool pool(2);
+  FakeFetcher fetch;
+  fetch.Add("https://example.com/main.css", {200, {}, "p { color:red }"});
+  fetch.Add("https://example.com/extra.css", {200, {}, "p { color:blue }"});
+  const auto load = [&]() {
+    FetchExternalStylesheets(page, "https://example.com/", std::ref(fetch), pool);
+  };
+  load();
+  load();
+  EXPECT_EQ(fetch.RequestCount(), 1u);
+  auto* head = dom::QuerySelector(*page.document(), "head");
+  ASSERT_NE(head, nullptr);
+  auto link = std::make_unique<dom::Element>("link");
+  link->SetAttribute("rel", "stylesheet");
+  link->SetAttribute("href", "extra.css");
+  head->AppendChild(std::move(link));
+  load();
+  EXPECT_THAT(
+      fetch.Requests(),
+      testing::ElementsAre("https://example.com/main.css", "https://example.com/extra.css"));
+  EXPECT_EQ(page.styles().external_sheets().size(), 2u);
+  ASSERT_TRUE(page.LoadHtml(html).has_value());
+  EXPECT_TRUE(page.styles().external_sheets().empty());
+  load();
+  EXPECT_EQ(fetch.RequestCount(), 3u);
+  EXPECT_EQ(page.styles().external_sheets().size(), 1u);
+}
+
+TEST(BrowserControllerTest, BackgroundImagesResolveAgainstWinningSheetResponseUrl)
+{
+  renderer::Page page;
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <link rel="stylesheet" href="/theme.css">
+    <div id="card"></div><div id="banner"></div>
+    <div id="inline" style="background-image:url(local.png)"></div>
+  )HTML")
+                  .has_value());
+  base::ThreadPool pool(2);
+  FetchExternalStylesheets(
+      page,
+      "https://example.com/page/",
+      [](const url::Url&,
+         std::string_view,
+         const RequestContext&) -> base::Result<network::HttpResponse> {
+        network::HttpResponse response;
+        response.status_code = 200;
+        response.final_url = "https://cdn.example.com/assets/css/main.css?v=2";
+        response.body = R"CSS(
+      #card { background-image: url("../img/card.png") }
+      @media screen { #banner { background: center url(/banner.jpg) no-repeat } }
+      #inline { background-image: url(unused.png) }
+    )CSS";
+        return base::Ok(std::move(response));
+      },
+      pool);
+  const auto sources = page.ImageSources();
+  std::map<std::string, std::string> urls;
+  for (const auto& [element, source] : sources) {
+    urls[std::string(element->GetAttribute("id").value_or(""))] = source;
+  }
+  EXPECT_EQ(urls["card"], "https://cdn.example.com/assets/img/card.png");
+  EXPECT_EQ(urls["banner"], "https://cdn.example.com/banner.jpg");
+  EXPECT_EQ(urls["inline"], "local.png");
+}
+
 TEST(BrowserControllerTest, ExternalStylesheetsCascadeInDocumentOrder)
 {
   // Two external sheets with equal-specificity declarations: the later one
@@ -4758,6 +4805,60 @@ TEST(BrowserControllerTest, ExtractsCookiesAndSendsThemNextRequest)
   const std::string cookie = LastCookie(fetch);
   EXPECT_NE(cookie.find("session=abc"), std::string::npos);
   EXPECT_NE(cookie.find("theme=dark"), std::string::npos);
+}
+
+TEST(BrowserControllerTest, HttpRedirectCommitsOneFinalNavigationEntry)
+{
+  TempProfile tp;
+  const std::string landing = "https://destination.test/dir/";
+  BrowserController controller(
+      tp.path(), [&](const url::Url& url, std::string_view, const RequestContext&) {
+        network::HttpResponse response;
+        response.status_code = 200;
+        response.final_url = url.host() == "source.test" ? landing : url.Serialize();
+        response.headers = {{"content-type", "text/html"}};
+        response.body = "<script>document.title = location.href</script>";
+        return base::Ok(std::move(response));
+      });
+  controller.NewTab("https://first.test/");
+  ASSERT_TRUE(controller.NavigateActive("http://source.test/").has_value());
+  const Tab* tab = controller.ActiveTab();
+  ASSERT_NE(tab, nullptr);
+  EXPECT_EQ(tab->url, landing);
+  EXPECT_EQ(tab->origin, "https://destination.test");
+  EXPECT_EQ(tab->title, landing);
+  EXPECT_THAT(tab->history, testing::ElementsAre("https://first.test/", landing));
+  controller.Back();
+  EXPECT_EQ(tab->url, "https://first.test/");
+  controller.Forward();
+  EXPECT_EQ(tab->url, landing);
+  controller.Reload();
+  EXPECT_EQ(tab->url, landing);
+  EXPECT_EQ(tab->history.size(), 2u);
+}
+
+TEST(BrowserControllerTest, NavigationCookiesBelongToFinalResponseUrl)
+{
+  TempProfile tp;
+  BrowserController controller(
+      tp.path(), [](const url::Url&, std::string_view, const RequestContext&) {
+        network::HttpResponse response;
+        response.status_code = 200;
+        response.final_url = "https://destination.test/auth/landing";
+        response.headers = {{"content-type", "text/html"},
+                            {"Set-Cookie", "local=yes; HttpOnly"},
+                            {"set-cookie", "other=no; Domain=source.test; Path=/"}};
+        response.body = "<p>landed</p>";
+        return base::Ok(std::move(response));
+      });
+  controller.NewTab();
+  ASSERT_TRUE(controller.NavigateActive("https://source.test/start").has_value());
+  const auto cookies = controller.cookies().All();
+  ASSERT_EQ(cookies.size(), 1u);
+  EXPECT_EQ(cookies.front().name, "local");
+  EXPECT_EQ(cookies.front().domain, "destination.test");
+  EXPECT_EQ(cookies.front().path, "/auth");
+  EXPECT_TRUE(cookies.front().http_only);
 }
 
 TEST(BrowserControllerTest, PageScriptCannotCreateHttpOnlyCookie)
@@ -6392,6 +6493,43 @@ TEST(BrowserControllerTest, DynamicallyInsertedExternalScriptRunsAndFiresLoad)
   const std::vector<std::string> requests = fetch.Requests();
   EXPECT_NE(std::find(requests.begin(), requests.end(), "http://example.com/dyn.js"),
             requests.end());
+}
+
+// A sequential loader can set its callbacks immediately after inserting the
+// element. A completion must never re-enter the loader during insertion.
+TEST(BrowserControllerTest, DynamicScriptCompletionCanBeObservedAfterInsertion)
+{
+  TempProfile tp;
+  FakeFetcher fetch;
+  fetch.Add("https://example.com/", {200, {{"content-type", "text/html"}}, R"HTML(
+    <body><script>
+      const events = [];
+      function load(path, next) {
+        const s = document.createElement('script');
+        s.src = path;
+        document.head.insertBefore(s, document.head.firstChild);
+        s.onload = s.onerror = function (event) {
+          events.push([path, event.type, event.target === s, event.bubbles,
+                       document.currentScript === null].join(':'));
+          if (next) next();
+        };
+      }
+      load('/a.js', () => load('/missing.js', () => load('/b.js')));
+      events.push('returned');
+    </script>)HTML"});
+  fetch.Add("https://example.com/a.js", {200, {}, "window.first = 1;"});
+  fetch.Add("https://example.com/b.js", {200, {}, "window.last = window.first + 1;"});
+  BrowserController controller(tp.path(), std::ref(fetch));
+  controller.NewTab("https://example.com/");
+  Tab* tab = controller.ActiveTab();
+  ASSERT_NE(tab, nullptr);
+  for (int i = 0; i < 5; ++i) {
+    controller.PumpScriptTimers();
+  }
+  EXPECT_EQ(EvaluatePageString(*tab, "events.join(',')"),
+            "returned,/a.js:load:true:false:true,/missing.js:error:true:false:true,"
+            "/b.js:load:true:false:true");
+  EXPECT_EQ(EvaluatePageString(*tab, "String(window.last)"), "2");
 }
 
 // Inline dynamic scripts execute their text content in the page global scope.

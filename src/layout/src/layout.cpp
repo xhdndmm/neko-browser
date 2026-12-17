@@ -5,6 +5,7 @@
 #include "neko/graphics/font_selector.h"
 #include "neko/html/input_value.h"
 #include "neko/image/image.h"
+#include "neko/image/svg_decoder.h"
 #include "neko/layout/form_control.h"
 #include "neko/layout/layout_tree.h"
 

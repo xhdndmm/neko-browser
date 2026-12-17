@@ -84,6 +84,28 @@ public:
   // Default ports are omitted, matching browser origin serialization.
   std::string Origin() const;
 
+  // URL Standard §6.1. Web-facing accessors use an encoded representation
+  // and omit default ports. Native fetch URLs keep their existing byte
+  // representation until explicitly normalized for script access.
+  enum class Component
+  {
+    kHref,
+    kOrigin,
+    kProtocol,
+    kUsername,
+    kPassword,
+    kHost,
+    kHostname,
+    kPort,
+    kPathname,
+    kSearch,
+    kHash
+  };
+  void NormalizeWebComponents();
+  std::string GetComponent(Component part) const;
+  // Invalid assignments leave the record unchanged.
+  bool SetComponent(Component part, std::string_view value);
+
 private:
   Url() = default;
 
@@ -110,6 +132,10 @@ private:
 // Percent-encoding helpers (also used by the network layer).
 std::string PercentEncode(std::string_view input);
 std::string PercentDecode(std::string_view input);
+
+// URL Standard §5. A single UTF-8 form name or value, without delimiters.
+std::string FormEncodeComponent(std::string_view input);
+std::string FormDecodeComponent(std::string_view input);
 
 // Default port for a special scheme, or 0 for unknown schemes.
 uint16_t DefaultPortForScheme(std::string_view scheme);

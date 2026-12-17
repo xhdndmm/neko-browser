@@ -10,6 +10,9 @@
   noembed)/RCDATA(title,textarea)/PLAINTEXT(plaintext)/script data（含
   escape、double-escape 状态）
 - 输入预处理：CRLF/CR → LF 归一化（§13.2.3.5）；EOF-in-tag 丢弃未闭合标签
+- [分词状态机](https://html.spec.whatwg.org/multipage/parsing.html#tokenization)
+  在判断 EOF 前处理待重新消费的字符，保留片段结尾的字面量 `<` 和 `<3`。
+  回归覆盖普通文本、RCDATA、RAWTEXT、脚本、引号属性和字符引用边界。
 - DOCTYPE 完整状态机：public/system identifier（单/双引号）、bogus doctype、
   force-quirks 标志（EOF/缺失标识符等错误置位）；属性值上下文按 §13.2.5.78
   规则处理（legacy 无分号名后接 `=`/alnum 时按字面输出）
@@ -23,6 +26,9 @@
 - **表格容错（foster parenting）**：表格内误置的文本/元素被「寄养」到表格之前
   （§13.2.6.1、13.2.6.4.9-4.15），含 pending table character tokens 缓冲与
   清空栈至 table/table body/table row 上下文的算法
+- [单元格解析](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-incell)
+  和表格标题借用正文规则处理脚本、样式及文本控件时，保存表格的插入模式。
+  匹配的结束标签恢复原模式，后续单元格和行仍归入原表格。
 - **活动格式化元素列表的 marker**（td/th/caption 进入时插入，清栈回 table
   上下文时清除）+ Noah's Ark 条款 + adoption agency 算法（错嵌套格式化
   元素的领养/重建）
@@ -42,6 +48,11 @@
   "in template"（13.4），其节点仍写入返回的 `DocumentFragment`（context 元素
   本身从不插入）。**未建模**：frameset-ok 标志——本解析器无 in frameset 模式，
   该步骤没有可观察差异（见 `OpenTemplate` 注释）。
+  模板独占其内容片段。片段以非拥有指针记录宿主，`parentNode` 仍为 `null`。
+  按 [DOM 插入有效性检查](https://dom.spec.whatwg.org/#concept-node-ensure-pre-insertion-validity)，
+  插入前沿父节点和宿主检查循环。深度上限为 512 层，片段和宿主共享一层，
+  移动片段时只有实际插入的子节点占用深度。测试见 `DomTest.TemplateContents*`
+  及 `DomBinderTest.TemplateContentRejectsHostMovesBeforeDetaching`。
 - **form element pointer（WHATWG 13.2.1 / 13.2.6.4.7，2026-10）**：in body 的
   `<form>` 在指针非空且栈上无 template 时是 parse error 并忽略；否则若默认
   作用域内有打开的 form，先把它移出开元素栈再插入新元素，且仅当栈上无

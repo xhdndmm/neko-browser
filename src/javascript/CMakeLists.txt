@@ -14,16 +14,20 @@ add_library(neko_javascript
   src/binding/impl.cpp
   src/import_map.cpp
   src/binding/node_binding.cpp
+  src/binding/node_insertion.cpp
   src/binding/element_binding.cpp
   src/binding/document_binding.cpp
   src/binding/range_binding.cpp
   src/binding/selection_binding.cpp
   src/binding/style_binding.cpp
   src/binding/event_binding.cpp
+  src/binding/mutation_observer_binding.cpp
   src/binding/event_target_binding.cpp
   src/binding/abort_binding.cpp
   src/binding/intersection_observer_binding.cpp
   src/binding/headers_binding.cpp
+  src/binding/fetch_policy.cpp
+  src/binding/iterable.cpp
   src/binding/storage_binding.cpp
   src/binding/global_binding.cpp
   src/binding/ui_binding.cpp
@@ -35,6 +39,7 @@ add_library(neko_javascript
   src/binding/message_channel_binding.cpp
   src/binding/websocket_binding.cpp
   src/binding/platform_binding.cpp
+  src/binding/structured_clone.cpp
 )
 add_library(neko::javascript ALIAS neko_javascript)
 

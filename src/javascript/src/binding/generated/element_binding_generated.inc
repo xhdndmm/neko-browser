@@ -42,6 +42,7 @@ constexpr JSCFunctionListEntry kElementBindingElementProtoMethods[] = {
     JS_CFUNC_DEF("setAttribute", 2, ElementSetAttribute),
     JS_CFUNC_DEF("removeAttribute", 1, ElementRemoveAttribute),
     JS_CFUNC_DEF("hasAttribute", 1, ElementHasAttribute),
+    JS_CFUNC_DEF("hasAttributes", 0, ElementHasAttributes),
     JS_CFUNC_DEF("scrollIntoView", 1, ElementScrollIntoView),
     JS_CFUNC_DEF("toggleAttribute", 1, ElementToggleAttribute),
     JS_CFUNC_DEF("querySelector", 1, ElementQuerySelector),
@@ -158,7 +159,11 @@ void DefineGeneratedElementBindingElementProto(JSContext* ctx, Impl& impl)
       ctx, impl.element_proto, "outerHTML", MakeGetter(ctx, "outerHTML", ElementGetOuterHTML));
   DefineGetter(
       ctx, impl.element_proto, "innerText", MakeGetter(ctx, "innerText", NodeGetTextContent));
-  DefineGetter(ctx, impl.element_proto, "style", MakeGetter(ctx, "style", ElementGetStyle));
+  DefineAccessor(ctx,
+                 impl.element_proto,
+                 "style",
+                 MakeGetter(ctx, "style", ElementGetStyle),
+                 MakeSetter(ctx, "style", ElementSetStyle));
   DefineGetter(
       ctx, impl.element_proto, "classList", MakeGetter(ctx, "classList", ElementGetClassList));
   DefineGetter(ctx, impl.element_proto, "dataset", MakeGetter(ctx, "dataset", ElementGetDataset));

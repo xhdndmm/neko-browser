@@ -1,5 +1,6 @@
 #include "neko/url/url.h"
 
+#include "neko/base/encoding.h"
 #include "neko/base/string_util.h"
 
 #include <algorithm>
@@ -157,6 +158,9 @@ std::string SerializeHost(std::string_view host)
 // Parses the authority (userinfo@host:port) into |url|.
 bool ParseAuthority(std::string_view authority, Url& url)
 {
+  if (std::any_of(authority.begin(), authority.end(), IsControlChar)) {
+    return false;
+  }
   std::string_view hostport = authority;
 
   const size_t at = authority.rfind('@');
@@ -183,17 +187,6 @@ bool ParseAuthority(std::string_view authority, Url& url)
       return false;
     }
     url.host_ = std::string(hostport.substr(1, close - 1));
-    // The bracketed form bypasses the IsValidHostChar loop below, so it must
-    // apply the control-character rule itself.  Without this, a host such as
-    // "[a\r\nX-Injected: 1]" parsed successfully and the raw CRLF was written
-    // straight into the Host request header -- exactly the injection the
-    // IsControlChar comment below documents as the defence, reached through
-    // the one path that skipped it.
-    for (const char c : url.host_) {
-      if (IsControlChar(c)) {
-        return false;
-      }
-    }
     const std::string_view rest = hostport.substr(close + 1);
     if (rest.empty()) {
       return true;
@@ -233,25 +226,23 @@ base::Result<void> SplitPathQueryFragment(std::string_view rest, Url& url)
     }
   }
 
-  const size_t question = rest.find('?');
-  const size_t hash = rest.find('#');
-  const size_t path_end = std::min(question == std::string_view::npos ? rest.size() : question,
-                                   hash == std::string_view::npos ? rest.size() : hash);
-
-  url.path_ = RemoveDotSegments(rest.substr(0, path_end));
-  if (url.has_authority_ && url.path_.empty()) {
-    url.path_ = "/";
-  }
-
-  if (question != std::string_view::npos) {
-    url.has_query_ = true;
-    const size_t query_end = hash == std::string_view::npos ? rest.size() : hash;
-    url.query_ = std::string(rest.substr(question + 1, query_end - question - 1));
-  }
+  // Strip the client-only fragment first. A '?' in a fragment must never
+  // become part of the HTTP request target, including on relative redirects.
+  const auto hash = rest.find('#');
   if (hash != std::string_view::npos) {
     url.has_fragment_ = true;
-    url.fragment_ = std::string(rest.substr(hash + 1));
+    url.fragment_ = rest.substr(hash + 1);
+    rest = rest.substr(0, hash);
   }
+  const auto question = rest.find('?');
+  if (question != std::string_view::npos) {
+    url.has_query_ = true;
+    url.query_ = rest.substr(question + 1);
+    rest = rest.substr(0, question);
+  }
+  url.path_ = RemoveDotSegments(rest);
+  if (url.has_authority_ && url.path_.empty())
+    url.path_ = "/";
   return base::Ok();
 }
 
@@ -340,65 +331,32 @@ std::string MergePaths(const Url& base, std::string_view relative)
 // RFC 3986 5.2.2 relative reference resolution.
 base::Result<Url> ResolveRelative(std::string_view input, const Url& base)
 {
-  if (input.empty()) {
-    return base;
-  }
-  for (const char c : input) {
-    if (IsControlChar(c)) {
+  if (input.empty() || input.front() == '#') {
+    if (std::any_of(input.begin(), input.end(), IsControlChar))
       return base::Err(base::Error::Parse("URL contains a control character"));
-    }
-  }
-  if (input[0] == '?') {
-    Url t = base;
-    t.query_ = std::string(input.substr(1));
-    t.has_query_ = true;
-    t.has_fragment_ = false;
-    t.fragment_.clear();
-    return t;
-  }
-  if (input[0] == '#') {
-    Url t = base;
-    t.fragment_ = std::string(input.substr(1));
-    t.has_fragment_ = true;
-    return t;
+    Url result = base;
+    result.has_fragment_ = !input.empty();
+    result.fragment_ = input.empty() ? std::string_view{} : input.substr(1);
+    return result;
   }
 
-  Url t;
-  t.scheme_ = base.scheme();
-  t.has_authority_ = base.has_authority();
-  t.username_ = base.username();
-  t.password_ = base.password();
-  t.host_ = base.host();
-  t.port_ = base.port();
+  Url result;
+  result.scheme_ = base.scheme();
+  result.has_authority_ = base.has_authority();
+  result.username_ = base.username();
+  result.password_ = base.password();
+  result.host_ = base.host();
+  result.port_ = base.port();
 
-  const size_t question = input.find('?');
-  const size_t hash = input.find('#');
-  const size_t path_end = std::min(question == std::string_view::npos ? input.size() : question,
-                                   hash == std::string_view::npos ? input.size() : hash);
-  const std::string_view path = input.substr(0, path_end);
-
-  if (path.empty()) {
-    t.path_ = base.path();
-  } else if (path[0] == '/') {
-    t.path_ = std::string(path);
-  } else {
-    t.path_ = MergePaths(base, path);
+  std::string merged;
+  if (input.front() != '/') {
+    merged = input.front() == '?' ? base.path() + std::string(input) : MergePaths(base, input);
+    input = merged;
   }
-  t.path_ = RemoveDotSegments(t.path_);
-  if (t.has_authority_ && t.path_.empty()) {
-    t.path_ = "/";
-  }
-
-  if (question != std::string_view::npos) {
-    t.has_query_ = true;
-    const size_t query_end = hash == std::string_view::npos ? input.size() : hash;
-    t.query_ = std::string(input.substr(question + 1, query_end - question - 1));
-  }
-  if (hash != std::string_view::npos) {
-    t.has_fragment_ = true;
-    t.fragment_ = std::string(input.substr(hash + 1));
-  }
-  return t;
+  const auto split = SplitPathQueryFragment(input, result);
+  if (!split)
+    return base::Err(split.error());
+  return result;
 }
 
 base::Result<Url> Url::Parse(std::string_view input)
@@ -495,14 +453,18 @@ std::string Url::Origin() const
   return out;
 }
 
-std::string PercentEncode(std::string_view input)
+namespace {
+
+std::string EncodeComponent(std::string_view input, bool form)
 {
   std::string out;
   out.reserve(input.size());
   for (const char ch : input) {
     const unsigned char c = static_cast<unsigned char>(ch);
-    if (IsUnreserved(static_cast<char>(c))) {
-      out.push_back(static_cast<char>(c));
+    if (form && ch == ' ') {
+      out.push_back('+');
+    } else if (form ? (IsUnreserved(ch) && ch != '~') || ch == '*' : IsUnreserved(ch)) {
+      out.push_back(ch);
     } else {
       out.push_back('%');
       out.push_back(kHexDigits[c >> 4]);
@@ -510,6 +472,198 @@ std::string PercentEncode(std::string_view input)
     }
   }
   return out;
+}
+
+} // namespace
+
+namespace {
+
+// URL §§1.3, 4.4. Component assignments use a parser state override: a
+// delimiter in the value cannot turn part of it into a different field.
+std::string EncodeWeb(std::string_view input, Url::Component part, bool special)
+{
+  using Part = Url::Component;
+  std::string_view extra;
+  switch (part) {
+  case Part::kUsername:
+  case Part::kPassword:
+    extra = " \"#<>?^`{}/:;=@[\\]|";
+    break;
+  case Part::kPathname:
+    extra = " \"#<>?^`{}";
+    break;
+  case Part::kSearch:
+    extra = special ? " \"#<>'" : " \"#<>";
+    break;
+  case Part::kHash:
+    extra = " \"<>`";
+    break;
+  default:
+    break;
+  }
+  std::string encoded;
+  encoded.reserve(input.size());
+  for (const char ch : input) {
+    const auto byte = static_cast<unsigned char>(ch);
+    if (byte < 0x20 || byte > 0x7E || extra.find(ch) != std::string_view::npos) {
+      encoded += '%';
+      encoded += kHexDigits[byte >> 4];
+      encoded += kHexDigits[byte & 15];
+    } else {
+      encoded += ch;
+    }
+  }
+  return encoded;
+}
+
+} // namespace
+
+void Url::NormalizeWebComponents()
+{
+  if (port_ && *port_ == DefaultPortForScheme(scheme_) && IsSpecialScheme(scheme_))
+    port_.reset();
+  username_ = EncodeWeb(username_, Component::kUsername, false);
+  password_ = EncodeWeb(password_, Component::kPassword, false);
+  if (has_authority_)
+    path_ = EncodeWeb(path_, Component::kPathname, false);
+  query_ = EncodeWeb(query_, Component::kSearch, IsSpecialScheme(scheme_));
+  fragment_ = EncodeWeb(fragment_, Component::kHash, false);
+}
+
+std::string Url::GetComponent(Component part) const
+{
+  const bool port_visible =
+      port_ && (!IsSpecialScheme(scheme_) || *port_ != DefaultPortForScheme(scheme_));
+  switch (part) {
+  case Component::kHref:
+    return Serialize(true);
+  case Component::kOrigin:
+    return Origin();
+  case Component::kProtocol:
+    return scheme_ + ":";
+  case Component::kUsername:
+    return username_;
+  case Component::kPassword:
+    return password_;
+  case Component::kHost:
+    return SerializeHost(host_) + (port_visible ? ":" + std::to_string(*port_) : "");
+  case Component::kHostname:
+    return SerializeHost(host_);
+  case Component::kPort:
+    return port_visible ? std::to_string(*port_) : "";
+  case Component::kPathname:
+    return path_;
+  case Component::kSearch:
+    return query_.empty() ? "" : "?" + query_;
+  case Component::kHash:
+    return fragment_.empty() ? "" : "#" + fragment_;
+  }
+  return {};
+}
+
+bool Url::SetComponent(Component part, std::string_view value)
+{
+  const bool special = IsSpecialScheme(scheme_);
+  switch (part) {
+  case Component::kHref: {
+    auto parsed = Parse(value);
+    if (!parsed)
+      return false;
+    *this = std::move(parsed).value();
+    NormalizeWebComponents();
+    return true;
+  }
+  case Component::kOrigin:
+    return false;
+  case Component::kProtocol: {
+    const auto scheme = value.substr(0, value.find(':'));
+    if (scheme.empty() || !IsAsciiAlpha(scheme.front()) ||
+        !std::all_of(scheme.begin(), scheme.end(), [](char c) { return IsSchemeChar(c, false); }))
+      return false;
+    const auto lower = base::ToLower(scheme);
+    if (IsSpecialScheme(lower) != special || lower == "file" || scheme_ == "file")
+      return false;
+    scheme_ = lower;
+    if (special && port_ && *port_ == DefaultPortForScheme(scheme_))
+      port_.reset();
+    return true;
+  }
+  case Component::kUsername:
+  case Component::kPassword:
+    if (host_.empty() || scheme_ == "file")
+      return false;
+    (part == Component::kUsername ? username_ : password_) = EncodeWeb(value, part, special);
+    return true;
+  case Component::kHost:
+  case Component::kHostname: {
+    if (!has_authority_ || value.find_first_of("@/?#\\") != std::string_view::npos)
+      return false;
+    Url parsed;
+    if (!ParseAuthority(value, parsed) || parsed.host_.empty() ||
+        (part == Component::kHostname && (parsed.port_ || value.ends_with(':'))))
+      return false;
+    host_ = std::move(parsed.host_);
+    // A host with no port leaves an existing non-default port in place.
+    if (parsed.port_) {
+      port_ = parsed.port_;
+      if (special && *port_ == DefaultPortForScheme(scheme_))
+        port_.reset();
+    }
+    return true;
+  }
+  case Component::kPort: {
+    if (host_.empty() || scheme_ == "file")
+      return false;
+    std::optional<std::uint16_t> number;
+    if (!value.empty() && !ParsePort(value, number))
+      return false;
+    if (special && number && *number == DefaultPortForScheme(scheme_))
+      number.reset();
+    port_ = number;
+    return true;
+  }
+  case Component::kPathname: {
+    if (!has_authority_)
+      return false;
+    auto path = EncodeWeb(value, part, special);
+    if (special)
+      std::replace(path.begin(), path.end(), '\\', '/');
+    if (!path.starts_with('/'))
+      path.insert(path.begin(), '/');
+    path_ = RemoveDotSegments(path);
+    return true;
+  }
+  case Component::kSearch:
+    has_query_ = !value.empty();
+    if (value.starts_with('?'))
+      value.remove_prefix(1);
+    query_ = EncodeWeb(value, part, special);
+    return true;
+  case Component::kHash:
+    has_fragment_ = !value.empty();
+    if (value.starts_with('#'))
+      value.remove_prefix(1);
+    fragment_ = EncodeWeb(value, part, special);
+    return true;
+  }
+  return false;
+}
+
+std::string PercentEncode(std::string_view input)
+{
+  return EncodeComponent(input, false);
+}
+
+std::string FormEncodeComponent(std::string_view input)
+{
+  return EncodeComponent(input, true);
+}
+
+std::string FormDecodeComponent(std::string_view input)
+{
+  std::string field(input);
+  std::replace(field.begin(), field.end(), '+', ' ');
+  return base::encoding::DecodeUtf8WithoutBom(PercentDecode(field));
 }
 
 std::string PercentDecode(std::string_view input)

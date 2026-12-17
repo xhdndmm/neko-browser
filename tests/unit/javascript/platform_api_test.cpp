@@ -173,6 +173,124 @@ TEST_F(PlatformApiTest, StructuredCloneReleasesThePartialCloneWhenCloningFails)
                        "})()"));
 }
 
+TEST_F(PlatformApiTest, StructuredClonePreservesViewsAndAliasesWithoutReadingConstructors)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const buffer = new ArrayBuffer(24);
+    const values = new Uint32Array(buffer, 4, 3);
+    const view = new DataView(buffer, 8, 8);
+    values[1] = 42;
+    Object.defineProperty(values, 'constructor', {get(){ throw new Error("unreachable"); }});
+    const copy = structuredClone({values, view, buffer, again: values, count: 1234567890123456789n});
+    copy.values[0] = 7;
+    return [copy.values instanceof Uint32Array, copy.values.length, copy.values.byteOffset,
+            copy.values[1], copy.values === copy.again, copy.values.buffer === copy.buffer,
+            copy.view instanceof DataView, copy.view.buffer === copy.buffer,
+            copy.view.byteOffset, copy.view.byteLength, copy.buffer !== buffer,
+            values[0], copy.count].join('|');
+  })())JS"),
+            "true|3|4|42|true|true|true|true|8|8|true|0|1234567890123456789");
+}
+
+TEST_F(PlatformApiTest, StructuredCloneUsesOwnEnumerableStringsAndOrdinaryPrototypes)
+{
+  EXPECT_TRUE(EvalBool(R"JS((() => {
+    const data = Object.create({ignored: true});
+    const sparse = new Array(8);
+    sparse[2] = data;
+    Object.defineProperty(data, 'constructor', {get(){throw 'not enumerable';}});
+    Object.defineProperty(data, '__proto__', {value:'text', enumerable:true});
+    data[Symbol('ignored')] = Symbol();
+    let reads = 0;
+    Object.defineProperty(data, 'first', {enumerable:true, get(){reads++; delete data.last; return sparse;}});
+    data.last = 1;
+    const copy = structuredClone(data);
+    return Object.getPrototypeOf(copy) === Object.prototype && !('ignored' in copy) &&
+      reads === 1 && !Object.hasOwn(copy,'last') && copy.__proto__ === 'text' &&
+      copy.first.length === 8 && !(0 in copy.first) && copy.first[2] === copy;
+  })())JS"));
+}
+
+TEST_F(PlatformApiTest, StructuredCloneRejectsUnserializableValuesAndExcessiveDepth)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const errors = [];
+    let root = {};
+    for(let i = 0; i < 350; ++i) root = {child:root};
+    for (const value of [Symbol('x'), () => 1, new WeakSet(), new Proxy({}, {}),
+                         document.body, Promise.resolve(1), root]) {
+      try { structuredClone({value}); } catch(e) { errors.push(e.name); }
+    }
+    return [errors.length,errors.every(e => e === 'DataCloneError'),structuredClone({n:3}).n].join('|');
+  })())JS"),
+            "7|true|3");
+}
+
+TEST_F(PlatformApiTest, StructuredClonePreservesMapSetCyclesAndSnapshotsEntriesBeforeGetters)
+{
+  EXPECT_TRUE(EvalBool(R"JS((() => {
+    const key = {name:'item'};
+    const table = new Map();
+    const values = new Set([key,table]);
+    table.set(key,values);
+    table.set(table, {get mutate(){table.clear();return true;}});
+    table.set('last',key);
+    const copy = structuredClone({table,values,key});
+    return copy.table instanceof Map && copy.values instanceof Set && copy.table.size === 3 &&
+      copy.table.get(copy.key) === copy.values && copy.table.get(copy.table).mutate &&
+      copy.values.has(copy.key) && copy.values.has(copy.table) && !copy.values.has(key) &&
+      copy.table.get('last') === copy.key && table.size === 0;
+  })())JS"));
+}
+
+TEST_F(PlatformApiTest, StructuredCloneUsesIntrinsicCollectionAndRegExpOperations)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const map = new Map([[1,2]]);
+    const re = /[a-c]+\/x/gi;
+    re.lastIndex = 3;
+    Object.defineProperty(re, 'source', {get(){throw new Error('source');}});
+    Object.defineProperty(re, 'global', {get(){throw new Error('global');}});
+    Map.prototype.forEach = Map.prototype.set = () => {throw new Error('method');};
+    const copy = structuredClone({re,map,other:re});
+    return [copy.map.get(1), copy.re instanceof RegExp, copy.re.flags, copy.re.lastIndex,
+            copy.re !== re, copy.re === copy.other,copy.re.test('AB/x')].join('|');
+  })())JS"),
+            "2|true|gi|0|true|true|true");
+}
+
+TEST_F(PlatformApiTest, StructuredCloneTransfersBuffersOnceAndKeepsViewIdentity)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const bytes = new Uint8Array([1,2,3]);
+    const buffer = bytes.buffer;
+    const unused = new ArrayBuffer(4);
+    const copy = structuredClone({buffer, bytes, get update(){bytes[1] = 9; return true;}},
+      {transfer:new Set([buffer,unused])});
+    let error = '';
+    try { structuredClone(buffer); } catch(e) { error = e.name; }
+    return [buffer.byteLength, bytes.length, unused.byteLength, copy.bytes.buffer === copy.buffer,
+      copy.bytes.join(','), copy.update, error].join('|');
+  })())JS"),
+            "0|0|0|true|1,9,3|true|DataCloneError");
+}
+
+TEST_F(PlatformApiTest, StructuredCloneTransferFailuresLeaveSourceBuffersAttached)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const buffer = new ArrayBuffer(6);
+    const errors = [];
+    for (const transfer of [[buffer,buffer], [buffer,{}], [new Uint8Array(buffer)], [null]]) {
+      try { structuredClone(buffer,{transfer}); } catch(e){ errors.push(e.name); }
+    }
+    try { structuredClone({buffer,fn:()=>1},{transfer:[buffer]}); } catch(e){errors.push(e.name);}
+    try { structuredClone({get stop(){throw new Error('stop');}},{transfer:[buffer]}); }
+    catch(e){errors.push(e.message);}
+    return errors.concat(buffer.byteLength).join('|');
+  })())JS"),
+            "DataCloneError|DataCloneError|DataCloneError|TypeError|DataCloneError|stop|6");
+}
+
 TEST_F(PlatformApiTest, StructuredCloneDeepCopiesValues)
 {
   // Nested objects/arrays are independent copies.
@@ -207,7 +325,7 @@ TEST_F(PlatformApiTest, StructuredCloneDeepCopiesValues)
   // Non-cloneable values throw a DataCloneError.
   EXPECT_TRUE(EvalBool("(function(){ try { structuredClone(function () {}); }"
                        " catch (e) { return e.name === 'DataCloneError'; } return false; })()"));
-  EXPECT_TRUE(EvalBool("(function(){ try { structuredClone(new Map()); }"
+  EXPECT_TRUE(EvalBool("(function(){ try { structuredClone(new Map([[1, Symbol()]])); }"
                        " catch (e) { return e.name === 'DataCloneError'; } return false; })()"));
 }
 

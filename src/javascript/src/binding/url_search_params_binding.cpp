@@ -1,7 +1,11 @@
+#include "neko/base/utf8.h"
+#include "neko/url/url.h"
+
 #include "binding_internal.h"
+#include "iterable.h"
+#include "url_search_params_internal.h"
 
 #include <algorithm>
-#include <cctype>
 #include <quickjs.h>
 #include <string>
 #include <utility>
@@ -14,7 +18,10 @@ namespace {
 
 struct UrlSearchParamsWrapper
 {
-  std::vector<std::pair<std::string, std::string>> entries;
+  StringPairs entries;
+  std::optional<url::Url> associated_url;
+  // Preserve original query bytes (e.g. %20 vs +) until the first mutation.
+  bool changed = false;
 };
 
 JSClassID g_url_search_params_class_id = 0;
@@ -33,80 +40,41 @@ UrlSearchParamsWrapper* Unwrap(JSValueConst value)
   return wrapper != nullptr ? wrapper : nullptr;
 }
 
-int HexValue(char ch)
+void Parse(std::string_view query, UrlSearchParamsWrapper& wrapper)
 {
-  if (ch >= '0' && ch <= '9')
-    return ch - '0';
-  if (ch >= 'a' && ch <= 'f')
-    return ch - 'a' + 10;
-  if (ch >= 'A' && ch <= 'F')
-    return ch - 'A' + 10;
-  return -1;
-}
-
-std::string Decode(std::string_view input)
-{
-  std::string output;
-  for (std::size_t i = 0; i < input.size(); ++i) {
-    if (input[i] == '+') {
-      output.push_back(' ');
-    } else if (input[i] == '%' && i + 2 < input.size()) {
-      const int high = HexValue(input[i + 1]);
-      const int low = HexValue(input[i + 2]);
-      if (high >= 0 && low >= 0) {
-        output.push_back(static_cast<char>((high << 4) | low));
-        i += 2;
-      } else {
-        output.push_back('%');
-      }
-    } else {
-      output.push_back(input[i]);
+  wrapper.entries.clear();
+  while (!query.empty()) {
+    const auto end = query.find('&');
+    const auto field = query.substr(0, end);
+    if (!field.empty()) {
+      const auto equals = field.find('=');
+      wrapper.entries.emplace_back(url::FormDecodeComponent(field.substr(0, equals)),
+                                   equals == std::string_view::npos
+                                       ? std::string()
+                                       : url::FormDecodeComponent(field.substr(equals + 1)));
     }
-  }
-  return output;
-}
-
-bool IsFormSafe(unsigned char ch)
-{
-  return std::isalnum(ch) != 0 || ch == '*' || ch == '-' || ch == '.' || ch == '_';
-}
-
-std::string Encode(std::string_view input)
-{
-  static constexpr char kHex[] = "0123456789ABCDEF";
-  std::string output;
-  for (const char raw_ch : input) {
-    const auto ch = static_cast<unsigned char>(raw_ch);
-    if (ch == ' ') {
-      output.push_back('+');
-    } else if (IsFormSafe(ch)) {
-      output.push_back(static_cast<char>(ch));
-    } else {
-      output.push_back('%');
-      output.push_back(kHex[ch >> 4]);
-      output.push_back(kHex[ch & 0x0f]);
-    }
-  }
-  return output;
-}
-
-void Parse(std::string_view input, UrlSearchParamsWrapper& wrapper)
-{
-  if (!input.empty() && input.front() == '?')
-    input.remove_prefix(1);
-  std::size_t start = 0;
-  while (start <= input.size()) {
-    const std::size_t end = input.find('&', start);
-    const auto field =
-        input.substr(start, end == std::string_view::npos ? input.size() - start : end - start);
-    const std::size_t equals = field.find('=');
-    wrapper.entries.emplace_back(
-        Decode(field.substr(0, equals)),
-        equals == std::string_view::npos ? std::string() : Decode(field.substr(equals + 1)));
     if (end == std::string_view::npos)
       break;
-    start = end + 1;
+    query.remove_prefix(end + 1);
   }
+}
+
+std::string Serialize(const UrlSearchParamsWrapper& wrapper)
+{
+  std::string output;
+  for (const auto& [key, value] : wrapper.entries) {
+    if (!output.empty())
+      output.push_back('&');
+    output += url::FormEncodeComponent(key);
+    output.push_back('=');
+    output += url::FormEncodeComponent(value);
+  }
+  return output;
+}
+
+JSValue StringValue(JSContext* ctx, std::string_view text)
+{
+  return JS_NewStringLen(ctx, text.data(), text.size());
 }
 
 JSValue NewInstance(JSContext* ctx, UrlSearchParamsWrapper* wrapper, JSValueConst proto)
@@ -122,95 +90,120 @@ JSValue NewInstance(JSContext* ctx, UrlSearchParamsWrapper* wrapper, JSValueCons
 
 JSValue Constructor(JSContext* ctx, JSValueConst new_target, int argc, JSValueConst* argv)
 {
-  auto* wrapper = new UrlSearchParamsWrapper();
-  if (argc > 0 && !JS_IsUndefined(argv[0]) && !JS_IsNull(argv[0])) {
-    bool ok = false;
-    const std::string input = ArgString(ctx, argv[0], &ok);
-    if (!ok) {
-      delete wrapper;
+  auto wrapper = std::make_unique<UrlSearchParamsWrapper>();
+  if (argc > 0 && JS_IsObject(argv[0])) {
+    if (!ReadStringPairs(ctx, argv[0], ToUsvString, wrapper->entries))
       return JS_EXCEPTION;
-    }
-    Parse(input, *wrapper);
+  } else if (argc > 0 && !JS_IsUndefined(argv[0])) {
+    auto input = ToUsvString(ctx, argv[0]);
+    if (!input)
+      return JS_EXCEPTION;
+    std::string_view query = *input;
+    if (query.starts_with('?'))
+      query.remove_prefix(1);
+    Parse(query, *wrapper);
   }
   JSValue proto = JS_GetPropertyStr(ctx, new_target, "prototype");
-  JSValue object = NewInstance(ctx, wrapper, proto);
+  if (JS_IsException(proto))
+    return JS_EXCEPTION;
+  JSValue object = NewInstance(ctx, wrapper.release(), proto);
   JS_FreeValue(ctx, proto);
   return object;
 }
 
 JSValue ToString(JSContext* ctx, JSValueConst this_val, int, JSValueConst*)
 {
-  auto* wrapper = Unwrap(this_val);
-  if (wrapper == nullptr)
+  const auto* wrapper = Unwrap(this_val);
+  if (!wrapper)
     return JS_ThrowTypeError(ctx, "illegal invocation");
-  std::string output;
-  for (const auto& [key, value] : wrapper->entries) {
-    if (!output.empty())
-      output.push_back('&');
-    output += Encode(key) + '=' + Encode(value);
-  }
-  return JS_NewString(ctx, output.c_str());
+  return StringValue(ctx, Serialize(*wrapper));
 }
 
 JSValue Get(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
-  auto* wrapper = Unwrap(this_val);
-  if (wrapper == nullptr || argc < 1)
-    return JS_ThrowTypeError(ctx, "illegal invocation");
-  bool ok = false;
-  const std::string key = ArgString(ctx, argv[0], &ok);
-  if (!ok)
+  const auto* wrapper = Unwrap(this_val);
+  if (!wrapper || argc < 1)
+    return JS_ThrowTypeError(ctx, "get requires a name");
+  const auto key = ToUsvString(ctx, argv[0]);
+  if (!key)
     return JS_EXCEPTION;
   for (const auto& entry : wrapper->entries)
-    if (entry.first == key)
-      return JS_NewString(ctx, entry.second.c_str());
+    if (entry.first == *key)
+      return StringValue(ctx, entry.second);
   return JS_NULL;
 }
 
 JSValue GetAll(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
-  auto* wrapper = Unwrap(this_val);
-  if (wrapper == nullptr || argc < 1)
-    return JS_ThrowTypeError(ctx, "illegal invocation");
-  bool ok = false;
-  const std::string key = ArgString(ctx, argv[0], &ok);
-  if (!ok)
+  const auto* wrapper = Unwrap(this_val);
+  if (!wrapper || argc < 1)
+    return JS_ThrowTypeError(ctx, "getAll requires a name");
+  const auto key = ToUsvString(ctx, argv[0]);
+  if (!key)
     return JS_EXCEPTION;
   JSValue array = JS_NewArray(ctx);
+  if (JS_IsException(array))
+    return JS_EXCEPTION;
   uint32_t index = 0;
-  for (const auto& entry : wrapper->entries)
-    if (entry.first == key)
-      JS_SetPropertyUint32(ctx, array, index++, JS_NewString(ctx, entry.second.c_str()));
+  for (const auto& entry : wrapper->entries) {
+    if (entry.first == *key &&
+        JS_DefinePropertyValueUint32(
+            ctx, array, index++, StringValue(ctx, entry.second), JS_PROP_C_W_E) < 0) {
+      JS_FreeValue(ctx, array);
+      return JS_EXCEPTION;
+    }
+  }
   return array;
+}
+
+JSValue Match(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, bool remove)
+{
+  auto* wrapper = Unwrap(this_val);
+  if (!wrapper || argc < 1)
+    return JS_ThrowTypeError(ctx, "expected a parameter name");
+  const auto key = ToUsvString(ctx, argv[0]);
+  if (!key)
+    return JS_EXCEPTION;
+  std::optional<std::string> value;
+  if (argc > 1 && !JS_IsUndefined(argv[1])) {
+    value = ToUsvString(ctx, argv[1]);
+    if (!value)
+      return JS_EXCEPTION;
+  }
+  const auto matches = [&](const auto& entry) {
+    return entry.first == *key && (!value || entry.second == *value);
+  };
+  auto& entries = wrapper->entries;
+  if (!remove)
+    return JS_NewBool(ctx, std::any_of(entries.begin(), entries.end(), matches));
+  std::erase_if(entries, matches);
+  wrapper->changed = true;
+  return JS_UNDEFINED;
 }
 
 JSValue Has(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
-  auto* wrapper = Unwrap(this_val);
-  if (wrapper == nullptr || argc < 1)
-    return JS_ThrowTypeError(ctx, "illegal invocation");
-  bool ok = false;
-  const std::string key = ArgString(ctx, argv[0], &ok);
-  if (!ok)
-    return JS_EXCEPTION;
-  return JS_NewBool(
-      ctx, std::any_of(wrapper->entries.begin(), wrapper->entries.end(), [&](const auto& entry) {
-        return entry.first == key;
-      }));
+  return Match(ctx, this_val, argc, argv, false);
+}
+
+JSValue Delete(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  return Match(ctx, this_val, argc, argv, true);
 }
 
 JSValue Append(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
   auto* wrapper = Unwrap(this_val);
-  if (wrapper == nullptr || argc < 2)
-    return JS_ThrowTypeError(ctx, "illegal invocation");
-  bool key_ok = false;
-  bool value_ok = false;
-  const std::string key = ArgString(ctx, argv[0], &key_ok);
-  const std::string value = ArgString(ctx, argv[1], &value_ok);
-  if (!key_ok || !value_ok)
+  if (!wrapper || argc < 2)
+    return JS_ThrowTypeError(ctx, "append requires a name and a value");
+  auto key = ToUsvString(ctx, argv[0]);
+  if (!key)
     return JS_EXCEPTION;
-  wrapper->entries.emplace_back(key, value);
+  auto value = ToUsvString(ctx, argv[1]);
+  if (!value)
+    return JS_EXCEPTION;
+  wrapper->entries.emplace_back(std::move(*key), std::move(*value));
+  wrapper->changed = true;
   return JS_UNDEFINED;
 }
 
@@ -219,52 +212,81 @@ JSValue Set(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
   auto* wrapper = Unwrap(this_val);
   if (wrapper == nullptr || argc < 2)
     return JS_ThrowTypeError(ctx, "illegal invocation");
-  bool key_ok = false;
-  bool value_ok = false;
-  const std::string key = ArgString(ctx, argv[0], &key_ok);
-  const std::string value = ArgString(ctx, argv[1], &value_ok);
-  if (!key_ok || !value_ok)
+  auto key = ToUsvString(ctx, argv[0]);
+  if (!key)
     return JS_EXCEPTION;
-  const auto first = std::find_if(wrapper->entries.begin(),
-                                  wrapper->entries.end(),
-                                  [&](const auto& entry) { return entry.first == key; });
-  if (first == wrapper->entries.end()) {
-    wrapper->entries.emplace_back(key, value);
+  auto value = ToUsvString(ctx, argv[1]);
+  if (!value)
+    return JS_EXCEPTION;
+  auto& entries = wrapper->entries;
+  const auto matches = [&](const auto& entry) { return entry.first == *key; };
+  const auto first = std::find_if(entries.begin(), entries.end(), matches);
+  if (first == entries.end()) {
+    entries.emplace_back(std::move(*key), std::move(*value));
   } else {
-    first->second = value;
-    wrapper->entries.erase(std::remove_if(std::next(first),
-                                          wrapper->entries.end(),
-                                          [&](const auto& entry) { return entry.first == key; }),
-                           wrapper->entries.end());
+    first->second = std::move(*value);
+    entries.erase(std::remove_if(std::next(first), entries.end(), matches), entries.end());
   }
+  wrapper->changed = true;
   return JS_UNDEFINED;
 }
 
-JSValue Delete(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+// USVStrings contain no unpaired surrogates. UTF-16 lexicographic order puts
+// supplementary characters (lead surrogate D800..DBFF) before U+E000..FFFF.
+bool Utf16Less(std::string_view a, std::string_view b)
 {
-  auto* wrapper = Unwrap(this_val);
-  if (wrapper == nullptr || argc < 1)
-    return JS_ThrowTypeError(ctx, "illegal invocation");
-  bool ok = false;
-  const std::string key = ArgString(ctx, argv[0], &ok);
-  if (!ok)
-    return JS_EXCEPTION;
-  wrapper->entries.erase(std::remove_if(wrapper->entries.begin(),
-                                        wrapper->entries.end(),
-                                        [&](const auto& entry) { return entry.first == key; }),
-                         wrapper->entries.end());
-  return JS_UNDEFINED;
+  std::size_t i = 0, j = 0;
+  while (i < a.size() && j < b.size()) {
+    char32_t x = 0, y = 0;
+    base::DecodeUtf8Next(a, i, x);
+    base::DecodeUtf8Next(b, j, y);
+    if (x == y)
+      continue;
+    const auto rank = [](char32_t cp) {
+      return cp >= 0xE000 && cp <= 0xFFFF ? cp + 0x110000U : cp;
+    };
+    return rank(x) < rank(y);
+  }
+  return j < b.size();
 }
 
 JSValue Sort(JSContext* ctx, JSValueConst this_val, int, JSValueConst*)
 {
   auto* wrapper = Unwrap(this_val);
-  if (wrapper == nullptr)
+  if (!wrapper)
     return JS_ThrowTypeError(ctx, "illegal invocation");
-  std::stable_sort(wrapper->entries.begin(),
-                   wrapper->entries.end(),
-                   [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+  std::stable_sort(
+      wrapper->entries.begin(), wrapper->entries.end(), [](const auto& lhs, const auto& rhs) {
+        return Utf16Less(lhs.first, rhs.first);
+      });
+  wrapper->changed = true;
   return JS_UNDEFINED;
+}
+
+const StringPairs* Pairs(JSValueConst source)
+{
+  const auto* wrapper = Unwrap(source);
+  return wrapper ? &wrapper->entries : nullptr;
+}
+
+JSValue Keys(JSContext* ctx, JSValueConst source, int, JSValueConst*)
+{
+  return MakePairIterator(ctx, source, Pairs, PairKind::kKey);
+}
+
+JSValue Values(JSContext* ctx, JSValueConst source, int, JSValueConst*)
+{
+  return MakePairIterator(ctx, source, Pairs, PairKind::kValue);
+}
+
+JSValue Entries(JSContext* ctx, JSValueConst source, int, JSValueConst*)
+{
+  return MakePairIterator(ctx, source, Pairs, PairKind::kEntry);
+}
+
+JSValue ForEach(JSContext* ctx, JSValueConst source, int argc, JSValueConst* argv)
+{
+  return ForEachPair(ctx, source, Pairs, argc, argv);
 }
 
 JSValue Size(JSContext* ctx, JSValueConst this_val)
@@ -277,10 +299,37 @@ JSValue Size(JSContext* ctx, JSValueConst this_val)
 
 } // namespace
 
+JSValue MakeUrlQueryObject(JSContext* ctx, url::Url value)
+{
+  auto wrapper = std::make_unique<UrlSearchParamsWrapper>();
+  Parse(value.query(), *wrapper);
+  wrapper->associated_url.emplace(std::move(value));
+  LocalValue proto(ctx, JS_GetClassProto(ctx, g_url_search_params_class_id));
+  return NewInstance(ctx, wrapper.release(), proto.get());
+}
+
+url::Url& AssociatedUrl(JSValueConst params)
+{
+  auto& wrapper = *Unwrap(params);
+  auto& value = wrapper.associated_url.value();
+  if (wrapper.changed) {
+    value.SetComponent(url::Url::Component::kSearch, Serialize(wrapper));
+    wrapper.changed = false;
+  }
+  return value;
+}
+
+void ResetUrlQueryObject(JSValueConst params)
+{
+  auto& wrapper = *Unwrap(params);
+  Parse(wrapper.associated_url.value().query(), wrapper);
+  wrapper.changed = false;
+}
+
 void EnsureUrlSearchParamsClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_url_search_params_class_mutex);
-  JS_NewClassID(rt, &g_url_search_params_class_id);
+  EnsureNativeClassId(rt, g_url_search_params_class_id);
   // A reused JSRuntime address must not skip registration (see
   // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
   if (!JS_IsRegisteredClass(rt, g_url_search_params_class_id)) {
@@ -302,12 +351,13 @@ void InstallUrlSearchParamsGlobal(JSContext* ctx, JSValue global)
   EnsureUrlSearchParamsClassRegistered(JS_GetRuntime(ctx));
   JSValue proto = JS_NewObject(ctx);
   DefineGeneratedUrlSearchParamsBindingProto(ctx, proto);
+  JS_SetProperty(
+      ctx, proto, ImplFor(ctx, global)->iterator_symbol, JS_GetPropertyStr(ctx, proto, "entries"));
 
-  JSValue ctor = JS_NewCFunction2(ctx, Constructor, "URLSearchParams", 1, JS_CFUNC_constructor, 0);
-  JS_SetPropertyStr(ctx, ctor, "prototype", JS_DupValue(ctx, proto));
-  JS_SetPropertyStr(ctx, proto, "constructor", JS_DupValue(ctx, ctor));
+  JSValue ctor = JS_NewCFunction2(ctx, Constructor, "URLSearchParams", 0, JS_CFUNC_constructor, 0);
+  JS_SetConstructor(ctx, ctor, proto);
   JS_SetPropertyStr(ctx, global, "URLSearchParams", ctor);
-  JS_FreeValue(ctx, proto);
+  JS_SetClassProto(ctx, g_url_search_params_class_id, proto);
 }
 
 #include "generated/url_search_params_binding_generated.inc"

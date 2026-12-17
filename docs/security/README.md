@@ -1,7 +1,7 @@
 # Security 模块
 
-> 状态：**Partial**（Phase 10 M1：Origin / 同源判定已落地；SOP 实施、CORS、CSP
-> 未开始）。
+> **Partial**。已有 Origin 模型、Cookie 规则和部分 CORS 检查。
+> 当前范围与限制见[安全模型](security-model.md)。
 
 ## 现状（M1）
 
@@ -14,13 +14,10 @@
 
 ## 未实现（诚实标注）
 
-- SOP 在网络读取上的实施（fetch/XHR 读取需 CORS）—— 后续里程碑。
-- CORS 头解析与预检、CSP、secure context、权限系统 —— 后续里程碑。
-- 经典 `<script>`/`<img>` 跨源加载在浏览器中无需 CORS（本引擎目前允许，
-  与规范一致）。
+- 完整的跨源资源策略、CSP、安全上下文和权限系统。
 
 ## 参考
 
 - HTML Standard — Origin / same origin
-- WhatWG Fetch — CORS 模型（后续实施时遵循）
+- [WHATWG Fetch](https://fetch.spec.whatwg.org/#http-cors-protocol)
 - docs/security/security-model.md（威胁模型总纲）

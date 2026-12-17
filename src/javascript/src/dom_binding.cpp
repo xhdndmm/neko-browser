@@ -11,6 +11,7 @@
 #include "neko/javascript/script_engine_internal.h"
 
 #include "binding/binding_internal.h"
+#include "binding/fetch_internal.h"
 
 #include <chrono>
 #include <memory>
@@ -46,16 +47,18 @@ DomBinder::~DomBinder() = default;
 
 base::Result<ScriptValue> DomBinder::Evaluate(std::string_view source, std::string_view filename)
 {
-  const base::Result<ScriptValue> result = impl_->engine.Evaluate(source, filename);
-  impl_->DeliverMutationObservers();
-  return result;
+  return impl_->engine.Evaluate(source, filename);
+}
+
+base::Result<FetchResponse> DomBinder::FetchModuleScript(const std::string& url,
+                                                         bool include_credentials)
+{
+  return LoadModuleScript(*impl_, url, include_credentials);
 }
 
 base::Result<ScriptValue> DomBinder::EvaluateModule(std::string_view source, std::string_view url)
 {
-  const base::Result<ScriptValue> result = impl_->engine.EvaluateModule(source, url);
-  impl_->DeliverMutationObservers();
-  return result;
+  return impl_->engine.EvaluateModule(source, url);
 }
 
 void DomBinder::SetCurrentScript(dom::Element* element)
@@ -116,6 +119,11 @@ void DomBinder::DispatchEvent(dom::Element& element, std::string_view type)
 void DomBinder::DispatchNonBubblingEvent(dom::Element& element, std::string_view type)
 {
   impl_->DispatchNonBubblingToNode(&element, type);
+}
+
+void DomBinder::QueueScriptCompletion(dom::Element& script, bool success)
+{
+  impl_->script_completions.push_back({&script, success});
 }
 
 bool DomBinder::RefreshIntersectionObservers()

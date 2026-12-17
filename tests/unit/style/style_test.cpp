@@ -23,6 +23,28 @@ const ComputedStyle& Style(StyleEngine& engine, dom::Document& doc, std::string_
   return engine.StyleFor(*element);
 }
 
+TEST(StyleTest, CssomPreservesEveryEightBitAlphaAndReducesBoxShorthands)
+{
+  ComputedStyle style;
+  for (int alpha = 0; alpha <= 255; ++alpha) {
+    style.color = css::Color{10, 20, 30, static_cast<std::uint8_t>(alpha)};
+    const auto value = SerializeForCssom(style).at("color");
+    const auto parsed = css::ParseColor(value);
+    ASSERT_TRUE(parsed.has_value()) << value;
+    EXPECT_EQ(*parsed, *style.color) << value;
+    if (alpha == 128)
+      EXPECT_EQ(value, "rgba(10, 20, 30, 0.5)");
+    if (alpha == 255)
+      EXPECT_EQ(value, "rgb(10, 20, 30)");
+  }
+  style.margin_left_auto = style.margin_right_auto = true;
+  style.padding_left.value = 1.5F;
+  const auto result = SerializeForCssom(style);
+  EXPECT_EQ(result.at("margin"), "0px auto");
+  EXPECT_EQ(result.at("padding"), "0px 0px 0px 1.5px");
+  EXPECT_EQ(result.at("border-width"), "0px");
+}
+
 // opacity (CSS Color 4 §3.2): number or percentage, clamped to [0, 1];
 // invalid values are ignored (the initial 1 survives).  NOT inherited.
 TEST(StyleTest, OpacityParsesClampsAndDoesNotInherit)
@@ -922,6 +944,24 @@ TEST(StyleTest, CssWideKeywordsInheritInitialUnset)
   }
 }
 
+TEST(StyleTest, PointSizedFontsAndCalculatedLengthsUseTheSameScale)
+{
+  auto doc = MakeDoc("<style>div{font-size:10pt}p{font:8pt/12pt sans-serif;"
+                     "width:calc(1in - 6pt)}@media (min-width:6in){p{height:1pc}}</style>"
+                     "<body><div><p>links</p></div></body>");
+  StyleEngine engine;
+  engine.SetViewport(600, 400);
+  engine.ApplyStyles(*doc);
+  EXPECT_NEAR(Style(engine, *doc, "div").font_size, 40.0f / 3, 0.001f);
+  const auto& p = Style(engine, *doc, "p");
+  EXPECT_NEAR(p.font_size, 32.0f / 3, 0.001f);
+  EXPECT_FLOAT_EQ(p.line_height, 16);
+  ASSERT_TRUE(p.width);
+  EXPECT_FLOAT_EQ(p.width->calc.offset, 88);
+  ASSERT_TRUE(p.height);
+  EXPECT_FLOAT_EQ(p.height->value, 16);
+}
+
 TEST(StyleTest, EmFontSizeResolution)
 {
   auto doc = MakeDoc(
@@ -972,6 +1012,32 @@ TEST(StyleTest, WidthHeightAndBackground)
   EXPECT_FLOAT_EQ(style.height.value().value, 100.0f);
   ASSERT_TRUE(style.background_color.has_value());
   EXPECT_EQ(style.background_color.value(), (css::Color{255, 0, 0, 255}));
+}
+
+TEST(StyleTest, BackgroundPositionUsesSignedLengthsAndRespectsTheCascade)
+{
+  auto doc = MakeDoc(R"HTML(
+    <style>
+      div {font-size:12px;background:url(tile.png) 0 -17px repeat-x}
+      #x {background-position:calc(50% - 2px) -1.5em;background-repeat:no-repeat}
+      #y {background-position:top}
+      #z {background-position:120% -15%}
+    </style><body><div id="x"></div><div id="y"></div><div id="z"></div></body>
+  )HTML");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+  const auto& x = Style(engine, *doc, "#x");
+  EXPECT_FLOAT_EQ(x.background_position_x, 0.5F);
+  EXPECT_FLOAT_EQ(x.background_offset_x, -2.0F);
+  EXPECT_FLOAT_EQ(x.background_offset_y, -18.0F);
+  EXPECT_FALSE(x.background_repeat_x);
+  const auto& y = Style(engine, *doc, "#y");
+  EXPECT_FLOAT_EQ(y.background_position_x, 0.5F);
+  EXPECT_FLOAT_EQ(y.background_position_y, 0.0F);
+  EXPECT_FLOAT_EQ(y.background_offset_y, 0.0F);
+  const auto& z = Style(engine, *doc, "#z");
+  EXPECT_FLOAT_EQ(z.background_position_x, 1.2F);
+  EXPECT_FLOAT_EQ(z.background_position_y, -0.15F);
 }
 
 // background-repeat / background-position keywords must survive parsing:
@@ -1195,13 +1261,30 @@ TEST(StyleTest, BoxSizingFromStylesheet)
   EXPECT_EQ(Style(engine, *doc, "#x").box_sizing, BoxSizing::kBorderBox);
 }
 
+TEST(StyleTest, BoxSizingInheritsOnlyWhenRequested)
+{
+  auto doc = MakeDoc(R"HTML(
+    <style>
+      html { box-sizing: border-box }
+      *, *:before, *:after { box-sizing: inherit }
+    </style>
+    <main><div><img id="avatar"></div>
+      <div style="box-sizing:unset"><span id="content"></span></div>
+      <div id="initial" style="box-sizing:initial"></div>
+    </main>)HTML");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+  EXPECT_EQ(Style(engine, *doc, "#avatar").box_sizing, BoxSizing::kBorderBox);
+  EXPECT_EQ(Style(engine, *doc, "#content").box_sizing, BoxSizing::kContentBox);
+  EXPECT_EQ(Style(engine, *doc, "#initial").box_sizing, BoxSizing::kContentBox);
+}
+
 // <pre> is defined by its whitespace handling: the UA stylesheet has to say
 // `white-space: pre`.  The property itself was implemented and the declaration was
 // simply missing, so every <pre> collapsed its newlines and indentation -- the
 // ASCII art on miaow.com rendered as one long line.
-// <center> is obsolete but still in the HTML rendering section's UA rules:
-// `center { display: block; text-align: center }`.  Without it the element was an
-// unknown inline, and a table inside it lost its layout entirely (miaow.com).
+// <center> generates a block with a text alignment hint. As an unknown
+// inline it used to swallow its descendants' table formatting context.
 TEST(StyleTest, CenterElementIsABlockThatCentersText)
 {
   auto doc = html::Parser("<html><body><center id=\"c\"><table><tr><td id=\"d\">x</td>"
@@ -1213,6 +1296,52 @@ TEST(StyleTest, CenterElementIsABlockThatCentersText)
   EXPECT_EQ(Style(engine, *doc, "#c").text_align, TextAlign::kCenter);
   // text-align inherits, which is what centers the table's cell contents too.
   EXPECT_EQ(Style(engine, *doc, "#d").text_align, TextAlign::kCenter);
+}
+
+TEST(StyleTest, TableDimensionHintsUseNonzeroHtmlDimensions)
+{
+  auto doc = MakeDoc("<body><table width='  62.5%'><tr>"
+                     "<td id=a width='120px' nowrap>A</td><td id=b width=0>B</td>"
+                     "<td id=c width=-10>C</td><th id=d width='10.25%tail'>D</th>"
+                     "<td id=e width='12e4'>E</td>"
+                     "<td id=f width='99999999999999999999'>F</td></tr></table></body>");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+  const auto& table = Style(engine, *doc, "table");
+  ASSERT_TRUE(table.width);
+  EXPECT_TRUE(table.width->percent);
+  EXPECT_FLOAT_EQ(table.width->value, 62.5f);
+  const auto& a = Style(engine, *doc, "#a");
+  ASSERT_TRUE(a.width);
+  EXPECT_FALSE(a.width->percent);
+  EXPECT_FLOAT_EQ(a.width->value, 120);
+  EXPECT_EQ(a.white_space, WhiteSpace::kNowrap);
+  EXPECT_FALSE(Style(engine, *doc, "#b").width);
+  EXPECT_FALSE(Style(engine, *doc, "#c").width);
+  const auto& d = Style(engine, *doc, "#d");
+  ASSERT_TRUE(d.width);
+  EXPECT_TRUE(d.width->percent);
+  EXPECT_FLOAT_EQ(d.width->value, 10.25f);
+  const auto& e = Style(engine, *doc, "#e");
+  ASSERT_TRUE(e.width);
+  EXPECT_FLOAT_EQ(e.width->value, 12);
+  EXPECT_FALSE(Style(engine, *doc, "#f").width);
+}
+
+TEST(StyleTest, CssWidthsAndWhitespaceOverrideTableHints)
+{
+  auto doc = MakeDoc("<body><table width=200 style='width:auto'><tr>"
+                     "<td id=a width='33%' style='width:initial'>A</td>"
+                     "<td id=b width=23 nowrap style='width:42px;white-space:normal'>B</td>"
+                     "</tr></table></body>");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+  EXPECT_FALSE(Style(engine, *doc, "table").width);
+  EXPECT_FALSE(Style(engine, *doc, "#a").width);
+  const auto& b = Style(engine, *doc, "#b");
+  ASSERT_TRUE(b.width);
+  EXPECT_FLOAT_EQ(b.width->value, 42);
+  EXPECT_EQ(b.white_space, WhiteSpace::kNormal);
 }
 
 TEST(StyleTest, PreElementPreservesWhitespaceByDefault)

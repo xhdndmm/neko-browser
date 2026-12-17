@@ -112,6 +112,12 @@ void AppendTokenText(const CssToken& token, std::string& out)
   case CssTokenType::kCloseParen:
     out.push_back(')');
     break;
+  case CssTokenType::kOpenBrace:
+    out.push_back('{');
+    break;
+  case CssTokenType::kCloseBrace:
+    out.push_back('}');
+    break;
   case CssTokenType::kWhitespace:
     if (!out.empty() && out.back() != ' ') {
       out.push_back(' ');
@@ -123,26 +129,53 @@ void AppendTokenText(const CssToken& token, std::string& out)
   }
 }
 
-// Collects tokens until ';' or '}' or EOF, reconstructing the raw value text.
-std::string CollectValueText(TokenStream& stream, bool& important)
+// CSS Syntax §5.5.6. Only top-level separators terminate a declaration.
+// Walk nested component values with an explicit stack bounded by token count.
+bool CollectValue(TokenStream& stream, Declaration& declaration)
 {
+  using Type = CssTokenType;
+  std::vector<Type> closing;
   std::string out;
-  important = false;
-  while (!stream.AtEnd() && stream.Peek().type != CssTokenType::kSemicolon &&
-         stream.Peek().type != CssTokenType::kCloseBrace) {
-    const CssToken& token = stream.Next();
-    if (token.type == CssTokenType::kDelim && token.text == "!") {
+  bool valid = true;
+  while (!stream.AtEnd()) {
+    const auto type = stream.Peek().type;
+    if (closing.empty() && (type == Type::kSemicolon || type == Type::kCloseBrace))
+      break;
+    const auto& token = stream.Next();
+    if (closing.empty() && type == Type::kDelim && token.text == "!") {
       stream.SkipWhitespace();
-      if (!stream.AtEnd() && stream.Peek().type == CssTokenType::kIdent &&
-          stream.Peek().text == "important") {
+      if (!stream.AtEnd() && stream.Peek().type == Type::kIdent &&
+          base::AsciiEqualsIgnoreCase(stream.Peek().text, "important")) {
         stream.Next();
-        important = true;
+        stream.SkipWhitespace();
+        if (stream.AtEnd() || stream.Peek().type == Type::kSemicolon ||
+            stream.Peek().type == Type::kCloseBrace) {
+          declaration.important = true;
+          break;
+        }
       }
+      valid = false;
       continue;
+    }
+    if (type == Type::kOpenParen)
+      closing.push_back(Type::kCloseParen);
+    else if (type == Type::kOpenBracket)
+      closing.push_back(Type::kCloseBracket);
+    else if (type == Type::kOpenBrace)
+      closing.push_back(Type::kCloseBrace);
+    else if (type == Type::kCloseParen || type == Type::kCloseBracket ||
+             type == Type::kCloseBrace) {
+      if (closing.empty() || closing.back() != type)
+        valid = false;
+      else
+        closing.pop_back();
     }
     AppendTokenText(token, out);
   }
-  return std::string(TrimView(out));
+  if (!valid || !closing.empty())
+    return false;
+  declaration.value = TrimView(out);
+  return true;
 }
 
 // Parses declarations until '}' or EOF; consumes a trailing '}' if present.
@@ -173,8 +206,11 @@ std::vector<Declaration> ParseDeclarationBody(TokenStream& stream)
       stream.SkipWhitespace();
       if (!stream.AtEnd() && stream.Peek().type == CssTokenType::kColon) {
         stream.Next();
-        declaration.value = CollectValueText(stream, declaration.important);
-        declarations.push_back(std::move(declaration));
+        if (CollectValue(stream, declaration))
+          declarations.push_back(std::move(declaration));
+      } else {
+        // A missing colon invalidates the entire declaration.
+        CollectValue(stream, declaration);
       }
     }
     if (!stream.AtEnd() && stream.Peek().type == CssTokenType::kSemicolon) {
@@ -507,6 +543,21 @@ std::vector<Declaration> ParseDeclarationBlock(std::string_view text)
   const std::vector<CssToken> tokens = tokenizer.Tokenize();
   TokenStream stream(tokens);
   return ParseDeclarationBody(stream);
+}
+
+std::optional<Declaration> ParseSingleProperty(std::string_view name, std::string_view value)
+{
+  const auto property = Tokenizer(name).Tokenize();
+  if (property.size() != 2 || property[0].type != CssTokenType::kIdent ||
+      property[0].text != name || name == "-" || name == "--")
+    return std::nullopt;
+  const auto tokens = Tokenizer(value).Tokenize();
+  TokenStream stream(tokens);
+  Declaration result;
+  result.property = IsCustomPropertyName(name) ? std::string(name) : base::ToLower(name);
+  if (!CollectValue(stream, result) || !stream.AtEnd() || result.important || result.value.empty())
+    return std::nullopt;
+  return result;
 }
 
 } // namespace neko::css

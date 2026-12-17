@@ -71,6 +71,14 @@ neko::base::Result<neko::network::HttpResponse> FetchAny(
   return neko::network::HttpGet(url);
 }
 
+neko::base::Result<neko::network::HttpResponse>
+FetchScript(const neko::url::Url& url, const neko::browser::RequestContext& context)
+{
+  if (context.single_hop)
+    return neko::browser::FetchScriptHop(url, context, {});
+  return neko::network::HttpGet(url);
+}
+
 std::string DefaultProfileDir()
 {
   const char* env = std::getenv("NEKO_PROFILE");
@@ -158,9 +166,7 @@ neko::base::Result<void> LoadLocalTarget(
     *script_runtime = neko::browser::RunPageScripts(
         page,
         "",
-        [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-          return neko::network::HttpGet(u);
-        },
+        FetchScript,
         [](std::string_view level, std::string_view text) {
           std::cout << "[" << level << "] " << text << "\n";
         },
@@ -171,9 +177,7 @@ neko::base::Result<void> LoadLocalTarget(
     neko::browser::RunPageScripts(
         page,
         "",
-        [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-          return neko::network::HttpGet(u);
-        },
+        FetchScript,
         [](std::string_view level, std::string_view text) {
           std::cout << "[" << level << "] " << text << "\n";
         },
@@ -241,7 +245,7 @@ neko::base::Result<void> LoadTarget(
 #endif
   const auto parsed = neko::url::Url::Parse(target);
   if (parsed.has_value()) {
-    const neko::url::Url& url = parsed.value();
+    neko::url::Url url = parsed.value();
     if (url.scheme() == "http" || url.scheme() == "https") {
       // --perf-report phase timings (perf_report.h).  Handed to |perf| at the
       // end of this branch; a script-triggered navigation returns through the
@@ -264,6 +268,16 @@ neko::base::Result<void> LoadTarget(
       const auto response = document_fetch ? document_fetch(url) : neko::network::HttpGet(url);
       if (!response) {
         return neko::base::Err(response.error());
+      }
+      // The final HTTP hop owns the document's origin, location and base
+      // URL, including when the network child followed the redirects.
+      if (!response.value().final_url.empty()) {
+        auto destination = neko::url::Url::Parse(response.value().final_url);
+        if (!destination ||
+            (destination.value().scheme() != "http" && destination.value().scheme() != "https")) {
+          return neko::base::Err(neko::base::Error::Network("invalid HTTP response URL"));
+        }
+        url = std::move(destination.value());
       }
       NEKO_LOG_INFO("HTTP " + std::to_string(response.value().status_code) + " (" +
                     std::to_string(response.value().body.size()) + " bytes)");
@@ -309,9 +323,7 @@ neko::base::Result<void> LoadTarget(
         *script_runtime = neko::browser::RunPageScripts(
             page,
             url.Serialize(),
-            [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-              return neko::network::HttpGet(u);
-            },
+            FetchScript,
             [](std::string_view level, std::string_view text) {
               std::cout << "[" << level << "] " << text << "\n";
             },
@@ -323,9 +335,7 @@ neko::base::Result<void> LoadTarget(
         neko::browser::RunPageScripts(
             page,
             url.Serialize(),
-            [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-              return neko::network::HttpGet(u);
-            },
+            FetchScript,
             [](std::string_view level, std::string_view text) {
               std::cout << "[" << level << "] " << text << "\n";
             },
@@ -359,7 +369,9 @@ neko::base::Result<void> LoadTarget(
                           indexed_db,
                           depth + 1,
                           script_runtime,
-                          document_fetch);
+                          document_fetch,
+                          final_url,
+                          perf);
       }
       // Scripts may have injected <link rel=stylesheet> (e.g. Bing's
       // as-css-link) after the initial stylesheet pass; fetch those so the
@@ -420,9 +432,7 @@ neko::base::Result<void> LoadTarget(
         *script_runtime = neko::browser::RunPageScripts(
             page,
             "",
-            [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-              return neko::network::HttpGet(u);
-            },
+            FetchScript,
             [](std::string_view level, std::string_view text) {
               std::cout << "[" << level << "] " << text << "\n";
             },
@@ -433,9 +443,7 @@ neko::base::Result<void> LoadTarget(
         neko::browser::RunPageScripts(
             page,
             "",
-            [](const neko::url::Url& u, const neko::browser::RequestContext&) {
-              return neko::network::HttpGet(u);
-            },
+            FetchScript,
             [](std::string_view level, std::string_view text) {
               std::cout << "[" << level << "] " << text << "\n";
             },

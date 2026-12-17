@@ -63,6 +63,28 @@ TEST(UrlTest, EmptyPortIsNormalizedAway)
   EXPECT_EQ(r.value().Serialize(), "https://example.com/path");
 }
 
+TEST(UrlTest, ComponentWritesKeepDelimitersInTheirOwnFields)
+{
+  auto parsed = Url::Parse("https://example.test:8443/path");
+  ASSERT_TRUE(parsed.has_value());
+  auto& value = parsed.value();
+  using Part = Url::Component;
+  EXPECT_TRUE(value.SetComponent(Part::kHost, "new.test"));
+  EXPECT_EQ(value.GetComponent(Part::kHost), "new.test:8443");
+  EXPECT_TRUE(value.SetComponent(Part::kPort, "443"));
+  EXPECT_EQ(value.GetComponent(Part::kPort), "");
+  EXPECT_FALSE(value.SetComponent(Part::kHostname, "a.test:22"));
+  EXPECT_FALSE(value.SetComponent(Part::kHost, "user@other.test"));
+  EXPECT_FALSE(value.SetComponent(Part::kProtocol, "data:"));
+  EXPECT_TRUE(value.SetComponent(Part::kPathname, "a/../b #?"));
+  EXPECT_TRUE(value.SetComponent(Part::kSearch, "??é#'"));
+  EXPECT_TRUE(value.SetComponent(Part::kHash, "#a ?b#c"));
+  EXPECT_EQ(value.Serialize(true), "https://new.test/b%20%23%3F??%C3%A9%23%27#a%20?b#c");
+  EXPECT_EQ(value.Serialize(), "https://new.test/b%20%23%3F??%C3%A9%23%27");
+  EXPECT_FALSE(value.SetComponent(Part::kHref, "relative"));
+  EXPECT_EQ(value.GetComponent(Part::kOrigin), "https://new.test");
+}
+
 TEST(UrlTest, ParseQueryAndFragment)
 {
   const auto r = Url::Parse("https://example.com/a/b?x=1#section");
@@ -75,6 +97,36 @@ TEST(UrlTest, ParseQueryAndFragment)
   EXPECT_EQ(u.fragment(), "section");
   EXPECT_EQ(u.Serialize(), "https://example.com/a/b?x=1");
   EXPECT_EQ(u.Serialize(/*include_fragment=*/true), "https://example.com/a/b?x=1#section");
+}
+
+TEST(UrlTest, QueryDelimitersInsideFragmentsNeverEnterTheRequestTarget)
+{
+  const auto base = Url::Parse("https://example.test/a?before=1#old");
+  ASSERT_TRUE(base.has_value());
+  for (const char* input : {"https://example.test/item#tab?state=1",
+                            "/item#tab?state=1",
+                            "//example.test/item#tab?state=1"}) {
+    auto page = Url::Parse(input, base.value());
+    ASSERT_TRUE(page.has_value());
+    EXPECT_FALSE(page.value().has_query());
+    EXPECT_EQ(page.value().fragment(), "tab?state=1");
+    EXPECT_EQ(page.value().Serialize(), "https://example.test/item");
+    EXPECT_EQ(page.value().Serialize(true), "https://example.test/item#tab?state=1");
+  }
+  auto query = Url::Parse("?next=2#client?more", base.value());
+  ASSERT_TRUE(query.has_value());
+  EXPECT_EQ(query.value().query(), "next=2");
+  EXPECT_EQ(query.value().fragment(), "client?more");
+  EXPECT_EQ(query.value().Serialize(), "https://example.test/a?next=2");
+  auto empty = Url::Parse("", base.value());
+  ASSERT_TRUE(empty.has_value());
+  EXPECT_EQ(empty.value().Serialize(true), "https://example.test/a?before=1");
+}
+
+TEST(UrlTest, RejectsControlCharactersInUserInfo)
+{
+  EXPECT_FALSE(Url::Parse("https://name\t@example.test/").has_value());
+  EXPECT_FALSE(Url::Parse("https://user:pass\n@example.test/").has_value());
 }
 
 TEST(UrlTest, ParseUserInfo)
@@ -275,6 +327,14 @@ TEST(UrlTest, NonSpecialScheme)
   EXPECT_EQ(r.value().scheme(), "mailto");
   EXPECT_FALSE(r.value().has_authority());
   EXPECT_EQ(r.value().path(), "user@example.com");
+}
+
+TEST(UrlTest, FormComponentsUsePlusAndPreserveEncodedPlus)
+{
+  EXPECT_EQ(FormEncodeComponent("a b+c~*_.-!"), "a+b%2Bc%7E*_.-%21");
+  EXPECT_EQ(FormDecodeComponent("a+b%2Bc%7E*_.-%21"), "a b+c~*_.-!");
+  EXPECT_EQ(FormDecodeComponent("%EF%BB%BF%F0%90%80X"), "\xEF\xBB\xBF\xEF\xBF\xBDX");
+  EXPECT_EQ(FormDecodeComponent("%ff%2"), "\xEF\xBF\xBD%2");
 }
 
 TEST(UrlTest, PercentEncodeDecode)

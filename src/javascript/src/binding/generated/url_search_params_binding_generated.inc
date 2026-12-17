@@ -21,6 +21,10 @@ constexpr JSCFunctionListEntry kUrlSearchParamsBindingProtoMethods[] = {
     JS_CFUNC_DEF("getAll", 1, GetAll),
     JS_CFUNC_DEF("has", 1, Has),
     JS_CFUNC_DEF("sort", 0, Sort),
+    JS_CFUNC_DEF("keys", 0, Keys),
+    JS_CFUNC_DEF("values", 0, Values),
+    JS_CFUNC_DEF("entries", 0, Entries),
+    JS_CFUNC_DEF("forEach", 1, ForEach),
     JS_CFUNC_DEF("toString", 0, ToString),
 };
 

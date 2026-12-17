@@ -4,6 +4,16 @@
 
 ## 已实现
 
+- HTTP 跳转完成后，地址栏和当前历史项记录最终地址，前进、后退、刷新
+  使用该地址。命令行按最终响应地址设置脚本来源、文档位置和相对资源基准。
+  覆盖见 `BrowserControllerTest.HttpRedirectCommitsOneFinalNavigationEntry`
+  和使用本地 HTTP 服务的 `HeadlessNavigation.RedirectedDocument`。
+- URL 解析遵循 [URL 标准的查询和片段状态](https://url.spec.whatwg.org/#query-state)
+  与 [RFC 3986 §5.2](https://www.rfc-editor.org/rfc/rfc3986#section-5.2)。
+  绝对 URL、相对引用和网络路径均先分离片段，再处理查询。HTTP 请求目标只包含
+  路径和片段前的查询，`#` 之后的客户端路由参数不会发给服务器。空引用保留原有
+  查询并移除片段。原生解析器拒绝 authority 中的 ASCII 控制字符，包括用户信息。
+  `HttpTest.RequestTargetOmitsClientSideRoutingState` 在本机回环服务上检查请求行。
 - TCP Socket 抽象（POSIX + Windows/Winsock；平台差异集中在模块内
   `src/socket_platform.{h,cpp}`；连接超时、完整收发）
 - **DNS 客户端（ADR 0018）**：自研 RFC 1035 报文编解码（A/AAAA/CNAME、
@@ -12,6 +22,11 @@
   `Socket::Connect` 顺序 = 数字地址 → hosts → 内置 DNS → getaddrinfo 回退
 - HTTP/1.1 GET：请求构建、响应解析（状态行/头/体）、Content-Length、
   chunked 传输、重定向跟随（301/302/303/307/308）
+- 按 [RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)
+  在响应头结束处完成 204 和 304。即使没有长度字段，客户端也能立即复用干净的
+  持久连接。普通 HTTP 请求收到 100、103 等临时响应后继续读取最终响应，不合并
+  临时响应头。单次交换最多允许 16 个临时响应，所有响应头合计不超过 256 KiB。
+  普通客户端拒绝意外的 101，WebSocket 使用独立的升级握手。
 - **HTTPS/TLS**：`TlsSocket` 封装 OpenSSL（ADR 0010）——证书+主机名校验、
   SNI、TLS≥1.2；`HttpGet` 对 https:// 自动启用
 - **信任库发现**（`src/system_trust_store.{h,cpp}`）：按**运行主机**的 CA 布局

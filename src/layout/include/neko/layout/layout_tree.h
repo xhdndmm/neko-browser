@@ -62,9 +62,9 @@ struct TextRun
   float padding_bottom = 0;
 };
 
-// A positioned atomic inline box within a line.  It is either a replaced
-// <img> (|image| set) or an inline-block (|block_box| set); the box's width/
-// height on the line is |width|/|height|.
+// A positioned atomic inline box within a line. Plain images use the
+// fragment directly. Inline blocks and decorated images carry a LayoutBox
+// for their border and content, with margins included in the line advance.
 struct InlineBox
 {
   const dom::Element* element = nullptr;

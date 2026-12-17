@@ -7,17 +7,13 @@
 //   TextDecoder    -> neko::base::encoding (WHATWG Encoding Standard decoders,
 //                     so every label the engine can decode is supported)
 //   atob/btoa      -> a local RFC 4648 codec (Latin-1 semantics, like browsers)
-//   structuredClone-> a real recursive clone (cycles, Date, ArrayBuffer and
-//                     typed arrays included); Map/Set/Blob/File are rejected
-//                     with a DataCloneError, as the spec permits for
-//                     non-cloneable values
+//   structuredClone lives in structured_clone.cpp.
 //   CSS.escape     -> the CSSOM ident-escape algorithm
 //   CSS.supports   -> the engine's own CSS value parser (a declaration is
 //                     "supported" when it parses)
 //
 // Documented limitations: TextDecoder is non-streaming (decode(bytes,
-// {stream:true}) decodes what it was given and ignores the option), and
-// structuredClone does not transfer (transfer lists are not implemented).
+// {stream:true}) decodes what it was given and ignores the option).
 
 #include "neko/base/encoding.h"
 #include "neko/base/utf8.h"
@@ -34,12 +30,32 @@
 #include <quickjs.h>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace neko::javascript {
 void DefineGeneratedPlatformBindingEncoderProto(JSContext* ctx, JSValue encoder_proto);
 void DefineGeneratedPlatformBindingDecoderProto(JSContext* ctx, JSValue decoder_proto);
+
+// Logs through the engine's own console binding (the same sink console.error
+// uses), so uncaught microtask errors show up exactly like console errors.
+void LogErrorToConsole(JSContext* ctx, JSValueConst text)
+{
+  JSValue global = JS_GetGlobalObject(ctx);
+  JSValue console = JS_GetPropertyStr(ctx, global, "console");
+  JSValue error_fn = JS_IsObject(console) ? JS_GetPropertyStr(ctx, console, "error") : JS_UNDEFINED;
+  if (JS_IsFunction(ctx, error_fn)) {
+    JSValue result = JS_Call(ctx, error_fn, console, 1, &text);
+    JS_FreeValue(ctx, result);
+  }
+  JS_FreeValue(ctx, error_fn);
+  JS_FreeValue(ctx, console);
+  JS_FreeValue(ctx, global);
+  // A page can replace console or throw from its error sink. Reporting a
+  // callback error must not poison the next callback in the same job.
+  if (JS_HasException(ctx)) {
+    JS_FreeValue(ctx, JS_GetException(ctx));
+  }
+}
 
 namespace {
 
@@ -414,22 +430,6 @@ JSValue Atob(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* 
 // queueMicrotask
 // ---------------------------------------------------------------------------
 
-// Logs through the engine's own console binding (the same sink console.error
-// uses), so uncaught microtask errors show up exactly like console errors.
-void LogErrorToConsole(JSContext* ctx, JSValueConst text)
-{
-  JSValue global = JS_GetGlobalObject(ctx);
-  JSValue console = JS_GetPropertyStr(ctx, global, "console");
-  JSValue error_fn = JS_GetPropertyStr(ctx, console, "error");
-  if (JS_IsFunction(ctx, error_fn)) {
-    JSValue result = JS_Call(ctx, error_fn, console, 1, &text);
-    JS_FreeValue(ctx, result);
-  }
-  JS_FreeValue(ctx, error_fn);
-  JS_FreeValue(ctx, console);
-  JS_FreeValue(ctx, global);
-}
-
 JSValue MicrotaskJob(JSContext* ctx, int /*argc*/, JSValueConst* argv)
 {
   if (argv == nullptr || !JS_IsFunction(ctx, argv[0])) {
@@ -466,212 +466,6 @@ JSValue QueueMicrotask(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSVa
   JS_EnqueueJob(ctx, MicrotaskJob, 1, &callback);
   JS_FreeValue(ctx, callback);
   return JS_UNDEFINED;
-}
-
-// ---------------------------------------------------------------------------
-// structuredClone
-// ---------------------------------------------------------------------------
-
-struct CloneContext
-{
-  JSContext* ctx = nullptr;
-  // Original -> clone, so cycles and shared references stay shared.
-  std::unordered_map<JSObject*, JSValue> seen;
-};
-
-// Throws a DOMException-style DataCloneError (the spec's error for
-// non-cloneable values) and returns JS_EXCEPTION.
-JSValue DataCloneError(JSContext* ctx, const char* what)
-{
-  JSValue error = JS_NewError(ctx);
-  JS_SetPropertyStr(ctx, error, "name", NewString(ctx, "DataCloneError"));
-  JS_SetPropertyStr(ctx, error, "message", NewString(ctx, what));
-  return JS_Throw(ctx, error);
-}
-
-JSValue CloneValue(CloneContext& cx, JSValueConst value);
-
-// Clones an ArrayBuffer or any view over one (typed array / DataView).
-JSValue CloneArrayBufferLike(CloneContext& cx, JSValueConst value)
-{
-  JSContext* ctx = cx.ctx;
-  std::size_t size = 0;
-  if (std::uint8_t* data = JS_GetArrayBuffer(ctx, &size, value); data != nullptr) {
-    return JS_NewArrayBufferCopy(ctx, data, size);
-  }
-  std::size_t byte_offset = 0;
-  std::size_t length = 0;
-  JSValue buffer = JS_GetTypedArrayBuffer(ctx, value, &byte_offset, &length, nullptr);
-  if (JS_IsException(buffer)) {
-    JS_FreeValue(ctx, JS_GetException(ctx));
-    return JS_EXCEPTION; // not a buffer source
-  }
-  std::size_t buffer_size = 0;
-  std::uint8_t* buffer_data = JS_GetArrayBuffer(ctx, &buffer_size, buffer);
-  JS_FreeValue(ctx, buffer);
-  if (buffer_data == nullptr) {
-    return DataCloneError(ctx, "value is not cloneable");
-  }
-  // A typed array clones into the same class; a plain buffer clone keeps the
-  // view's window into it.
-  JSValue ctor = JS_GetPropertyStr(ctx, value, "constructor");
-  const bool has_ctor = JS_IsFunction(ctx, ctor);
-  JSValue is_view_check = has_ctor ? JS_GetPropertyStr(ctx, ctor, "name") : JS_UNDEFINED;
-  const char* ctor_name = JS_IsString(is_view_check) ? JS_ToCString(ctx, is_view_check) : nullptr;
-  const bool is_typed_array = ctor_name != nullptr && std::strcmp(ctor_name, "ArrayBuffer") != 0 &&
-                              std::strcmp(ctor_name, "SharedArrayBuffer") != 0;
-  if (ctor_name != nullptr) {
-    JS_FreeCString(ctx, ctor_name);
-  }
-  JS_FreeValue(ctx, is_view_check);
-  if (!has_ctor || !is_typed_array) {
-    JS_FreeValue(ctx, ctor);
-    // Nested ArrayBuffer: clone it whole.
-    JSValue cloned = JS_NewArrayBufferCopy(ctx, buffer_data, buffer_size);
-    return cloned;
-  }
-  JSValue cloned_buffer = JS_NewArrayBufferCopy(ctx, buffer_data, buffer_size);
-  JSValue args[3] = {cloned_buffer,
-                     JS_NewInt64(ctx, static_cast<int64_t>(byte_offset)),
-                     JS_NewInt64(ctx, static_cast<int64_t>(length / std::max<std::size_t>(1, 1)))};
-  // Call the view's own constructor over the cloned buffer.
-  JSValue cloned_view = JS_CallConstructor(ctx, ctor, 3, args);
-  JS_FreeValue(ctx, args[1]);
-  JS_FreeValue(ctx, args[2]);
-  JS_FreeValue(ctx, cloned_buffer);
-  JS_FreeValue(ctx, ctor);
-  return cloned_view;
-}
-
-JSValue CloneObject(CloneContext& cx, JSValueConst value)
-{
-  JSContext* ctx = cx.ctx;
-  // Date: clone from its numeric time value.
-  JSValue tag = JS_GetPropertyStr(ctx, value, "constructor");
-  if (JS_IsFunction(ctx, tag)) {
-    JSValue name = JS_GetPropertyStr(ctx, tag, "name");
-    const char* ctor = JS_IsString(name) ? JS_ToCString(ctx, name) : nullptr;
-    const std::string ctor_name = ctor != nullptr ? ctor : "";
-    if (ctor != nullptr) {
-      JS_FreeCString(ctx, ctor);
-    }
-    JS_FreeValue(ctx, name);
-    if (ctor_name == "Date") {
-      JSValue time_fn = JS_GetPropertyStr(ctx, value, "getTime");
-      JSValue millis =
-          JS_IsFunction(ctx, time_fn) ? JS_Call(ctx, time_fn, value, 0, nullptr) : JS_UNDEFINED;
-      JS_FreeValue(ctx, time_fn);
-      if (JS_IsException(millis)) {
-        JS_FreeValue(ctx, tag);
-        return millis;
-      }
-      JSValue args[1] = {millis};
-      JSValue cloned = JS_CallConstructor(ctx, tag, 1, args);
-      JS_FreeValue(ctx, millis);
-      JS_FreeValue(ctx, tag);
-      return cloned;
-    }
-    if (ctor_name == "Map" || ctor_name == "Set" || ctor_name == "WeakMap" ||
-        ctor_name == "WeakSet" || ctor_name == "Promise" || ctor_name == "RegExp" ||
-        ctor_name == "Error" || ctor_name.find("Function") != std::string::npos) {
-      JS_FreeValue(ctx, tag);
-      return DataCloneError(ctx, "value is not cloneable");
-    }
-    JS_FreeValue(ctx, tag);
-  } else {
-    JS_FreeValue(ctx, tag);
-  }
-
-  auto* object = JS_VALUE_GET_PTR(value);
-  const auto as_key = static_cast<JSObject*>(object);
-  if (const auto it = cx.seen.find(as_key); it != cx.seen.end()) {
-    return JS_DupValue(ctx, it->second);
-  }
-  const bool is_array = JS_IsArray(value);
-  JSValue cloned = is_array ? JS_NewArray(ctx) : JS_NewObjectProto(ctx, JS_UNDEFINED);
-  if (JS_IsException(cloned)) {
-    return cloned;
-  }
-  cx.seen.emplace(as_key, JS_DupValue(ctx, cloned));
-
-  JSPropertyEnum* props = nullptr;
-  std::uint32_t count = 0;
-  if (JS_GetOwnPropertyNames(ctx, &props, &count, value, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) !=
-      0) {
-    JS_FreeValue(ctx, cloned);
-    return JS_ThrowInternalError(ctx, "structuredClone: could not enumerate properties");
-  }
-  for (std::uint32_t i = 0; i < count; ++i) {
-    JSValue property = JS_GetProperty(ctx, value, props[i].atom);
-    if (JS_IsException(property)) {
-      // The partially built clone must be released here: it is still in
-      // |cx.seen| (which the caller frees), but the local reference would
-      // otherwise leak the object for the runtime's whole lifetime (and trip
-      // QuickJS's "gc_obj_list is empty" assertion at teardown).
-      JS_FreePropertyEnum(ctx, props, count);
-      JS_FreeValue(ctx, cloned);
-      return property;
-    }
-    JSValue cloned_property = CloneValue(cx, property);
-    JS_FreeValue(ctx, property);
-    if (JS_IsException(cloned_property)) {
-      JS_FreePropertyEnum(ctx, props, count);
-      // Release the partial clone: its local reference would otherwise keep
-      // the object alive for the runtime's whole lifetime (and trip QuickJS's
-      // "gc_obj_list is empty" assertion at teardown).
-      JS_FreeValue(ctx, cloned);
-      return cloned_property;
-    }
-    if (is_array) {
-      JS_SetProperty(ctx, cloned, props[i].atom, cloned_property);
-    } else {
-      JS_DefinePropertyValue(ctx, cloned, props[i].atom, cloned_property, JS_PROP_C_W_E);
-    }
-  }
-  JS_FreePropertyEnum(ctx, props, count);
-  return cloned;
-}
-
-JSValue CloneValue(CloneContext& cx, JSValueConst value)
-{
-  JSContext* ctx = cx.ctx;
-  if (JS_IsUndefined(value) || JS_IsNull(value) || JS_IsBool(value) || JS_IsNumber(value) ||
-      JS_IsString(value) || JS_IsSymbol(value)) {
-    return JS_DupValue(ctx, value);
-  }
-  if (!JS_IsObject(value)) {
-    return DataCloneError(ctx, "value is not cloneable");
-  }
-  // Buffers and views (checked before plain objects) — BigInt values are
-  // objects in QuickJS and are handled here as immutable.
-  if (JS_IsBigInt(value)) {
-    return JS_DupValue(ctx, value);
-  }
-  if (std::size_t size = 0; JS_GetArrayBuffer(ctx, &size, value) != nullptr) {
-    return CloneArrayBufferLike(cx, value);
-  }
-  JSValue prototype_probe = JS_GetTypedArrayBuffer(ctx, value, nullptr, nullptr, nullptr);
-  if (!JS_IsException(prototype_probe)) {
-    JS_FreeValue(ctx, prototype_probe);
-    return CloneArrayBufferLike(cx, value);
-  }
-  JS_FreeValue(ctx, JS_GetException(ctx));
-  return CloneObject(cx, value);
-}
-
-JSValue StructuredClone(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
-{
-  if (argc < 1) {
-    return JS_ThrowTypeError(ctx, "structuredClone requires a value");
-  }
-  CloneContext cx;
-  cx.ctx = ctx;
-  JSValue cloned = CloneValue(cx, argv[0]);
-  for (auto& [key, clone] : cx.seen) {
-    (void)key;
-    JS_FreeValue(ctx, clone);
-  }
-  return cloned;
 }
 
 // ---------------------------------------------------------------------------
@@ -786,7 +580,7 @@ void DefinePlatformGlobals(JSContext* ctx)
     // A reused JSRuntime address must not skip registration (see
     // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
     if (g_text_encoder_class_id == 0) {
-      JS_NewClassID(rt, &g_text_encoder_class_id);
+      EnsureNativeClassId(rt, g_text_encoder_class_id);
     }
     if (!JS_IsRegisteredClass(rt, g_text_encoder_class_id)) {
       JSClassDef encoder_def = {};
@@ -795,7 +589,7 @@ void DefinePlatformGlobals(JSContext* ctx)
       JS_NewClass(rt, g_text_encoder_class_id, &encoder_def);
     }
     if (g_text_decoder_class_id == 0) {
-      JS_NewClassID(rt, &g_text_decoder_class_id);
+      EnsureNativeClassId(rt, g_text_decoder_class_id);
     }
     if (!JS_IsRegisteredClass(rt, g_text_decoder_class_id)) {
       JSClassDef decoder_def = {};
@@ -838,8 +632,6 @@ void DefinePlatformGlobals(JSContext* ctx)
   JS_SetPropertyStr(ctx, global, "btoa", JS_NewCFunction(ctx, Btoa, "btoa", 1));
   JS_SetPropertyStr(
       ctx, global, "queueMicrotask", JS_NewCFunction(ctx, QueueMicrotask, "queueMicrotask", 1));
-  JS_SetPropertyStr(
-      ctx, global, "structuredClone", JS_NewCFunction(ctx, StructuredClone, "structuredClone", 1));
   JS_SetPropertyStr(
       ctx, global, "reportError", JS_NewCFunction(ctx, ReportError, "reportError", 1));
 

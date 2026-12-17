@@ -5,11 +5,11 @@
 // requestAnimationFrame, location, history, performance, screen/navigator
 // helpers, matchMedia and getComputedStyle.
 
-#include "neko/security/origin.h"
 #include "neko/security/random.h"
 #include "neko/url/url.h"
 
 #include "binding_internal.h"
+#include "iterable.h"
 
 #include <algorithm>
 #include <array>
@@ -296,7 +296,7 @@ TimerClear(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, 
   // Remember the id even when it is not in |timers|: it may be inside the
   // running turn's due snapshot (RunPendingTimers), which this clear cannot
   // reach -- the turn checks this set before firing and before deferring.
-  impl->cleared_timer_ids.insert(static_cast<int>(id));
+  impl->cleared_timer_ids.insert(id);
   for (auto it = impl->timers.begin(); it != impl->timers.end(); ++it) {
     if (it->id == id) {
       JS_FreeValue(ctx, it->callback);
@@ -366,91 +366,6 @@ JSValue WindowDispatchEvent(JSContext* ctx, JSValueConst this_val, int argc, JSV
 
 // ---- location ---------------------------------------------------------------
 
-// Splits an absolute URL string into its Location components using simple
-// string parsing so the javascript layer stays decoupled from the url module.
-struct LocationParts
-{
-  std::string protocol; // "https:"
-  std::string host;     // "www.example.com:8080"
-  std::string hostname; // "www.example.com"
-  std::string port;     // "8080" (empty when the URL has no port)
-  std::string pathname; // "/a/b" (empty when the URL has no path)
-  std::string search;   // "?x=1" (empty when absent)
-  std::string hash;     // "#frag" (empty when absent)
-  std::string origin;   // "https://www.example.com:8080"
-};
-
-LocationParts ParseLocationParts(std::string_view href)
-{
-  LocationParts out;
-  std::size_t path_start = 0;
-  const std::size_t scheme_end = href.find("://");
-  if (scheme_end == std::string_view::npos) {
-    // Bare path (no scheme, e.g. a local form submission target): the whole
-    // string is the path plus an optional query/fragment.
-    const std::size_t colon = href.find(':');
-    if (colon != std::string_view::npos) {
-      out.protocol = std::string(href.substr(0, colon + 1));
-    }
-  } else {
-    out.protocol = std::string(href.substr(0, scheme_end + 1));
-    std::size_t i = scheme_end + 3;
-    const std::size_t ps = href.find_first_of("/?#", i);
-    const std::size_t host_end = ps == std::string_view::npos ? href.size() : ps;
-    out.host = std::string(href.substr(i, host_end - i));
-    // The origin must come from the URL/origin model, not from string
-    // concatenation.  `out.protocol + "//" + out.host` produced "file://"
-    // and "data://"-style constant origins for opaque-origin schemes, which
-    // would have made every file: (or data:) document same-origin with every
-    // other one, and returned "" for a file: URL.  url::Url::Origin() applies
-    // the HTML rule: non-special schemes have an opaque origin, serialized
-    // as "null".
-    if (const auto parsed = url::Url::Parse(href)) {
-      out.origin = parsed.value().Origin();
-    } else {
-      out.origin = "null";
-    }
-    const std::size_t colon = out.host.rfind(':');
-    if (colon != std::string::npos) {
-      out.hostname = out.host.substr(0, colon);
-      out.port = out.host.substr(colon + 1);
-    } else {
-      out.hostname = out.host;
-    }
-    path_start = ps == std::string_view::npos ? href.size() : ps;
-  }
-
-  // Path / search / hash extraction shared by both cases.
-  const std::size_t q = href.find('?', path_start);
-  const std::size_t h = href.find('#', path_start);
-  const std::size_t path_end = std::min(q == std::string_view::npos ? href.size() : q,
-                                        h == std::string_view::npos ? href.size() : h);
-  if (path_start < href.size()) {
-    out.pathname = std::string(href.substr(path_start, path_end - path_start));
-  }
-  if (q != std::string_view::npos) {
-    const std::size_t search_end = h == std::string_view::npos ? href.size() : h;
-    out.search = std::string(href.substr(q, search_end - q));
-  }
-  if (h != std::string_view::npos) {
-    out.hash = std::string(href.substr(h));
-  }
-  return out;
-}
-
-// Resolves a (possibly relative) target against the page base, falling back to
-// the raw string when resolution is unavailable or fails.
-std::string ResolveLocationTarget(Impl* impl, std::string_view target)
-{
-  if (impl->apis.resolve_url) {
-    const std::string resolved = impl->apis.resolve_url(std::string(target));
-    if (!resolved.empty()) {
-      return resolved;
-    }
-  }
-  return std::string(target);
-}
-
 JSValue LocationHrefGetter(JSContext* ctx, JSValueConst this_val)
 {
   Impl* impl = ImplFor(ctx, this_val);
@@ -464,89 +379,61 @@ JSValue LocationHrefGetter(JSContext* ctx, JSValueConst this_val)
 JSValue LocationHrefSetter(JSContext* ctx, JSValueConst this_val, JSValueConst value)
 {
   Impl* impl = ImplFor(ctx, this_val);
-  if (impl == nullptr || !impl->apis.navigate) {
-    return JS_UNDEFINED;
-  }
-  bool ok = false;
-  const std::string target = ArgString(ctx, value, &ok);
-  if (!ok) {
+  if (!impl)
+    return JS_ThrowTypeError(ctx, "no page runtime");
+  auto target = ToUsvString(ctx, value);
+  if (!target)
     return JS_EXCEPTION;
-  }
-  impl->apis.navigate(ResolveLocationTarget(impl, target));
+  const auto resolved = impl->ResolvePageUrl(*target);
+  if (resolved.empty())
+    return ThrowDomException(ctx, "SyntaxError", "invalid navigation URL");
+  if (impl->apis.navigate)
+    impl->apis.navigate(resolved);
   return JS_UNDEFINED;
 }
 
-// Read-only Location parts, dispatched by magic (see kLocationMagic below).
+// Component names and magic values are shared with the URL binding.
 JSValue LocationPropGetter(JSContext* ctx, JSValueConst this_val, int magic)
 {
   Impl* impl = ImplFor(ctx, this_val);
-  if (impl == nullptr) {
-    return JS_NewStringLen(ctx, "", 0);
+  if (!impl)
+    return JS_ThrowTypeError(ctx, "no page runtime");
+  auto url = url::Url::Parse(impl->document_url);
+  if (!url)
+    return JS_NewString(ctx, "");
+  url.value().NormalizeWebComponents();
+  const auto value = url.value().GetComponent(static_cast<url::Url::Component>(magic));
+  return JS_NewStringLen(ctx, value.data(), value.size());
+}
+
+JSValue LocationPropSetter(JSContext* ctx, JSValueConst this_val, JSValueConst value, int magic)
+{
+  Impl* impl = ImplFor(ctx, this_val);
+  if (!impl || !impl->apis.navigate)
+    return JS_UNDEFINED;
+  auto text = ToUsvString(ctx, value);
+  if (!text)
+    return JS_EXCEPTION;
+  auto url = url::Url::Parse(impl->document_url);
+  if (url) {
+    url.value().NormalizeWebComponents();
+    if (url.value().SetComponent(static_cast<url::Url::Component>(magic), *text))
+      impl->apis.navigate(url.value().Serialize(true));
   }
-  const LocationParts parts = ParseLocationParts(impl->document_url);
-  const std::string* value = nullptr;
-  switch (magic) {
-  case 0:
-    value = &parts.protocol;
-    break;
-  case 1:
-    value = &parts.host;
-    break;
-  case 2:
-    value = &parts.hostname;
-    break;
-  case 3:
-    value = &parts.port;
-    break;
-  case 4:
-    value = &parts.pathname;
-    break;
-  case 5:
-    value = &parts.search;
-    break;
-  case 6:
-    value = &parts.hash;
-    break;
-  case 7:
-    value = &parts.origin;
-    break;
-  default:
-    return JS_NewStringLen(ctx, "", 0);
-  }
-  return JS_NewStringLen(ctx, value->data(), value->size());
+  return JS_UNDEFINED;
 }
 
 JSValue LocationAssign(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
-  Impl* impl = ImplFor(ctx, this_val);
-  if (impl == nullptr || !impl->apis.navigate) {
-    return JS_UNDEFINED;
-  }
-  bool ok = false;
-  const std::string target = ArgString(ctx, argc >= 1 ? argv[0] : JS_UNDEFINED, &ok);
-  if (!ok) {
-    return JS_EXCEPTION;
-  }
-  impl->apis.navigate(ResolveLocationTarget(impl, target));
-  return JS_UNDEFINED;
+  if (argc < 1)
+    return JS_ThrowTypeError(ctx, "missing navigation URL");
+  return LocationHrefSetter(ctx, this_val, argv[0]);
 }
 
 JSValue LocationReplace(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
-  Impl* impl = ImplFor(ctx, this_val);
-  if (impl == nullptr || !impl->apis.navigate) {
-    return JS_UNDEFINED;
-  }
-  bool ok = false;
-  const std::string target = ArgString(ctx, argc >= 1 ? argv[0] : JS_UNDEFINED, &ok);
-  if (!ok) {
-    return JS_EXCEPTION;
-  }
-  // Replace is a documented approximation: the synchronous engine has no
-  // back/forward entry for the navigating page to swap, so it behaves like
-  // assign().
-  impl->apis.navigate(ResolveLocationTarget(impl, target));
-  return JS_UNDEFINED;
+  // The synchronous browser controller has no replacement navigation hook.
+  return LocationAssign(ctx, this_val, argc, argv);
 }
 
 JSValue LocationReload(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
@@ -666,7 +553,8 @@ JSValue WindowScrollBy(JSContext* ctx, JSValueConst this_val, int argc, JSValueC
 
 namespace {
 
-// JSON.stringify's a history state value; undefined state yields "" (null).
+// Optional legacy embedder mirror only. JSON cannot be the source of truth
+// for structured state (cycles, BigInt, undefined, maps, ...).
 std::string StringifyHistoryState(JSContext* ctx, JSValueConst state)
 {
   if (JS_IsUndefined(state)) {
@@ -678,24 +566,26 @@ std::string StringifyHistoryState(JSContext* ctx, JSValueConst state)
     return std::string();
   }
   bool ok = false;
-  const std::string text = ArgString(ctx, json, &ok);
+  const std::string text = JS_IsString(json) ? ArgString(ctx, json, &ok) : std::string();
   JS_FreeValue(ctx, json);
   return ok ? text : std::string();
 }
 
-// The origin tuple (scheme://host:port) of |url|, or "" when unparseable.
-// Parses |url| into an Origin, for same-origin comparisons that must treat
-// opaque origins correctly.  Returns false when the URL does not parse, which
-// is the "no usable origin" case callers must treat as "cannot prove
-// cross-origin".
-bool TryParseOrigin(const std::string& url, security::Origin& out)
+// HTML "can have its URL rewritten". This compares URL components, including
+// credentials. Serializing origins would discard credentials and collapse all
+// opaque origins to "null".
+bool CanRewriteHistoryUrl(const url::Url& current, const url::Url& next)
 {
-  const base::Result<url::Url> parsed = url::Url::Parse(url);
-  if (!parsed.has_value()) {
+  if (current.scheme() != next.scheme() || current.username() != next.username() ||
+      current.password() != next.password() || current.host() != next.host() ||
+      current.port() != next.port() || current.has_authority() != next.has_authority())
     return false;
-  }
-  out = security::Origin::FromUrl(parsed.value());
-  return true;
+  if (current.scheme() == "http" || current.scheme() == "https")
+    return true;
+  if (current.path() != next.path())
+    return false;
+  return current.scheme() == "file" ||
+         (current.has_query() == next.has_query() && current.query() == next.query());
 }
 
 // Shared body of HistoryPushState/HistoryReplaceState.  |replace| selects the
@@ -707,44 +597,36 @@ JSValue HistoryMutateState(
   if (impl == nullptr) {
     return JS_ThrowTypeError(ctx, "no page runtime");
   }
-  const std::string state_json = StringifyHistoryState(ctx, argc >= 1 ? argv[0] : JS_UNDEFINED);
-  // pushState(state, unused, url): the URL is the 3rd argument (the 2nd is the
-  // obsolete title, ignored).  An empty/missing URL keeps the current one.
-  std::string target;
-  if (argc >= 3) {
-    bool ok = false;
-    target = ArgString(ctx, argv[2], &ok);
-    if (!ok) {
+  if (argc < 2)
+    return JS_ThrowTypeError(ctx, "history update requires data and title");
+  // Convert arguments before serialization. null, undefined and the empty
+  // string all bypass URL parsing and preserve the current fragment.
+  if (!ToUsvString(ctx, argv[1]))
+    return JS_EXCEPTION;
+  std::optional<std::string> target;
+  if (argc >= 3 && !JS_IsUndefined(argv[2]) && !JS_IsNull(argv[2])) {
+    target = ToUsvString(ctx, argv[2]);
+    if (!target)
       return JS_EXCEPTION;
-    }
   }
-  std::string resolved;
-  if (!target.empty()) {
-    resolved = ResolveLocationTarget(impl, target);
-    if (resolved.empty()) {
-      return ThrowDomException(ctx, "SecurityError", "cannot resolve pushState URL");
-    }
-    // Cross-origin guard.  This must compare Origin *values*, not their
-    // serialized form: every opaque origin serializes to the string "null", so
-    // a string comparison treated any two opaque-origin pages (data:, file:,
-    // blob:, ...) as same-origin and let the history entry through.  Use
-    // IsSameOrigin, which returns false whenever either side is opaque.
-    // Only meaningful when both URLs parse; a raw relative string (the
-    // fallback when no resolver is wired) has no origin, so it cannot be
-    // cross-origin.
-    security::Origin current_origin;
-    security::Origin resolved_origin;
-    if (TryParseOrigin(impl->document_url, current_origin) &&
-        TryParseOrigin(resolved, resolved_origin) &&
-        !current_origin.IsSameOrigin(resolved_origin)) {
-      return ThrowDomException(ctx, "SecurityError", "pushState to a cross-origin URL");
-    }
+  LocalValue state(ctx, CloneScriptValue(*impl, argv[0]));
+  if (state.failed())
+    return JS_EXCEPTION;
+  const std::string state_json =
+      impl->apis.history_state_set ? StringifyHistoryState(ctx, state.get()) : std::string();
+  if (target && !target->empty()) {
+    auto current = url::Url::Parse(impl->document_url);
+    auto next = url::Url::Parse(impl->ResolvePageUrl(*target));
+    if (!current || !next)
+      return ThrowDomException(ctx, "SecurityError", "cannot resolve history URL");
+    current.value().NormalizeWebComponents();
+    next.value().NormalizeWebComponents();
+    if (!CanRewriteHistoryUrl(current.value(), next.value()))
+      return ThrowDomException(ctx, "SecurityError", "history URL cannot be rewritten");
+    impl->document_url = next.value().Serialize(true);
   }
-  // The binder's URL view advances for the rest of the page's lifetime, so
-  // location.href / document.URL / baseURI reflect the new entry.  When the
-  // history callbacks are absent (unwired/tests) the URL still advances but no
-  // entry is recorded.
-  impl->document_url = resolved.empty() ? impl->document_url : resolved;
+  JS_FreeValue(ctx, impl->history_state);
+  impl->history_state = state.release();
   if (replace) {
     if (impl->apis.history_replace) {
       impl->apis.history_replace(impl->document_url);
@@ -786,14 +668,10 @@ JSValue HistoryGo(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst*
   if (impl == nullptr || !impl->apis.history_go) {
     return JS_ThrowTypeError(ctx, "history is not wired");
   }
-  int64_t delta = 0;
-  if (argc >= 1) {
-    if (JS_ToInt64(ctx, &delta, argv[0]) != 0) {
-      JS_FreeValue(ctx, JS_GetException(ctx));
-      return JS_EXCEPTION;
-    }
-  }
-  impl->apis.history_go(static_cast<int>(delta));
+  int32_t delta = 0;
+  if (argc >= 1 && JS_ToInt32(ctx, &delta, argv[0]) != 0)
+    return JS_EXCEPTION;
+  impl->apis.history_go(delta);
   return JS_UNDEFINED;
 }
 
@@ -823,16 +701,7 @@ JSValue HistoryGetState(JSContext* ctx, JSValueConst this_val)
   if (impl == nullptr) {
     return JS_ThrowTypeError(ctx, "no page runtime");
   }
-  const std::string json = impl->apis.history_state_get ? impl->apis.history_state_get() : "";
-  if (json.empty()) {
-    return JS_NULL;
-  }
-  JSValue value = JS_ParseJSON(ctx, json.c_str(), json.size(), "<state>");
-  if (JS_IsException(value)) {
-    JS_FreeValue(ctx, JS_GetException(ctx));
-    return JS_NULL;
-  }
-  return value;
+  return JS_DupValue(ctx, impl->history_state);
 }
 
 namespace {
@@ -1502,117 +1371,10 @@ void Impl::RefreshMediaListeners()
 }
 
 // ---------------------------------------------------------------------------
-// window.getComputedStyle(element).
-//
-// Returns an object with getPropertyValue(name) plus camelCase accessors for
-// every property the style engine reports.  The computed values come from the
-// browser layer's PageApis::computed_style callback (serialized px strings);
-// without it, an empty object is returned.
-// ---------------------------------------------------------------------------
-
-JSValue
-ComputedStyleGetPropertyValue(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
-{
-  JSValue map = JS_GetPropertyStr(ctx, this_val, "__props__");
-  if (JS_IsUndefined(map)) {
-    return JS_NewString(ctx, "");
-  }
-  if (argc < 1) {
-    JS_FreeValue(ctx, map);
-    return JS_NewString(ctx, "");
-  }
-  bool ok = false;
-  const std::string prop = ToLower(ArgString(ctx, argv[0], &ok));
-  if (!ok) {
-    JS_FreeValue(ctx, map);
-    return JS_EXCEPTION;
-  }
-  JSValue v = JS_GetPropertyStr(ctx, map, prop.c_str());
-  JS_FreeValue(ctx, map);
-  if (JS_IsUndefined(v)) {
-    return JS_NewString(ctx, "");
-  }
-  return v;
-}
-
-// Direct camelCase accessor: func_data[0] is the kebab-case property name.
-JSValue ComputedStyleGetByName(JSContext* ctx,
-                               JSValueConst this_val,
-                               int /*argc*/,
-                               JSValueConst* /*argv*/,
-                               int /*magic*/,
-                               JSValueConst* func_data)
-{
-  JSValue map = JS_GetPropertyStr(ctx, this_val, "__props__");
-  if (JS_IsUndefined(map)) {
-    return JS_NewString(ctx, "");
-  }
-  const char* name = JS_ToCString(ctx, func_data[0]);
-  JSValue v = name != nullptr ? JS_GetPropertyStr(ctx, map, name) : JS_UNDEFINED;
-  if (name != nullptr) {
-    JS_FreeCString(ctx, name);
-  }
-  JS_FreeValue(ctx, map);
-  if (JS_IsUndefined(v)) {
-    return JS_NewString(ctx, "");
-  }
-  return v;
-}
-
-// Converts "background-color" to "backgroundColor".
-std::string PropToCamel(std::string_view prop)
-{
-  std::string camel;
-  bool upper = false;
-  for (const char c : prop) {
-    if (c == '-') {
-      upper = true;
-      continue;
-    }
-    camel.push_back(upper ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c);
-    upper = false;
-  }
-  return camel;
-}
-
+// window.closed
 JSValue WindowGetClosed(JSContext* /*ctx*/, JSValueConst /*this_val*/)
 {
   return JS_FALSE;
-}
-
-JSValue WindowGetComputedStyle(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
-{
-  Impl* impl = ImplFor(ctx, this_val);
-  dom::Element* element = argc >= 1 ? AsElement(UnwrapNode(ctx, argv[0])) : nullptr;
-  if (impl == nullptr || element == nullptr) {
-    return JS_ThrowTypeError(ctx, "getComputedStyle requires an element");
-  }
-  std::map<std::string, std::string> props;
-  if (impl->apis.computed_style) {
-    props = impl->apis.computed_style(element);
-  }
-  // The property map (kebab-case keys) is stored as a hidden property so
-  // both getPropertyValue() and the camelCase accessors can read it.
-  JSValue map = JS_NewObject(ctx);
-  for (const auto& [name, value] : props) {
-    JS_SetPropertyStr(ctx, map, name.c_str(), JS_NewString(ctx, value.c_str()));
-  }
-  JSValue style = JS_NewObject(ctx);
-  JS_DefinePropertyValueStr(ctx, style, "__props__", JS_DupValue(ctx, map), JS_PROP_C_W_E);
-  JSValue get_prop = JS_NewCFunction(ctx, ComputedStyleGetPropertyValue, "getPropertyValue", 1);
-  JS_SetPropertyStr(ctx, style, "getPropertyValue", get_prop); // steals
-  for (const auto& [name, value] : props) {
-    (void)value;
-    const std::string camel = PropToCamel(name);
-    // The getter closure captures the kebab-case property name.
-    JSValue name_data = JS_NewString(ctx, name.c_str());
-    JSValue getter = JS_NewCFunctionData(ctx, ComputedStyleGetByName, 0, 0, 1, &name_data);
-    // DefineGetter (JS_DefinePropertyGetSet) steals the getter reference.
-    DefineGetter(ctx, style, camel.c_str(), getter);
-    JS_FreeValue(ctx, name_data);
-  }
-  JS_FreeValue(ctx, map);
-  return style;
 }
 
 #include "generated/global_binding_generated.inc"
