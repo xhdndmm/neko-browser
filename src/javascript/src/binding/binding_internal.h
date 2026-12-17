@@ -978,7 +978,8 @@ struct Impl
   struct MessagePortTask
   {
     std::weak_ptr<void> endpoint;
-    std::vector<uint8_t> serialized_data;
+    // A fully cloned value in this port's realm. Owned until delivery or close.
+    JSValue data = JS_UNDEFINED;
     // Strong reference to the receiving port's JS object.  A pending message
     // must keep its port alive even when nothing else references the
     // MessageChannel (San's nextTick and other schedulers create a channel,

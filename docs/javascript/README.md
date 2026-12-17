@@ -212,6 +212,11 @@ Map 和 Set 在进入键值 getter 前先保存条目顺序。RegExp 保存模�
 `{transfer}` 支持可迭代的普通 ArrayBuffer 列表。实现先验证和复制，再统一分离源缓冲区。
 暂不支持转移 MessagePort、SharedArrayBuffer 或保留可调整缓冲区的容量属性。
 
+[`MessagePort.postMessage`](https://html.spec.whatwg.org/multipage/web-messaging.html#message-ports)
+使用相同的克隆算法，接受转移列表或 `{transfer}`。消息在脚本线程上立即复制，计时器泵
+负责后续投递。接收端口和载荷由队列保活，投递完成、关闭后清理或页面销毁时释放。
+通信仅限同一绑定环境。
+
 ### 同文档导航（Partial）
 
 `pushState` 和 `replaceState` 按 [HTML 的地址重写规则](https://html.spec.whatwg.org/multipage/nav-history-apis.html#can-have-its-url-rewritten)

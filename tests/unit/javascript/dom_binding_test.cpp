@@ -3648,6 +3648,67 @@ TEST_F(DomBinderTest, MessageChannelQueuesClonedMessagesAndCanClose)
   EXPECT_EQ(EvalString("window._messages.join(',')"), "first");
 }
 
+TEST_F(DomBinderTest, MessagePortUsesStructuredClonesAndArrayBufferTransfers)
+{
+  ASSERT_EQ(EvalString(R"JS((() => {
+    const channel = new MessageChannel();
+    const bytes = new Uint16Array([5,7]);
+    const map = new Map([['key',bytes]]);
+    const payload = {map,get item(){ return bytes; }};
+    payload.self = payload;
+    window.received = [];
+    channel.port2.onmessage = e => {
+      const m = e.data;
+      received.push(m.self === m && m.map.get('key') === m.item ? m.item.join(',') : 'bad');
+    };
+    channel.port1.postMessage(payload, {transfer:[bytes.buffer]});
+    const other = new Uint8Array([1]);
+    channel.port1.postMessage({item:other,map:new Map([['key',other]]),get self(){return this;}},
+                              [other.buffer]);
+    let error;
+    try { channel.port1.postMessage({x:Symbol()}); } catch(e){ error=e.name; }
+    return [bytes.length,other.length,error,received.length].join('|');
+  })())JS"),
+            "0|0|DataCloneError|0");
+  EXPECT_EQ(binder_->RunPendingTimers(), 2);
+  EXPECT_EQ(EvalString("received.join('|')"), "5,7|1");
+}
+
+TEST_F(DomBinderTest, MessagePortPreservesGetterExceptionsAndChecksForCloseDuringCloning)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const c = new MessageChannel();
+    window.portMessages = 0;
+    c.port2.onmessage = () => portMessages++;
+    let message;
+    try { c.port1.postMessage({get value(){ throw new Error('clone getter'); }}); }
+    catch(e) { message=e.message; }
+    c.port1.postMessage({get close() { c.port2.close(); return true; }});
+    return message;
+  })())JS"),
+            "clone getter");
+  EXPECT_EQ(binder_->RunPendingTimers(), 0);
+  EXPECT_EQ(EvalNumber("portMessages"), 0);
+}
+
+TEST_F(DomBinderTest, MessagePortDiscardsClosedPayloadAndReleasesUnstartedQueueAtTeardown)
+{
+  ASSERT_TRUE(EvalBool(R"JS((() => {
+    const channel = new MessageChannel();
+    const other = new MessageChannel();
+    const data = {list:new Uint8Array([2,3])};
+    data.self = data;
+    channel.port2.onmessage = () => window.unexpected = true;
+    channel.port1.postMessage(data);
+    channel.port2.close();
+    other.port1.postMessage(data);
+    return true;
+  })())JS"));
+  EXPECT_EQ(binder_->RunPendingTimers(), 0);
+  EXPECT_TRUE(EvalBool("window.unexpected === undefined"));
+  binder_.reset();
+}
+
 TEST_F(DomBinderTest, MessagePortEventListenerRequiresStart)
 {
   ASSERT_TRUE(EvalBool("(function(){ var channel = new MessageChannel(); "

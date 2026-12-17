@@ -1,4 +1,5 @@
 #include "binding_internal.h"
+#include "iterable.h"
 
 #include <array>
 #include <memory>
@@ -52,6 +53,16 @@ void MessagePortFinalizer(JSRuntime* rt, JSValue object)
   delete wrapper;
 }
 
+void MessagePortMark(JSRuntime* rt, JSValueConst object, JS_MarkFunc* mark)
+{
+  auto* wrapper = static_cast<MessagePortWrapper*>(JS_GetOpaque(object, g_message_port_class_id));
+  if (!wrapper || !wrapper->endpoint)
+    return;
+  JS_MarkValue(rt, wrapper->endpoint->onmessage, mark);
+  for (auto listener : wrapper->endpoint->listeners)
+    JS_MarkValue(rt, listener, mark);
+}
+
 void EnsureClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_message_port_class_mutex);
@@ -64,6 +75,7 @@ void EnsureClassRegistered(JSRuntime* rt)
   JSClassDef class_definition{};
   class_definition.class_name = "MessagePort";
   class_definition.finalizer = MessagePortFinalizer;
+  class_definition.gc_mark = MessagePortMark;
   JS_NewClass(rt, g_message_port_class_id, &class_definition);
   g_message_port_class_registered.insert(rt);
 }
@@ -125,27 +137,32 @@ ChannelConstructor(JSContext* ctx, JSValueConst new_target, int /*argc*/, JSValu
 JSValue PostMessage(JSContext* ctx, JSValueConst this_value, int argc, JSValueConst* argv)
 {
   MessagePortEndpoint* endpoint = Unwrap(this_value);
-  if (endpoint == nullptr)
+  if (!endpoint || !endpoint->impl)
     return JS_ThrowTypeError(ctx, "invalid MessagePort receiver");
-  auto peer = endpoint->peer.lock();
-  if (endpoint->closed || peer == nullptr || peer->closed)
-    return JS_UNDEFINED;
-  if (JS_IsUndefined(peer->own_object))
-    return JS_UNDEFINED;
+  if (argc < 1)
+    return JS_ThrowTypeError(ctx, "postMessage requires a message");
 
-  size_t size = 0;
-  const JSValueConst value = argc > 0 ? argv[0] : JS_UNDEFINED;
-  uint8_t* bytes = JS_WriteObject(ctx, &size, value, JS_WRITE_OBJ_REFERENCE);
-  if (bytes == nullptr) {
-    JS_GetException(ctx);
-    return ThrowDomException(ctx, "DataCloneError", "The message could not be cloned");
+  JSValue transfer = JS_UNDEFINED;
+  if (argc > 1 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
+    if (!JS_IsObject(argv[1]))
+      return JS_ThrowTypeError(ctx, "invalid transfer options");
+    const int iterable = JS_HasProperty(ctx, argv[1], endpoint->impl->iterator_symbol);
+    if (iterable < 0)
+      return JS_EXCEPTION;
+    transfer = iterable ? JS_DupValue(ctx, argv[1]) : JS_GetPropertyStr(ctx, argv[1], "transfer");
+    if (JS_IsException(transfer))
+      return JS_EXCEPTION;
   }
-  Impl::MessagePortTask task;
-  task.endpoint = peer;
-  task.serialized_data.assign(bytes, bytes + size);
-  task.receiver = JS_DupValue(ctx, peer->own_object);
-  js_free(ctx, bytes);
-  endpoint->impl->message_port_tasks.push_back(std::move(task));
+  LocalValue list(ctx, transfer);
+  auto peer = endpoint->peer.lock();
+  LocalValue receiver(ctx, peer ? JS_DupValue(ctx, peer->own_object) : JS_UNDEFINED);
+  LocalValue data(ctx, CloneScriptValue(*endpoint->impl, argv[0], list.get()));
+  if (data.failed())
+    return JS_EXCEPTION;
+  // Cloning can invoke arbitrary getters, including a close on either end.
+  if (!peer || endpoint->closed || peer->closed || JS_IsUndefined(receiver.get()))
+    return JS_UNDEFINED;
+  endpoint->impl->message_port_tasks.push_back({peer, data.release(), receiver.release()});
   return JS_UNDEFINED;
 }
 
@@ -258,6 +275,7 @@ void CloseMessagePorts(Impl& impl)
     endpoint->onmessage = JS_UNDEFINED;
   }
   for (const Impl::MessagePortTask& task : impl.message_port_tasks) {
+    JS_FreeValue(impl.ctx, task.data);
     JS_FreeValue(impl.ctx, task.receiver);
   }
   impl.message_port_tasks.clear();
@@ -275,27 +293,26 @@ int RunPendingMessagePortTasks(Impl& impl)
       if (endpoint != nullptr && !endpoint->closed) {
         impl.message_port_tasks.push_back(std::move(task));
       } else {
+        JS_FreeValue(impl.ctx, task.data);
         JS_FreeValue(impl.ctx, task.receiver);
       }
       continue;
     }
-    JSValue data = JS_ReadObject(
-        impl.ctx, task.serialized_data.data(), task.serialized_data.size(), JS_READ_OBJ_REFERENCE);
-    if (JS_IsException(data)) {
+    LocalValue receiver(impl.ctx, task.receiver);
+    LocalValue data(impl.ctx, task.data);
+    JSValue event_init = JS_NewObjectProto(impl.ctx, JS_NULL);
+    if (JS_IsException(event_init) ||
+        JS_SetPropertyStr(impl.ctx, event_init, "data", data.release()) < 0) {
+      JS_FreeValue(impl.ctx, event_init);
       JS_FreeValue(impl.ctx, JS_GetException(impl.ctx));
-      JS_FreeValue(impl.ctx, task.receiver);
       continue;
     }
-    JSValue event_init = JS_NewObject(impl.ctx);
-    JS_SetPropertyStr(impl.ctx, event_init, "data", JS_DupValue(impl.ctx, data));
     JSValue event_args[2] = {JS_NewString(impl.ctx, "message"), event_init};
     JSValue event = MessageEventConstructor(impl.ctx, JS_UNDEFINED, 2, event_args);
     JS_FreeValue(impl.ctx, event_args[0]);
     JS_FreeValue(impl.ctx, event_init);
     if (JS_IsException(event)) {
       JS_FreeValue(impl.ctx, JS_GetException(impl.ctx));
-      JS_FreeValue(impl.ctx, data);
-      JS_FreeValue(impl.ctx, task.receiver);
       continue;
     }
     if (JS_IsFunction(impl.ctx, endpoint->onmessage)) {
@@ -305,8 +322,6 @@ int RunPendingMessagePortTasks(Impl& impl)
       InvokeListener(impl.ctx, listener, event);
     }
     JS_FreeValue(impl.ctx, event);
-    JS_FreeValue(impl.ctx, data);
-    JS_FreeValue(impl.ctx, task.receiver);
     impl.engine.RunPendingJobs();
     ++ran;
   }
