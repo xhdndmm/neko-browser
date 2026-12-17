@@ -22,6 +22,11 @@
   `Socket::Connect` 顺序 = 数字地址 → hosts → 内置 DNS → getaddrinfo 回退
 - HTTP/1.1 GET：请求构建、响应解析（状态行/头/体）、Content-Length、
   chunked 传输、重定向跟随（301/302/303/307/308）
+- 按 [RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)
+  在响应头结束处完成 204 和 304。即使没有长度字段，客户端也能立即复用干净的
+  持久连接。普通 HTTP 请求收到 100、103 等临时响应后继续读取最终响应，不合并
+  临时响应头。单次交换最多允许 16 个临时响应，所有响应头合计不超过 256 KiB。
+  普通客户端拒绝意外的 101，WebSocket 使用独立的升级握手。
 - **HTTPS/TLS**：`TlsSocket` 封装 OpenSSL（ADR 0010）——证书+主机名校验、
   SNI、TLS≥1.2；`HttpGet` 对 https:// 自动启用
 - **信任库发现**（`src/system_trust_store.{h,cpp}`）：按**运行主机**的 CA 布局

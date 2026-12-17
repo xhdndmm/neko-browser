@@ -772,6 +772,18 @@ TEST(HttpTest, ParseChunkedResponse)
   EXPECT_EQ(result.value().body, "hello world");
 }
 
+TEST(HttpTest, BodylessResponsesEndAtTheHeaderBoundary)
+{
+  for (const std::string header : {"HTTP/1.1 204 No Content\r\n",
+                                   "HTTP/1.1 304 Not Modified\r\n",
+                                   "HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n",
+                                   "HTTP/1.1 103 Early Hints\r\n"}) {
+    const auto result = ParseHttpResponse(header + "\r\nextra bytes");
+    ASSERT_TRUE(result.has_value()) << header;
+    EXPECT_TRUE(result.value().body.empty()) << header;
+  }
+}
+
 TEST(HttpTest, ParseMalformed)
 {
   EXPECT_FALSE(ParseHttpResponse("not http").has_value());

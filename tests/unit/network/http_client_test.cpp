@@ -38,6 +38,9 @@ enum class ServerMode
   kCloseHeader,                  // announce `Connection: close`.
   kTrailingGarbage,              // send bytes past the framed body (never pipeline).
   kChunked,                      // answer with a chunked body and stay open.
+  kBodylessThenHints,            // 204, 304, then informational and final responses.
+  kUnexpectedSwitch,             // 101 on an ordinary GET.
+  kExcessiveHints,               // more interim responses than the client permits.
   kSeeOtherThenOk,               // first request: 303 to /final; then 200 (POST -> GET).
   kTemporaryThenOk,              // first request: 307 to /final; then 200 (POST -> POST).
   kCloseSilentlyOnSecondRequest, // answer #1; read #2 then close with no reply.
@@ -226,7 +229,8 @@ private:
         return;
       }
       if (mode_ != ServerMode::kKeepAlive && mode_ != ServerMode::kChunked &&
-          mode_ != ServerMode::kSeeOtherThenOk && mode_ != ServerMode::kTemporaryThenOk &&
+          mode_ != ServerMode::kBodylessThenHints && mode_ != ServerMode::kSeeOtherThenOk &&
+          mode_ != ServerMode::kTemporaryThenOk &&
           mode_ != ServerMode::kCloseSilentlyOnSecondRequest) {
         return; // kCloseNoHeader / kCloseHeader / kTrailingGarbage: one shot
       }
@@ -257,7 +261,24 @@ private:
       return false;
     }
     std::string response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n";
-    if (mode_ == ServerMode::kChunked) {
+    if (mode_ == ServerMode::kUnexpectedSwitch) {
+      response = "HTTP/1.1 101 Switching Protocols\r\n\r\n";
+    } else if (mode_ == ServerMode::kExcessiveHints) {
+      response.clear();
+      for (int i = 0; i < 17; ++i) {
+        response += "HTTP/1.1 103 Early Hints\r\n\r\n";
+      }
+      response += "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    } else if (mode_ == ServerMode::kBodylessThenHints) {
+      if (served == 1) {
+        response = "HTTP/1.1 204 No Content\r\n\r\n";
+      } else if (served == 2) {
+        response = "HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n";
+      } else {
+        response = "HTTP/1.1 103 Early Hints\r\nX-Interim: yes\r\n\r\n"
+                   "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+      }
+    } else if (mode_ == ServerMode::kChunked) {
       response += "Transfer-Encoding: chunked\r\n\r\n";
       response += "b\r\nHello World\r\n0\r\n\r\n";
     } else {
@@ -315,6 +336,40 @@ TEST(HttpClientTest, ReusesOneConnectionForSequentialRequests)
   // The request must not ask the server to close, or reuse would be impossible.
   ASSERT_FALSE(server.requests().empty());
   EXPECT_EQ(server.requests().front().find("Connection: close"), std::string::npos);
+}
+
+TEST(HttpClientTest, BodylessResponsesKeepTheConnectionInSync)
+{
+  TestKeepAliveServer server(ServerMode::kBodylessThenHints);
+  ASSERT_TRUE(server.IsValid());
+  HttpClient client;
+  const auto url = url::Url::Parse(UrlFor(server)).value();
+  const auto post = client.Post(url, "report");
+  ASSERT_TRUE(post.has_value());
+  EXPECT_EQ(post.value().status_code, 204);
+  EXPECT_TRUE(post.value().body.empty());
+  const auto cached = client.Get(url);
+  ASSERT_TRUE(cached.has_value());
+  EXPECT_EQ(cached.value().status_code, 304);
+  EXPECT_TRUE(cached.value().body.empty());
+  const auto final = client.Get(url);
+  ASSERT_TRUE(final.has_value());
+  EXPECT_EQ(final.value().status_code, 200);
+  EXPECT_EQ(final.value().body, "ok");
+  EXPECT_TRUE(final.value().GetHeader("x-interim").empty());
+  EXPECT_EQ(server.connection_count(), 1u);
+  EXPECT_EQ(client.stats().connections_reused, 2u);
+}
+
+TEST(HttpClientTest, RejectsUnexpectedSwitchAndExcessiveInformationalResponses)
+{
+  for (const auto mode : {ServerMode::kUnexpectedSwitch, ServerMode::kExcessiveHints}) {
+    TestKeepAliveServer server(mode);
+    ASSERT_TRUE(server.IsValid());
+    HttpClient client;
+    EXPECT_FALSE(client.Get(url::Url::Parse(UrlFor(server)).value()).has_value());
+    EXPECT_EQ(server.request_count(), 1u);
+  }
 }
 
 TEST(HttpClientTest, ReusesConnectionForChunkedResponses)

@@ -478,6 +478,15 @@ base::Result<BodyFraming> ClassifyBody(const HttpResponse& response)
     return base::Err(base::Error::Parse("conflicting transfer-encoding and content-length"));
   }
 
+  // RFC 9112 §6.3: these messages end at the header boundary even without
+  // Content-Length. A 304 can describe the representation's transfer coding
+  // without actually sending a chunk stream.
+  const bool bodyless = response.status_code == 204 || response.status_code == 304 ||
+                        (response.status_code >= 100 && response.status_code < 200);
+  if (bodyless && content_lengths.empty()) {
+    return BodyFraming{};
+  }
+
   if (!transfer_encodings.empty()) {
     // Only a final "chunked" encoding is understood; anything else is not
     // implemented and must not be treated as a plain body.
@@ -508,9 +517,8 @@ base::Result<BodyFraming> ClassifyBody(const HttpResponse& response)
     // Responses that are defined to never carry a body ignore Content-Length
     // (RFC 7230 3.3.3 / 3.3.2): a "0" is not an error here, and a nonzero
     // value on a bodyless response is garbage that must not be read as body.
-    if (response.status_code == 204 || response.status_code == 304 ||
-        (response.status_code >= 100 && response.status_code < 200)) {
-      return BodyFraming{BodyFraming::Kind::kNone, 0};
+    if (bodyless) {
+      return BodyFraming{};
     }
     if (length.value() > kMaxBodySize) {
       return base::Err(base::Error::Parse("content-length too large"));
@@ -868,14 +876,34 @@ AttemptResult PerformRequest(PooledConnection& transport, const std::string& req
     return std::move(attempt);
   };
 
-  const base::Result<std::string> header_block = reader.ReadHeaders();
-  if (!header_block) {
-    return fail(header_block.error());
-  }
   HttpResponse response;
-  const base::Result<void> headers = ParseResponseHeaders(header_block.value(), response);
-  if (!headers) {
-    return fail(headers.error());
+  // A 100/103 is followed by the final response on this same connection.
+  // Do not return it to the pool between response blocks, or merge interim
+  // fields (in particular cookies) into the final response.
+  std::size_t remaining_headers = reader.kMaxHeaderBytes;
+  for (unsigned interim = 0;; ++interim) {
+    const auto header_block = reader.ReadHeaders();
+    if (!header_block) {
+      return fail(header_block.error());
+    }
+    if (header_block.value().size() > remaining_headers) {
+      return fail(base::Error::Parse("response headers too large"));
+    }
+    remaining_headers -= header_block.value().size();
+    const auto headers = ParseResponseHeaders(header_block.value(), response);
+    if (!headers) {
+      return fail(headers.error());
+    }
+    if (response.status_code < 100 || response.status_code >= 200) {
+      break;
+    }
+    if (response.status_code == 101) {
+      return fail(base::Error::Parse("unexpected protocol switch"));
+    }
+    if (interim >= 16) {
+      return fail(base::Error::Parse("too many informational responses"));
+    }
+    response = HttpResponse{};
   }
   const base::Result<BodyFraming> framing = ClassifyBody(response);
   if (!framing) {
