@@ -32,7 +32,6 @@ class MainWindow : public QMainWindow
   Q_OBJECT
 public:
   explicit MainWindow(BrowserWorker* worker, QWidget* parent = nullptr);
-  ~MainWindow() override;
 
   // Test/automation accessors.
   QTabBar* TabBarWidget() const
@@ -140,7 +139,6 @@ public:
 private slots:
   void OnStateChanged();
   void OnNavigateRequested();
-  void OnAddressEdited();
   void OnTabBarChanged(int index);
   void OnTabCloseRequested(int index);
   void OnNewTab();
@@ -223,12 +221,6 @@ private:
   // Set while HideFindBar clears the input, so the programmatic text change is
   // not mistaken for a user edit (which would re-run the query).
   bool syncing_find_ = false;
-  // True while the user is editing the address bar; RefreshAll() then leaves
-  // the text alone instead of clobbering it with the tab's URL.
-  bool address_editing_ = false;
-  // Set while RefreshAll() writes the URL programmatically, so the
-  // selectionChanged signal it triggers is not mistaken for a user edit.
-  bool syncing_address_ = false;
 
   // Docks.
   QTreeWidget* dom_tree_ = nullptr;

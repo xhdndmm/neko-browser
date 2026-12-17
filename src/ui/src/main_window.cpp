@@ -11,7 +11,6 @@
 #include "neko/ui/web_view.h"
 
 #include <QAction>
-#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDesktopServices>
@@ -25,7 +24,6 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
-#include <QPointer>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -48,13 +46,6 @@ QString FromUtf8(std::string_view s)
 }
 
 } // namespace
-
-MainWindow::~MainWindow()
-{
-  // The application outlives the window; stop listening to its focus changes
-  // so a queued focusChanged can never touch members of a destroyed window.
-  disconnect(qApp, &QApplication::focusChanged, this, nullptr);
-}
 
 MainWindow::MainWindow(BrowserWorker* worker, QWidget* parent)
     : QMainWindow(parent), worker_(worker)
@@ -103,28 +94,6 @@ MainWindow::MainWindow(BrowserWorker* worker, QWidget* parent)
   script_timer_->setInterval(50);
   connect(script_timer_, &QTimer::timeout, this, [this] { worker_->PumpScriptTimers(); });
   script_timer_->start();
-
-  // Editing the address bar: while it has focus the periodic refresh must
-  // not clobber the text or reset the cursor (that made Backspace appear to
-  // delete nothing).  The moment the user focuses the bar it counts as an
-  // edit; leaving it (or committing with Enter) lets the URL sync resume.
-  connect(qApp,
-          &QApplication::focusChanged,
-          this,
-          [self = QPointer<MainWindow>(this)](QWidget* old, QWidget* now) {
-            // Resolve the guarded pointer once: GCC's -Wnull-dereference
-            // cannot correlate the QPointer's repeated implicit conversions
-            // (`self == nullptr` vs `self->...`) and flags the guarded uses.
-            MainWindow* window = self.data();
-            if (window == nullptr) {
-              return;
-            }
-            if (now == window->address_) {
-              window->address_editing_ = true;
-            } else if (old == window->address_) {
-              window->address_editing_ = false;
-            }
-          });
 
   // Keyboard shortcuts (tab management + navigation).
   auto* new_tab = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_T), this);
@@ -212,22 +181,22 @@ void MainWindow::BuildToolbar()
   toolbar->setObjectName(QStringLiteral("navigationToolbar"));
 
   auto* back = toolbar->addAction(tr("◀"), this, [this] {
-    address_editing_ = false;
+    address_->setModified(false);
     worker_->Back();
   });
   auto* forward = toolbar->addAction(tr("▶"), this, [this] {
-    address_editing_ = false;
+    address_->setModified(false);
     worker_->Forward();
   });
   auto* reload = toolbar->addAction(tr("⟳"), this, [this] {
-    address_editing_ = false;
+    address_->setModified(false);
     worker_->Reload();
   });
   back->setToolTip(tr("Back"));
   forward->setToolTip(tr("Forward"));
   reload->setToolTip(tr("Reload"));
   auto* home = toolbar->addAction(tr("⌂"), this, [this] {
-    address_editing_ = false;
+    address_->setModified(false);
     const QString home_page = Preference(FromUtf8(browser::prefs::kHomePage));
     if (!home_page.isEmpty()) {
       Navigate(home_page);
@@ -241,8 +210,11 @@ void MainWindow::BuildToolbar()
   address_->setPlaceholderText(tr("Enter URL or search..."));
   address_->setClearButtonEnabled(true);
   connect(address_, &QLineEdit::returnPressed, this, &MainWindow::OnNavigateRequested);
-  connect(address_, &QLineEdit::textEdited, this, &MainWindow::OnAddressEdited);
-  connect(address_, &QLineEdit::selectionChanged, this, &MainWindow::OnAddressEdited);
+  // The widget tracks user edits independently of focus and selection.
+  // Finishing an edit releases the URL for subsequent navigation updates.
+  connect(address_, &QLineEdit::editingFinished, address_, [address = address_] {
+    address->setModified(false);
+  });
   toolbar->addWidget(address_);
 
   toolbar->addSeparator();
@@ -681,19 +653,9 @@ void MainWindow::OnStateChanged()
   RefreshAll();
 }
 
-void MainWindow::OnAddressEdited()
-{
-  // The user typed or drag-selected in the address bar; stop refreshing its
-  // text until the edit is committed.  Programmatic writes (RefreshAll) are
-  // guarded by syncing_address_.
-  if (!syncing_address_) {
-    address_editing_ = true;
-  }
-}
-
 void MainWindow::OnNavigateRequested()
 {
-  address_editing_ = false; // committed: let RefreshAll sync the URL again
+  address_->setModified(false); // committed: let RefreshAll sync the URL again
   Navigate(address_->text());
 }
 
@@ -717,7 +679,7 @@ void MainWindow::OnTabBarChanged(int index)
   if (index < 0)
     return;
   // Switching tabs abandons any in-progress address-bar edit.
-  address_editing_ = false;
+  address_->setModified(false);
   pages_->setCurrentIndex(index);
   const auto tabs = worker_->SnapshotTabs();
   if (index >= static_cast<int>(tabs.size()))
@@ -919,14 +881,12 @@ void MainWindow::RefreshAll()
   // Address bar + title from the active tab.
   const browser::TabSnapshot tab = worker_->SnapshotActiveTab();
   if (tab.id >= 0) {
-    // Don't clobber the address bar while the user is editing it (typing a
-    // new URL or drag-selecting the text): a refresh mid-edit resets the
-    // text and breaks the selection.  The programmatic write below is
-    // guarded so it does not re-mark the bar as edited.
-    if (!tab.url.empty() && !address_editing_) {
-      syncing_address_ = true;
-      address_->setText(FromUtf8(tab.url));
-      syncing_address_ = false;
+    // A focus event can arrive after a navigation has started. Only an
+    // actual edit owns the text. Avoid setting even an identical URL:
+    // QLineEdit::setText clears the selection and moves the caret.
+    const QString url = FromUtf8(tab.url);
+    if (!address_->isModified() && address_->text() != url) {
+      address_->setText(url);
     }
     QString title = FromUtf8(tab.title);
     if (title.isEmpty())
