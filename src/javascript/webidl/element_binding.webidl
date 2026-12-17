@@ -71,6 +71,7 @@ interface ElementBindingElementProto {
   [CFunction=ElementSetAttribute] void setAttribute(any a0, any a1);
   [CFunction=ElementRemoveAttribute] void removeAttribute(any a0);
   [CFunction=ElementHasAttribute] void hasAttribute(any a0);
+  [CFunction=ElementHasAttributes] boolean hasAttributes();
   [CFunction=ElementScrollIntoView] void scrollIntoView(any a0);
   [CFunction=ElementToggleAttribute] void toggleAttribute(any a0);
   [CFunction=ElementQuerySelector] void querySelector(any a0);

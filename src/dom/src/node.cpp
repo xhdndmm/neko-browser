@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace neko::dom {
@@ -193,6 +194,43 @@ std::unique_ptr<Node> Node::RemoveChild(Node* child)
     }
   }
   return nullptr;
+}
+
+bool Node::IsEqualNode(const Node& other) const
+{
+  if (this == &other)
+    return true;
+  if (node_type_ != other.node_type_ || node_name() != other.node_name() ||
+      child_count() != other.child_count())
+    return false;
+
+  if (node_type_ == NodeType::kElement) {
+    const auto& a = static_cast<const Element&>(*this);
+    const auto& b = static_cast<const Element&>(other);
+    if (a.namespace_uri() != b.namespace_uri() || a.attributes().size() != b.attributes().size())
+      return false;
+    std::unordered_map<std::string_view, std::string_view> values;
+    for (const auto& attr : a.attributes())
+      values.emplace(attr.name, attr.value);
+    for (const auto& attr : b.attributes()) {
+      const auto match = values.find(attr.name);
+      if (match == values.end() || match->second != attr.value)
+        return false;
+    }
+  } else if (node_type_ == NodeType::kDocumentType) {
+    const auto& a = static_cast<const DocumentType&>(*this);
+    const auto& b = static_cast<const DocumentType&>(other);
+    if (a.public_id() != b.public_id() || a.system_id() != b.system_id())
+      return false;
+  } else if (const auto* data = NodeValue()) {
+    if (!other.NodeValue() || *data != *other.NodeValue())
+      return false;
+  }
+  for (std::size_t i = 0; i < child_count(); ++i) {
+    if (!child_at(i)->IsEqualNode(*other.child_at(i)))
+      return false;
+  }
+  return true;
 }
 
 std::string Node::TextContent() const

@@ -536,24 +536,99 @@ JSValue NodeGetOwnerDocument(JSContext* ctx, JSValueConst this_val)
   if (node->node_type() == dom::NodeType::kDocument) {
     return JS_NULL;
   }
-  return impl->WrapNode(&impl->document);
+  dom::Node* root = RangeRootNode(node);
+  return impl->WrapNode(root->node_type() == dom::NodeType::kDocument ? root : &impl->document);
 }
 
 JSValue NodeGetIsConnected(JSContext* ctx, JSValueConst this_val)
 {
-  Impl* impl = ImplFor(ctx, this_val);
-  dom::Node* node = UnwrapNode(ctx, this_val);
-  if (impl == nullptr || node == nullptr) {
-    return JS_ThrowTypeError(ctx, "detached node");
+  auto* node = UnwrapNodeArgument(ctx, this_val);
+  if (!node)
+    return JS_ThrowTypeError(ctx, "isConnected requires a node");
+  return JS_NewBool(ctx, RangeRootNode(node)->node_type() == dom::NodeType::kDocument);
+}
+
+JSValue NodeGetRootNode(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  auto* impl = ImplFor(ctx, this_val);
+  auto* node = UnwrapNodeArgument(ctx, this_val);
+  if (!impl || !node)
+    return JS_ThrowTypeError(ctx, "getRootNode requires a node");
+  if (argc && !JS_IsNull(argv[0]) && !JS_IsUndefined(argv[0])) {
+    if (!JS_IsObject(argv[0]))
+      return JS_ThrowTypeError(ctx, "getRootNode options must be a dictionary");
+    // Web IDL converts the dictionary first. Its getter can move the node.
+    JSValue composed = JS_GetPropertyStr(ctx, argv[0], "composed");
+    if (JS_IsException(composed))
+      return JS_EXCEPTION;
+    JS_FreeValue(ctx, composed);
   }
-  bool connected = false;
-  for (dom::Node* p = node; p != nullptr; p = p->parent()) {
-    if (p == &impl->document) {
-      connected = true;
-      break;
-    }
+  // Without shadow roots the composed and ordinary roots coincide. A
+  // template's content is an ordinary fragment even for composed traversal.
+  return impl->WrapNode(RangeRootNode(node));
+}
+
+namespace {
+
+JSValue CompareNodes(JSContext* ctx, JSValueConst receiver, int argc, JSValueConst* argv, bool deep)
+{
+  auto* node = UnwrapNodeArgument(ctx, receiver);
+  if (!node || argc < 1)
+    return JS_ThrowTypeError(ctx, "node comparison needs a node and an argument");
+  if (JS_IsNull(argv[0]) || JS_IsUndefined(argv[0]))
+    return JS_FALSE;
+  auto* other = UnwrapNodeArgument(ctx, argv[0]);
+  if (!other)
+    return JS_ThrowTypeError(ctx, "expected a node or null");
+  return JS_NewBool(ctx, deep ? node->IsEqualNode(*other) : node == other);
+}
+
+enum Position : int
+{
+  kDisconnected = 1,
+  kPreceding = 2,
+  kFollowing = 4,
+  kContains = 8,
+  kContainedBy = 16,
+  kImplementationSpecific = 32
+};
+
+} // namespace
+
+JSValue NodeIsSameNode(JSContext* ctx, JSValueConst receiver, int argc, JSValueConst* argv)
+{
+  return CompareNodes(ctx, receiver, argc, argv, false);
+}
+
+JSValue NodeIsEqualNode(JSContext* ctx, JSValueConst receiver, int argc, JSValueConst* argv)
+{
+  return CompareNodes(ctx, receiver, argc, argv, true);
+}
+
+JSValue
+NodeCompareDocumentPosition(JSContext* ctx, JSValueConst receiver, int argc, JSValueConst* argv)
+{
+  auto* impl = ImplFor(ctx, receiver);
+  auto* a = UnwrapNodeArgument(ctx, receiver);
+  auto* b = argc > 0 ? UnwrapNodeArgument(ctx, argv[0]) : nullptr;
+  if (!impl || !a || !b)
+    return JS_ThrowTypeError(ctx, "compareDocumentPosition requires nodes");
+  if (a == b)
+    return JS_NewInt32(ctx, 0);
+  auto* left = RangeRootNode(a);
+  auto* right = RangeRootNode(b);
+  if (left != right) {
+    auto& order = impl->root_order;
+    const auto first = order.try_emplace(left, order.size()).first->second;
+    const auto second = order.try_emplace(right, order.size()).first->second;
+    return JS_NewInt32(
+        ctx, kDisconnected | kImplementationSpecific | (first < second ? kFollowing : kPreceding));
   }
-  return JS_NewBool(ctx, connected);
+  if (IsAncestorOf(a, b))
+    return JS_NewInt32(ctx, kFollowing | kContainedBy);
+  if (IsAncestorOf(b, a))
+    return JS_NewInt32(ctx, kPreceding | kContains);
+  return JS_NewInt32(ctx, CompareRangeBoundaryPoints(a, 0, b, 0) < 0 ? kFollowing : kPreceding);
 }
 
 JSValue NodeContains(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
@@ -653,8 +728,33 @@ JSValue NodeNormalize(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSVal
 
 void DefineNodePrototype(JSContext* ctx, Impl& impl)
 {
-
   DefineGeneratedNodeBindingNodeProto(ctx, impl);
+  static constexpr std::pair<const char*, int> constants[] = {
+      {"ELEMENT_NODE", 1},
+      {"ATTRIBUTE_NODE", 2},
+      {"TEXT_NODE", 3},
+      {"CDATA_SECTION_NODE", 4},
+      {"ENTITY_REFERENCE_NODE", 5},
+      {"ENTITY_NODE", 6},
+      {"PROCESSING_INSTRUCTION_NODE", 7},
+      {"COMMENT_NODE", 8},
+      {"DOCUMENT_NODE", 9},
+      {"DOCUMENT_TYPE_NODE", 10},
+      {"DOCUMENT_FRAGMENT_NODE", 11},
+      {"NOTATION_NODE", 12},
+      {"DOCUMENT_POSITION_DISCONNECTED", kDisconnected},
+      {"DOCUMENT_POSITION_PRECEDING", kPreceding},
+      {"DOCUMENT_POSITION_FOLLOWING", kFollowing},
+      {"DOCUMENT_POSITION_CONTAINS", kContains},
+      {"DOCUMENT_POSITION_CONTAINED_BY", kContainedBy},
+      {"DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC", kImplementationSpecific}};
+  JSValue ctor = JS_GetPropertyStr(ctx, impl.node_proto, "constructor");
+  for (const auto& [name, value] : constants) {
+    JS_DefinePropertyValueStr(ctx, ctor, name, JS_NewInt32(ctx, value), JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValueStr(
+        ctx, impl.node_proto, name, JS_NewInt32(ctx, value), JS_PROP_ENUMERABLE);
+  }
+  JS_FreeValue(ctx, ctor);
 }
 
 JSValue NodeListItem(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)

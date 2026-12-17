@@ -162,6 +162,21 @@ TEST(DomTest, RejectsInsertionsBeyondMaximumTreeDepth)
   EXPECT_EQ(current->child_count(), 0u);
 }
 
+TEST(DomTest, NodeEqualityIncludesDoctypeIdentifiersAndAttributeValues)
+{
+  DocumentType first("html", "public", "system");
+  EXPECT_TRUE(first.IsEqualNode(DocumentType("html", "public", "system")));
+  EXPECT_FALSE(first.IsEqualNode(DocumentType("html", "public", "other")));
+  EXPECT_FALSE(first.IsEqualNode(DocumentType("html", "", "system")));
+  Element a("p"), b("p");
+  a.SetAttribute("title", "");
+  EXPECT_FALSE(a.IsEqualNode(b));
+  b.SetAttribute("title", "");
+  EXPECT_TRUE(a.IsEqualNode(b));
+  b.SetAttribute("title", "value");
+  EXPECT_FALSE(a.IsEqualNode(b));
+}
+
 TEST(DomTest, Attributes)
 {
   auto element = std::make_unique<Element>("div");

@@ -142,6 +142,10 @@ public:
   // null for all other node types.  Returns nullptr when there is no value.
   virtual const std::string* NodeValue() const;
 
+  // DOM §4.4 equality is structural. Attribute order and JS identity do not
+  // participate, but namespaces, character data and ordered children do.
+  bool IsEqualNode(const Node& other) const;
+
   // Human-readable name ("div", "#text", ...).
   virtual std::string_view node_name() const = 0;
 

@@ -1361,6 +1361,14 @@ JSValue ElementGetStyle(JSContext* ctx, JSValueConst this_val)
   return style;
 }
 
+JSValue ElementHasAttributes(JSContext* ctx, JSValueConst this_val, int, JSValueConst*)
+{
+  auto* element = AsElement(UnwrapNodeArgument(ctx, this_val));
+  if (!element)
+    return JS_ThrowTypeError(ctx, "hasAttributes requires an element");
+  return JS_NewBool(ctx, !element->attributes().empty());
+}
+
 JSValue ElementGetAttribute(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
   dom::Element* element = AsElement(UnwrapNode(ctx, this_val));

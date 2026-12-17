@@ -62,8 +62,12 @@
   `append`、`prepend`、`replaceChildren`、`before`、`after`、`replaceWith`
   支持节点与字符串混排，按 [DOM 插入算法](https://dom.spec.whatwg.org/#concept-node-insert)
   保持片段内的顺序。`replaceChild(newChild, oldChild)` 返回被替换的旧节点。
+  按 [DOM §4.4](https://dom.spec.whatwg.org/#interface-node) 支持 `getRootNode()`、
+  `isSameNode()`、`isEqualNode()`、`compareDocumentPosition()` 及 Node 常量。
+  树顺序和 Range 共享比较逻辑，分离树的排序在当前绑定内稳定。
+  尚未实现 ShadowRoot，`composed` 选项返回普通根节点。Attr 尚未纳入节点比较。
 - **Element**：`tagName`、`id`/`className`（读写）、`attributes`、
-  `getAttribute/setAttribute/removeAttribute/hasAttribute`、`children`、
+  `getAttribute/setAttribute/removeAttribute/hasAttribute/hasAttributes`、`children`、
   `firstElementChild`、`querySelector(All)`、`getElementsByTagName`、
   `getElementsByClassName`、`innerHTML`（读写）、`innerText`（读；
   **textContent 近似**——真实 innerText 是渲染文本：隐藏元素剔除、

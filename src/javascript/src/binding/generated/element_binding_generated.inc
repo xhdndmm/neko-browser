@@ -42,6 +42,7 @@ constexpr JSCFunctionListEntry kElementBindingElementProtoMethods[] = {
     JS_CFUNC_DEF("setAttribute", 2, ElementSetAttribute),
     JS_CFUNC_DEF("removeAttribute", 1, ElementRemoveAttribute),
     JS_CFUNC_DEF("hasAttribute", 1, ElementHasAttribute),
+    JS_CFUNC_DEF("hasAttributes", 0, ElementHasAttributes),
     JS_CFUNC_DEF("scrollIntoView", 1, ElementScrollIntoView),
     JS_CFUNC_DEF("toggleAttribute", 1, ElementToggleAttribute),
     JS_CFUNC_DEF("querySelector", 1, ElementQuerySelector),

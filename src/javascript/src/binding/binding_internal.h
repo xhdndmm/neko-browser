@@ -986,6 +986,9 @@ struct Impl
   // Wrapper registry: node -> kept-alive wrapper (JS_DupValue'd).  Wrappers
   // live for the binder's lifetime so a detached node can never dangle.
   std::unordered_map<const dom::Node*, JSValue> wrappers;
+  // Stable order for disconnected trees within this binder. Never expose
+  // native address order through compareDocumentPosition().
+  std::unordered_map<const dom::Node*, std::size_t> root_order;
   std::unordered_map<const dom::Element*, JSValue> canvas_contexts;
 
   // setCustomValidity messages, keyed by the element.  Nodes are kept alive by

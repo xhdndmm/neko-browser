@@ -603,7 +603,6 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   html_canvas_element_proto = JS_NewObjectProto(ctx, element_proto);
   svg_element_proto = JS_NewObjectProto(ctx, element_proto);
 
-  DefineNodePrototype(ctx, *this);
   DefineElementPrototype(ctx, *this);
   DefineCanvasPrototype(ctx, *this);
   DefineDocumentPrototype(ctx, *this);
@@ -738,6 +737,7 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   // DefineInterface above).  HTMLElement shares Element's prototype but does
   // not overwrite Element.prototype.constructor.
   DefineInterface(ctx, global, "Node", node_proto);
+  DefineNodePrototype(ctx, *this);
   DefineInterface(ctx, global, "Document", document_proto);
   // CharacterData.data is shared by Text and Comment.
   DefineGeneratedImplCharacterDataProto(ctx, *this);

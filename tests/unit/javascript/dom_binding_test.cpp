@@ -5761,6 +5761,59 @@ TEST_F(DomBinderTest, InsertionRecordsRetainTheirNeighborSnapshots)
             "true|true|true|true|true|-/-|A/C|A/C|-/A|C/-");
 }
 
+TEST_F(DomBinderTest, NodeRootsTrackMovingSubtreesAndTemplateContents)
+{
+  EXPECT_TRUE(EvalBool(R"JS((() => {
+    const t = document.createElement('template');
+    t.innerHTML = '<section><strong>x</strong></section>';
+    const section = t.content.firstChild, text = section.firstChild.firstChild;
+    if (text.getRootNode() !== t.content || text.getRootNode({composed:true}) !== t.content)
+      return false;
+    document.body.append(t.content);
+    if (text.getRootNode() !== document || !text.isConnected) return false;
+    section.remove();
+    return text.getRootNode() === section && !text.isConnected && document.getRootNode() === document;
+  })())JS"));
+}
+
+TEST_F(DomBinderTest, NodeEqualityChecksNamespaceAttributesAndDescendants)
+{
+  EXPECT_TRUE(EvalBool(R"JS((() => {
+    const p = document.createElement('p'), other = document.createElement('p');
+    if (p.hasAttributes() || !p.isSameNode(p) || p.isEqualNode(null)) return false;
+    p.id = 'a'; p.title = 'b';
+    other.title = 'b'; other.id = 'a';
+    p.innerHTML = other.innerHTML = 'a<!--c--><b>text</b>';
+    if (!p.hasAttributes() || !p.isEqualNode(other) || other.isSameNode(p) ||
+        !p.isEqualNode(p.cloneNode(true)) || p.isEqualNode(p.cloneNode(false))) return false;
+    other.lastChild.firstChild.data = 'different';
+    if (p.isEqualNode(other)) return false;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg','a');
+    return !svg.isEqualNode(document.createElement('a')) && !p.isSameNode(null);
+  })())JS"));
+}
+
+TEST_F(DomBinderTest, NodePositionsReflectTreeOrderAndContainment)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const p = document.createElement('p');
+    p.innerHTML = '<a>A</a><b>B</b>';
+    const a = p.firstChild, b = p.lastChild.firstChild;
+    const seq = [p.compareDocumentPosition(p), p.compareDocumentPosition(a),
+      a.compareDocumentPosition(p), a.compareDocumentPosition(b), b.compareDocumentPosition(a)];
+    p.append(a);
+    seq.push(a.compareDocumentPosition(b));
+    const other = document.createElement('div');
+    const ab = a.compareDocumentPosition(other), ba = other.compareDocumentPosition(a);
+    return [...seq, ab === a.compareDocumentPosition(other), ab ^ ba, ab & ba,
+      p.ELEMENT_NODE, Node.TEXT_NODE, Node.DOCUMENT_NODE,
+      Node.DOCUMENT_POSITION_CONTAINED_BY | a.DOCUMENT_POSITION_FOLLOWING,
+      Node.DOCUMENT_POSITION_CONTAINS | a.DOCUMENT_POSITION_PRECEDING,
+      Node.DOCUMENT_POSITION_DISCONNECTED | Node.DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC].join(',');
+  })())JS"),
+            "0,20,10,4,2,2,true,6,33,1,3,9,20,10,33");
+}
+
 TEST_F(DomBinderTest, ModernInsertionRejectsCycles)
 {
   // An ancestor must never be inserted into its own descendant.  appendChild
