@@ -393,6 +393,7 @@ void Page::LoadHtmlImpl(std::string_view bytes, base::encoding::Charset charset)
   // matching :hover/:active).
   styles_.SetHoveredElement(nullptr);
   styles_.SetActiveElement(nullptr);
+  styles_.SetExternalStylesheets({});
   focused_element_ = nullptr;
   styles_.ApplyStyles(*document_);
   styles_current_ = true;

@@ -959,8 +959,8 @@ void FetchPageImages(renderer::Page& page,
                      base::ThreadPool& pool);
 
 // Fetches and applies the page's external stylesheets (<link rel="stylesheet">
-// href=...): each sheet is fetched and parsed, then registered on |page|
-// (re-running the cascade).  |base_url| resolves relative href attributes.
+// href=...). A second pass over the same document reuses successful sheets
+// by request URL, in current link order. |base_url| resolves relative hrefs.
 // Used by both the controller (GUI) and the headless CLI.
 void FetchExternalStylesheets(renderer::Page& page,
                               const std::string& base_url,

@@ -55,6 +55,8 @@ struct StyleSheet
   // Final response URL for linked sheets. Embedded CSS uses the document
   // base when its resources are loaded.
   std::string base_url;
+  // Link identity before any redirects, for reuse within one document.
+  std::string request_url;
 };
 
 // Serializes a complex selector (the compound chain, with combinators) back

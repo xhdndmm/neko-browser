@@ -2,6 +2,15 @@
 
 > 状态：**In Progress**（Landing 0：度量面 + 首批基线）
 
+## 同一文档的样式表重用
+
+命令行会在脚本前后各检查一次链接样式表。第二次扫描在链接不变时直接返回，
+有新增链接时只下载和解析新表，按文档顺序重新级联。重载文档会清空旧表。
+`HeadlessNavigation.RedirectedDocument` 的本地服务器验证两个阶段只请求一次
+`main.css`。在 `BrowserControllerTest.StylesheetPassReusesOnlySheetsFromTheCurrentDocument`
+中，初载、重复扫描、追加链接、重载这四步的累计请求由 5 次降到 3 次。
+这是单次文档内的重用，尚无持久化 HTTP 缓存。
+
 这里记录**可复现**的加载性能数字。存在的理由很直接：之前那些数字来自临时插桩与
 临时脚本（`build/timing/`，gitignore），log 一删就**没人能复核**（Council 里
 reviewer 的原话：*"none of the packet's numbers are reproducible by a later reader"*）。

@@ -4650,6 +4650,39 @@ TEST(BrowserControllerTest, SendsCookiesToAuthenticatedSubresources)
   EXPECT_NE(CookieForRequest(fetch, image_url).find("session=abc"), std::string::npos);
 }
 
+TEST(BrowserControllerTest, StylesheetPassReusesOnlySheetsFromTheCurrentDocument)
+{
+  renderer::Page page;
+  constexpr auto html = R"HTML(<link rel="stylesheet" href="main.css"><p>x</p>)HTML";
+  ASSERT_TRUE(page.LoadHtml(html).has_value());
+  base::ThreadPool pool(2);
+  FakeFetcher fetch;
+  fetch.Add("https://example.com/main.css", {200, {}, "p { color:red }"});
+  fetch.Add("https://example.com/extra.css", {200, {}, "p { color:blue }"});
+  const auto load = [&]() {
+    FetchExternalStylesheets(page, "https://example.com/", std::ref(fetch), pool);
+  };
+  load();
+  load();
+  EXPECT_EQ(fetch.RequestCount(), 1u);
+  auto* head = dom::QuerySelector(*page.document(), "head");
+  ASSERT_NE(head, nullptr);
+  auto link = std::make_unique<dom::Element>("link");
+  link->SetAttribute("rel", "stylesheet");
+  link->SetAttribute("href", "extra.css");
+  head->AppendChild(std::move(link));
+  load();
+  EXPECT_THAT(
+      fetch.Requests(),
+      testing::ElementsAre("https://example.com/main.css", "https://example.com/extra.css"));
+  EXPECT_EQ(page.styles().external_sheets().size(), 2u);
+  ASSERT_TRUE(page.LoadHtml(html).has_value());
+  EXPECT_TRUE(page.styles().external_sheets().empty());
+  load();
+  EXPECT_EQ(fetch.RequestCount(), 3u);
+  EXPECT_EQ(page.styles().external_sheets().size(), 1u);
+}
+
 TEST(BrowserControllerTest, BackgroundImagesResolveAgainstWinningSheetResponseUrl)
 {
   renderer::Page page;

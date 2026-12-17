@@ -54,7 +54,7 @@ def main():
             thread.join()
         if b'data-path="/landing/index.html"' not in result.stdout:
             raise AssertionError((site.requests, result.stdout))
-        if "/landing/main.css" not in site.requests or "/main.css" in site.requests:
+        if site.requests.count("/landing/main.css") != 1 or "/main.css" in site.requests:
             raise AssertionError(site.requests)
 
 

@@ -754,33 +754,7 @@ RunPageScripts(renderer::Page& page,
   {
     const auto* page_document = page.document();
     const std::size_t author_count = page.styles().author_sheets().size();
-    std::vector<std::string> external_hrefs;
-    {
-      std::function<void(const dom::Node&)> collect = [&](const dom::Node& n) {
-        for (dom::Node* c : n.ChildNodes()) {
-          if (c->node_type() == dom::NodeType::kElement) {
-            auto* el = static_cast<dom::Element*>(c);
-            if (el->tag_name() == "link") {
-              const auto rel = el->GetAttribute("rel");
-              if (rel.has_value() && *rel == "stylesheet") {
-                const auto href = el->GetAttribute("href");
-                if (href.has_value()) {
-                  const base::Result<url::Url> target = base.has_value()
-                                                            ? url::Url::Parse(*href, base.value())
-                                                            : url::Url::Parse(*href);
-                  external_hrefs.push_back(target.has_value() ? target.value().Serialize()
-                                                              : std::string(*href));
-                }
-              }
-            }
-            collect(*el);
-          }
-        }
-      };
-      if (page_document != nullptr) {
-        collect(*page_document);
-      }
-    }
+    // Linked sheet URLs are stored with the successful responses.
     auto collect_styles = [page_document](std::vector<dom::Element*>& out) {
       std::function<void(const dom::Node&)> walk = [&](const dom::Node& n) {
         for (dom::Node* c : n.ChildNodes()) {
@@ -800,16 +774,13 @@ RunPageScripts(renderer::Page& page,
     apis.stylesheet_count = [&page, author_count]() {
       return author_count + page.styles().external_sheets().size();
     };
-    // Copy the href list into the long-lived callback.  The local vector above
-    // belongs to RunPageScripts; capturing it by reference leaves a dangling
-    // reference as soon as this setup block exits.
-    apis.stylesheet_href = [author_count,
-                            external_hrefs = std::move(external_hrefs)](std::size_t index) {
+    apis.stylesheet_href = [&page, author_count](std::size_t index) {
       if (index < author_count) {
         return std::string();
       }
       const std::size_t external = index - author_count;
-      return external < external_hrefs.size() ? external_hrefs[external] : std::string();
+      const auto& sheets = page.styles().external_sheets();
+      return external < sheets.size() ? sheets[external].base_url : std::string();
     };
     apis.stylesheet_text = [&page, author_count](std::size_t index) {
       if (index < author_count) {
