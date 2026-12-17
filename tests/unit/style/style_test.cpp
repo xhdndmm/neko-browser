@@ -944,6 +944,24 @@ TEST(StyleTest, CssWideKeywordsInheritInitialUnset)
   }
 }
 
+TEST(StyleTest, PointSizedFontsAndCalculatedLengthsUseTheSameScale)
+{
+  auto doc = MakeDoc("<style>div{font-size:10pt}p{font:8pt/12pt sans-serif;"
+                     "width:calc(1in - 6pt)}@media (min-width:6in){p{height:1pc}}</style>"
+                     "<body><div><p>links</p></div></body>");
+  StyleEngine engine;
+  engine.SetViewport(600, 400);
+  engine.ApplyStyles(*doc);
+  EXPECT_NEAR(Style(engine, *doc, "div").font_size, 40.0f / 3, 0.001f);
+  const auto& p = Style(engine, *doc, "p");
+  EXPECT_NEAR(p.font_size, 32.0f / 3, 0.001f);
+  EXPECT_FLOAT_EQ(p.line_height, 16);
+  ASSERT_TRUE(p.width);
+  EXPECT_FLOAT_EQ(p.width->calc.offset, 88);
+  ASSERT_TRUE(p.height);
+  EXPECT_FLOAT_EQ(p.height->value, 16);
+}
+
 TEST(StyleTest, EmFontSizeResolution)
 {
   auto doc = MakeDoc(

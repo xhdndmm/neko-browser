@@ -91,6 +91,19 @@ TEST(CssColorTest, NamedColors)
   EXPECT_FALSE(ParseColor("notacolor").has_value());
 }
 
+TEST(CssValueTest, AbsoluteLengthsUseCanonicalCssPixels)
+{
+  for (const auto unit : {"1in", "72pt", "6pc", "2.54cm", "25.4mm", "101.6Q"}) {
+    SCOPED_TRACE(unit);
+    const auto value = ParseCssValue(unit);
+    EXPECT_EQ(value.type, CssValue::Type::kLength);
+    EXPECT_EQ(value.unit, "px");
+    EXPECT_NEAR(value.value, 96.0f, 0.0001f);
+  }
+  EXPECT_FLOAT_EQ(ParseCssValue("-4.5PT").value, -6.0f);
+  EXPECT_NE(ParseCssValue("12pts").type, CssValue::Type::kLength);
+}
+
 TEST(CssValueTest, ParseValues)
 {
   CssValue v1 = ParseCssValue("red");

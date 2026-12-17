@@ -758,8 +758,8 @@ struct CalcParser
     CalcTerm term;
     if (unit == "%") {
       term.percent = number;
-    } else if (unit == "px") {
-      term.offset = number;
+    } else if (const auto pixels = css::AbsoluteLengthInPixels(number, unit)) {
+      term.offset = *pixels;
     } else if (unit == "em") {
       term.offset = number * ctx.font_size;
     } else if (unit == "rem") {
@@ -1527,27 +1527,14 @@ bool MediaQueryMatches(std::string_view prelude, float viewport_width, float vie
 {
   auto trim = [](std::string_view value) { return neko::base::Trim(value); };
   auto parse_px = [](std::string_view value) -> std::optional<float> {
-    const std::string text = std::string(neko::base::Trim(value));
-    std::size_t suffix = 0;
-    if (suffix < text.size() && (text[suffix] == '-' || text[suffix] == '+')) {
-      ++suffix;
+    const auto parsed = css::ParseCssValue(value);
+    if (parsed.type == css::CssValue::Type::kNumber) {
+      return parsed.number;
     }
-    while (suffix < text.size() &&
-           (std::isdigit(static_cast<unsigned char>(text[suffix])) || text[suffix] == '.')) {
-      ++suffix;
+    if (parsed.type == css::CssValue::Type::kLength && parsed.unit == "px") {
+      return parsed.value;
     }
-    if (suffix == 0 || (suffix == 1 && (text[0] == '-' || text[0] == '+'))) {
-      return std::nullopt;
-    }
-    const std::string unit = neko::base::ToLower(text.substr(suffix));
-    if (unit != "px" && !unit.empty()) {
-      return std::nullopt;
-    }
-    try {
-      return std::stof(text.substr(0, suffix));
-    } catch (const std::exception&) {
-      return std::nullopt;
-    }
+    return std::nullopt;
   };
   auto matches_branch = [&](std::string_view branch) {
     const std::string lower = neko::base::ToLower(branch);

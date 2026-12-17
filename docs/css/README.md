@@ -4,6 +4,11 @@
 
 ## 已实现
 
+- 将 [CSS 绝对长度](https://www.w3.org/TR/css-values-4/#absolute-lengths)
+  换算为 CSS 像素，`72pt`、`1in` 和 `96px` 等长。字号、数学表达式和
+  宽高媒体查询使用同一套换算，设备倍率仍由渲染阶段处理。
+  见 `AbsoluteLengthsUseCanonicalCssPixels` 和
+  `PointSizedFontsAndCalculatedLengthsUseTheSameScale`。
 - 链接样式表的 `background` 和 `background-image` 以实际响应 URL
   解析相对路径（含重定向和已匹配的 `@media`），保留 CSSOM 的原始声明。
   参见 [CSS Values §4.5.1](https://drafts.csswg.org/css-values-4/#relative-urls)

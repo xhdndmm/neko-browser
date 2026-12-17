@@ -23,6 +23,7 @@
 
 | 特性 | 状态 | 测试证据 | 备注 |
 | --- | --- | --- | --- |
+| CSS 绝对长度 | Tested | `AbsoluteLengthsUseCanonicalCssPixels`、`PointSizedFontsAndCalculatedLengthsUseTheSameScale` | 支持 `px`、`in`、`cm`、`mm`、`Q`、`pt`、`pc`，覆盖字号、行高、`calc()` 和宽高媒体查询 |
 | CSS 视口 | Partial | `PageTest.ViewportUnitsAndMediaQueriesFollowTheCssViewport` | `vw`、`vh`、数学表达式和媒体查询使用换算后的 CSS 像素。首次布局前使用 800×600，未实现移动端动态视口单位。 |
 | 动态外部脚本事件 | Partial | `BrowserControllerTest.DynamicScriptCompletionCanBeObservedAfterInsertion` | 在插入后注册的处理器可接收非冒泡的成功或失败事件，并继续加载下一个脚本。抓取和求值仍同步，见[脚本处理](../javascript/README.md)。 |
 | URL 解析 | Tested | 20 单元测试 | RFC 3986 相对解析样例；`data:` 等不透明 scheme 经 Parse+Serialize 逐字节往返（资源加载器依赖此特性把 URL 交给网络层本地解码） |

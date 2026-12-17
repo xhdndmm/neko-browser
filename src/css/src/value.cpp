@@ -2,6 +2,7 @@
 
 #include "neko/base/string_util.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <string>
 #include <string_view>
@@ -28,6 +29,32 @@ bool IsDigit(char c)
 }
 
 } // namespace
+
+std::optional<float> AbsoluteLengthInPixels(float value, std::string_view unit)
+{
+  // CSS Values and Units §6.2. These ratios do not depend on device DPI.
+  float scale = 1;
+  if (unit == "in") {
+    scale = 96;
+  } else if (unit == "pt") {
+    scale = 96.0f / 72;
+  } else if (unit == "pc") {
+    scale = 16;
+  } else if (unit == "cm") {
+    scale = 96.0f / 2.54f;
+  } else if (unit == "mm") {
+    scale = 96.0f / 25.4f;
+  } else if (unit == "q") {
+    scale = 96.0f / 101.6f;
+  } else if (unit != "px") {
+    return std::nullopt;
+  }
+  const float pixels = value * scale;
+  if (!std::isfinite(pixels)) {
+    return std::nullopt;
+  }
+  return pixels;
+}
 
 CssValue ParseCssValue(std::string_view text)
 {
@@ -64,6 +91,9 @@ CssValue ParseCssValue(std::string_view text)
   if (has_digits) {
     const std::string number_text(t.substr(0, i));
     const float number = std::strtof(number_text.c_str(), nullptr);
+    if (!std::isfinite(number)) {
+      return out;
+    }
     const std::string_view rest = t.substr(i);
     if (rest.empty()) {
       out.type = CssValue::Type::kNumber;
@@ -71,8 +101,14 @@ CssValue ParseCssValue(std::string_view text)
       return out;
     }
     const std::string unit = base::ToLower(rest);
-    if (unit == "px" || unit == "em" || unit == "rem" || unit == "vw" || unit == "vh" ||
-        unit == "vmin" || unit == "vmax") {
+    if (const auto pixels = AbsoluteLengthInPixels(number, unit)) {
+      out.type = CssValue::Type::kLength;
+      out.value = *pixels;
+      out.unit = "px";
+      return out;
+    }
+    if (unit == "em" || unit == "rem" || unit == "vw" || unit == "vh" || unit == "vmin" ||
+        unit == "vmax") {
       out.type = CssValue::Type::kLength;
       out.value = number;
       out.unit = unit;
