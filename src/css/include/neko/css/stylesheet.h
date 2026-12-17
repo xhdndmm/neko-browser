@@ -52,6 +52,9 @@ struct StyleSheet
   std::vector<StyleRule> rules;
   std::vector<AtRule> at_rules;
   std::vector<FontFaceRule> font_faces;
+  // Final response URL for linked sheets. Embedded CSS uses the document
+  // base when its resources are loaded.
+  std::string base_url;
 };
 
 // Serializes a complex selector (the compound chain, with combinators) back

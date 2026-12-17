@@ -4,6 +4,10 @@
 
 ## 已实现
 
+- 链接样式表的 `background` 和 `background-image` 以实际响应 URL
+  解析相对路径（含重定向和已匹配的 `@media`），保留 CSSOM 的原始声明。
+  参见 [CSS Values §4.5.1](https://drafts.csswg.org/css-values-4/#relative-urls)
+  和 `BrowserControllerTest.BackgroundImagesResolveAgainstWinningSheetResponseUrl`。
 - `@media` 和[视口单位](https://drafts.csswg.org/css-values-4/#viewport-relative-lengths)
   使用同一 CSS 视口。首次布局、窗口大小、用户缩放和设备倍率改变时，
   如果 CSS 视口改变，重新计算样式。首次布局前保留 800×600 默认值。

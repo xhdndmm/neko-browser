@@ -471,9 +471,8 @@ void FetchExternalStylesheets(renderer::Page& page,
       return base::Err(response.error());
     }
     css::StyleSheet sheet = css::ParseStyleSheet(response.value().body);
-    const std::string resolved_url =
-        response.value().final_url.empty() ? url : response.value().final_url;
-    const base::Result<url::Url> stylesheet_url = url::Url::Parse(resolved_url);
+    sheet.base_url = response.value().final_url.empty() ? url : response.value().final_url;
+    const base::Result<url::Url> stylesheet_url = url::Url::Parse(sheet.base_url);
     if (stylesheet_url.has_value()) {
       for (css::FontFaceRule& face : sheet.font_faces) {
         const base::Result<url::Url> font_url =

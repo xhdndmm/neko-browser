@@ -4650,6 +4650,43 @@ TEST(BrowserControllerTest, SendsCookiesToAuthenticatedSubresources)
   EXPECT_NE(CookieForRequest(fetch, image_url).find("session=abc"), std::string::npos);
 }
 
+TEST(BrowserControllerTest, BackgroundImagesResolveAgainstWinningSheetResponseUrl)
+{
+  renderer::Page page;
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <link rel="stylesheet" href="/theme.css">
+    <div id="card"></div><div id="banner"></div>
+    <div id="inline" style="background-image:url(local.png)"></div>
+  )HTML")
+                  .has_value());
+  base::ThreadPool pool(2);
+  FetchExternalStylesheets(
+      page,
+      "https://example.com/page/",
+      [](const url::Url&,
+         std::string_view,
+         const RequestContext&) -> base::Result<network::HttpResponse> {
+        network::HttpResponse response;
+        response.status_code = 200;
+        response.final_url = "https://cdn.example.com/assets/css/main.css?v=2";
+        response.body = R"CSS(
+      #card { background-image: url("../img/card.png") }
+      @media screen { #banner { background: center url(/banner.jpg) no-repeat } }
+      #inline { background-image: url(unused.png) }
+    )CSS";
+        return base::Ok(std::move(response));
+      },
+      pool);
+  const auto sources = page.ImageSources();
+  std::map<std::string, std::string> urls;
+  for (const auto& [element, source] : sources) {
+    urls[std::string(element->GetAttribute("id").value_or(""))] = source;
+  }
+  EXPECT_EQ(urls["card"], "https://cdn.example.com/assets/img/card.png");
+  EXPECT_EQ(urls["banner"], "https://cdn.example.com/banner.jpg");
+  EXPECT_EQ(urls["inline"], "local.png");
+}
+
 TEST(BrowserControllerTest, ExternalStylesheetsCascadeInDocumentOrder)
 {
   // Two external sheets with equal-specificity declarations: the later one

@@ -8,6 +8,7 @@
 #include "neko/css/stylesheet.h"
 #include "neko/css/value.h"
 #include "neko/dom/query.h"
+#include "neko/url/url.h"
 
 #include "gradient_parser.h"
 
@@ -1969,10 +1970,11 @@ void StyleEngine::BuildCascadeIndex(dom::Document& /*document*/)
 
   const css::StyleSheet& ua = UaSheet();
 
-  auto add_rule = [&buckets](const css::StyleRule& rule) {
+  auto add_rule = [&buckets](const css::StyleRule& rule, const css::StyleSheet& sheet) {
     const int rule_index = static_cast<int>(buckets->rules.size());
     IndexedCascadeRule indexed;
     indexed.rule = &rule;
+    indexed.sheet = &sheet;
     indexed.order = rule_index;
     for (const css::ComplexSelector& selector : rule.selectors) {
       indexed.specificities.push_back(SelectorSpecificity(selector));
@@ -2003,7 +2005,7 @@ void StyleEngine::BuildCascadeIndex(dom::Document& /*document*/)
 
   auto add_sheet = [&add_rule, this](const css::StyleSheet& sheet) {
     for (const css::StyleRule& rule : sheet.rules) {
-      add_rule(rule);
+      add_rule(rule, sheet);
     }
     for (const css::AtRule& at_rule : sheet.at_rules) {
       if (at_rule.name == "media" &&
@@ -2011,7 +2013,7 @@ void StyleEngine::BuildCascadeIndex(dom::Document& /*document*/)
         continue;
       }
       for (const css::StyleRule& rule : at_rule.rules) {
-        add_rule(rule);
+        add_rule(rule, sheet);
       }
     }
   };
@@ -2065,6 +2067,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
     // loses to *any* author-origin declaration (CSS Cascade 5 section 6.1
     // puts the hint origin below the author origin).
     bool author;
+    const css::StyleSheet* sheet = nullptr; // inline declarations have no sheet
   };
   // CSS Cascade 5 §6.1 precedence, lowest rank first: UA normal < user normal
   // < author normal < animations < author !important < user !important < UA
@@ -2124,7 +2127,8 @@ void StyleEngine::ComputeElement(dom::Element& element,
         const css::Specificity& specificity = indexed.specificities[si];
         const bool author = !IsUaRule(indexed.rule);
         for (const css::Declaration& declaration : indexed.rule->declarations) {
-          candidates.push_back(Candidate{&declaration, specificity, order++, author});
+          candidates.push_back(
+              Candidate{&declaration, specificity, order++, author, indexed.sheet});
         }
       }
     }
@@ -2148,12 +2152,8 @@ void StyleEngine::ComputeElement(dom::Element& element,
   // to their physical properties first (logical properties expanded, see
   // NormalizeDeclaration), and the winning value per property is stored so
   // var() references can be resolved after the custom properties are known.
-  struct Winner
+  struct Winner : Candidate
   {
-    const css::Declaration* declaration; // for the !important flag
-    css::Specificity specificity;
-    int order;
-    bool author;       // origin, for the precedence rank above
     std::string value; // physical (normalized) value text
   };
   std::map<std::string, Winner> winners;
@@ -2171,12 +2171,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
       }
       auto existing = winners.find(property);
       if (existing == winners.end()) {
-        winners.emplace(property,
-                        Winner{candidate.declaration,
-                               candidate.specificity,
-                               candidate.order,
-                               candidate.author,
-                               value});
+        winners.emplace(property, Winner{candidate, value});
         continue;
       }
       const Winner& current = existing->second;
@@ -2193,8 +2188,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
         replace = candidate.order > current.order;
       }
       if (replace) {
-        existing->second = Winner{
-            candidate.declaration, candidate.specificity, candidate.order, candidate.author, value};
+        existing->second = Winner{candidate, value};
       }
     }
   }
@@ -3462,6 +3456,29 @@ void StyleEngine::ComputeElement(dom::Element& element,
     }
     return std::string(v.substr(start, e - start));
   };
+  // CSS Values §4.5.1: relative URLs use the winning declaration's sheet
+  // (including its redirects). Resolve after var() substitution and leave
+  // the authored declaration untouched for CSSOM.
+  const auto background_url =
+      [&](const css::Declaration& declaration) -> std::optional<std::string> {
+    auto source = extract_url(declaration.value);
+    if (!source || source->empty()) {
+      return std::nullopt;
+    }
+    const auto* sheet = winners.at(declaration.property).sheet;
+    if (sheet == nullptr || sheet->base_url.empty() || source->front() == '#') {
+      return source;
+    }
+    const auto base = url::Url::Parse(sheet->base_url);
+    if (!base) {
+      return std::nullopt;
+    }
+    const auto resolved = url::Url::Parse(*source, base.value());
+    if (!resolved) {
+      return std::nullopt;
+    }
+    return resolved.value().Serialize();
+  };
   if (const css::Declaration* d = find("background-color")) {
     const css::CssValue v = css::ParseCssValue(d->value);
     if (v.type == css::CssValue::Type::kColor) {
@@ -3485,7 +3502,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
     // gradient layers even when it only contains a url() or `none`.
     out.background_gradients.clear();
     internal::AppendLinearGradientLayers(d->value, background_clip_list, out.background_gradients);
-    if (std::optional<std::string> url = extract_url(d->value)) {
+    if (std::optional<std::string> url = background_url(*d)) {
       out.background_image = std::move(url);
     }
   }
@@ -3648,7 +3665,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
         }
       }
     }
-    if (std::optional<std::string> url = extract_url(d->value)) {
+    if (std::optional<std::string> url = background_url(*d)) {
       out.background_image = std::move(url);
     }
     // Gradient layers are part of background-image.  The shorthand always

@@ -17,6 +17,7 @@ namespace neko::style {
 struct IndexedCascadeRule
 {
   const css::StyleRule* rule = nullptr;
+  const css::StyleSheet* sheet = nullptr; // same lifetime as rule
   std::vector<css::Specificity> specificities;
   int order = 0;
 };
