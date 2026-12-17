@@ -382,8 +382,7 @@ void CollectInline(dom::Node& node,
     const image::Image* img = images != nullptr ? images->Find(child_element) : nullptr;
     float w = 0;
     float h = 0;
-    ComputeReplacedSize(
-        child_style, child_element, img, containing_width, /*containing_height=*/0, w, h);
+    ComputeReplacedSize(child_style, child_element, img, containing_width, percent_base_height, w, h);
     // A replaced image/media/canvas/svg element's baseline is its bottom
     // edge.
     items.push_back(InlineItem{{},

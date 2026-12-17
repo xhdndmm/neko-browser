@@ -970,6 +970,54 @@ TEST(LayoutTest, AbsoluteUsesNearestPositionedAncestor)
   EXPECT_FLOAT_EQ(abs->y, rel->content_y() + 5.0f);
 }
 
+TEST(LayoutTest, ResponsiveImagesRespectSizeLimitsAndIntrinsicRatio)
+{
+  struct Images : ImageProvider
+  {
+    image::Image image;
+    const neko::image::Image* Find(const dom::Element&) const override
+    {
+      return &image;
+    }
+  } images;
+  images.image.width = 1024;
+  images.image.height = 512;
+  auto doc = html::Parser(R"HTML(
+    <style>
+      div { width: 160px }
+      img { max-width: 100%; height: auto }
+    </style>
+    <div id="inline"><img></div>
+    <div id="block"><img style="display:block;width:400px"></div>
+    <div id="tall"><img style="max-height:60px"></div>
+    <div id="fixed"><img style="width:250px;height:75px"></div>
+    <div id="small"><img style="width:64px"></div>
+    <div id="min"><img style="min-width:180px"></div>)HTML")
+                 .Parse();
+  style::StyleEngine styles;
+  styles.ApplyStyles(*doc);
+  LayoutEngine engine(styles, nullptr, &images);
+  auto root = engine.BuildLayoutTree(*doc, 800);
+  const auto check = [&](std::string_view selector, float width, float height) {
+    const LayoutBox* box = FindBox(*root, selector, *doc);
+    ASSERT_NE(box, nullptr);
+    ASSERT_EQ(box->lines.size(), 1u);
+    ASSERT_EQ(box->lines.front().boxes.size(), 1u);
+    const InlineBox& img = box->lines.front().boxes.front();
+    EXPECT_FLOAT_EQ(img.width, width) << selector;
+    EXPECT_FLOAT_EQ(img.height, height) << selector;
+  };
+  check("#inline", 160, 80);
+  check("#tall", 120, 60);
+  check("#fixed", 160, 75);
+  check("#small", 64, 32);
+  check("#min", 180, 90);
+  const auto* block = FindBox(*root, "#block img", *doc);
+  ASSERT_NE(block, nullptr);
+  EXPECT_FLOAT_EQ(block->width, 160);
+  EXPECT_FLOAT_EQ(block->height, 80);
+}
+
 // kaom.net min_z_sinotibetan.php: the hero <img style="width: 100%;
 // display: block"> is laid out with a percentage width and must derive its
 // height from the intrinsic ratio (the rendered page stretched it vertically).

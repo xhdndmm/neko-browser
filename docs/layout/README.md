@@ -6,6 +6,10 @@
 
 - 独立 Layout Tree（与 DOM 分离），绝对视口坐标
 - 盒模型（margin/border/padding，百分比按包含块宽度解析）
+- 按 [CSS 2.2 §10.4](https://www.w3.org/TR/CSS22/visudet.html#min-max-widths)
+  在替换元素尺寸计算中处理最小和最大尺寸。已有固有比例的图片受
+  `max-width:100%` 限制时，自动高度随宽度缩放，显式高度保持独立。
+  见 `LayoutTest.ResponsiveImagesRespectSizeLimitsAndIntrinsicRatio`。
 - block layout（垂直堆叠、宽度填充/显式/百分比、内容高度/显式高度）
 - **子元素 DOM 顺序 / 匿名块**（2026-10）：连续行内子节点构成匿名块并与
   块级兄弟**交错**排布（CSS 2.1 §9.2.1.1）；修复了“全部行内内容先行、

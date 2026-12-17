@@ -1526,18 +1526,38 @@ void ComputeReplacedSize(const style::ComputedStyle& style,
     spec_h = static_cast<float>(attr.value());
   }
 
-  if (spec_w.has_value() && spec_h.has_value()) {
-    out_w = spec_w.value();
-    out_h = spec_h.value();
-  } else if (spec_w.has_value()) {
-    out_w = spec_w.value();
-    out_h = intrinsic_w > 0 ? out_w * intrinsic_h / intrinsic_w : 0.0f;
-  } else if (spec_h.has_value()) {
-    out_h = spec_h.value();
-    out_w = intrinsic_h > 0 ? out_h * intrinsic_w / intrinsic_h : 0.0f;
-  } else {
-    out_w = intrinsic_w;
-    out_h = intrinsic_h;
+  // CSS 2.2 §§10.4, 10.7. Apply the constraints before deriving an auto
+  // dimension. Clamping the outer block afterwards leaves inline images
+  // unconstrained and distorts block images. Minimums take precedence.
+  const auto clamp_width = [&](float width) {
+    if (style.max_width) {
+      width = std::min(width, ResolveSize(*style.max_width, containing_width));
+    }
+    if (style.min_width) {
+      width = std::max(width, ResolveSize(*style.min_width, containing_width));
+    }
+    return std::max(0.0f, width);
+  };
+  const auto clamp_height = [&](float height) {
+    if (style.max_height && (!style.max_height->percent || containing_height > 0)) {
+      height = std::min(height, ResolveSize(*style.max_height, containing_height));
+    }
+    if (style.min_height && (!style.min_height->percent || containing_height > 0)) {
+      height = std::max(height, ResolveSize(*style.min_height, containing_height));
+    }
+    return std::max(0.0f, height);
+  };
+  out_w = clamp_width(spec_w.value_or(intrinsic_w));
+  out_h = clamp_height(spec_h.value_or(intrinsic_h));
+  if (spec_w && spec_h) {
+    return;
+  }
+  if (!spec_h && intrinsic_w > 0) {
+    out_h = clamp_height(out_w * intrinsic_h / intrinsic_w);
+  }
+  if (!spec_w && intrinsic_h > 0) {
+    // Both auto: a tighter height constraint also limits the width.
+    out_w = clamp_width(out_h * intrinsic_w / intrinsic_h);
   }
 }
 
