@@ -173,12 +173,9 @@ ul ul ul, ol ul ul { list-style-type: square; }
    <pre> collapsed its newlines and indentation (ASCII art on real pages came out
    as one long line).  The margins are the browser defaults. */
 pre { font-family: monospace; white-space: pre; margin-top: 1em; margin-bottom: 1em; }
-/* HTML rendering section: <center> is obsolete but still conforming, and its UA
-   rule is exactly this.  Without it the element was an unknown *inline*, so a
-   table inside it got no table formatting context at all: every cell lost its
-   geometry and the content came out stacked (miaow.com).  text-align inherits,
-   which is also what centers the cell contents. */
-center { display: block; text-align: center; }
+/* <center> generates a block. Its alignment hint is handled along with
+   the align attribute, since it also positions descendant blocks. */
+center { display: block; }
 code { font-family: monospace; }
 b, strong { font-weight: bold; }
 i, em { font-style: italic; }
@@ -1962,6 +1959,35 @@ bool IsUaRule(const css::StyleRule* rule)
   return kUaRules.count(rule) != 0;
 }
 
+// HTML rendering, grouping content and tables. Unrecognized values leave
+// inheritance alone. Tables themselves use margins, not inherited alignment.
+std::optional<TextAlign> HtmlAlignment(const dom::Element& element)
+{
+  const auto tag = element.tag_name();
+  if (tag == "center") {
+    return TextAlign::kCenter;
+  }
+  if (tag != "div" && tag != "td" && tag != "th" && tag != "tr" && tag != "thead" &&
+      tag != "tbody" && tag != "tfoot") {
+    return std::nullopt;
+  }
+  const auto attr = element.GetAttribute("align");
+  if (!attr) {
+    return std::nullopt;
+  }
+  const std::string value = base::ToLower(std::string(*attr));
+  if (value == "center" || value == "middle") {
+    return TextAlign::kCenter;
+  }
+  if (value == "right") {
+    return TextAlign::kRight;
+  }
+  if (value == "left" || value == "justify") {
+    return value == "left" ? TextAlign::kLeft : TextAlign::kJustify;
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 void StyleEngine::BuildCascadeIndex(dom::Document& /*document*/)
@@ -2253,6 +2279,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
       out.line_height = (action == 3 || action == 4) ? 19.2f : inherited.line_height;
     } else if (property == "text-align") {
       out.text_align = (action == 3 || action == 4) ? TextAlign::kLeft : inherited.text_align;
+      out.align_descendants = action <= 2 && inherited.align_descendants;
     } else if (property == "text-decoration") {
       out.text_decoration_underline =
           (action == 3 || action == 4) ? false : inherited.text_decoration_underline;
@@ -2293,6 +2320,20 @@ void StyleEngine::ComputeElement(dom::Element& element,
   out.visibility = inherited.visibility;
   out.pointer_events = inherited.pointer_events;
   out.custom_properties = inherited.custom_properties;
+
+  // Resolve presentational hints before removing CSS-wide keywords: even
+  // an explicit 'initial' must be able to suppress an HTML hint.
+  if (!winners.contains("text-align")) {
+    const auto hint = HtmlAlignment(element);
+    out.text_align = hint.value_or(inherited.text_align);
+    out.align_descendants = hint.has_value() || inherited.align_descendants;
+  }
+  if (element.tag_name() == "table" && !winners.contains("margin") &&
+      base::AsciiEqualsIgnoreCase(std::string(element.GetAttribute("align").value_or("")),
+                                  "center")) {
+    out.margin_left_auto = !winners.contains("margin-left");
+    out.margin_right_auto = !winners.contains("margin-right");
+  }
 
   // Apply the CSS-wide keywords resolved above and drop them from |winners|
   // so the per-property handlers below never see them.

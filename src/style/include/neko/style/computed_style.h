@@ -569,6 +569,9 @@ struct ComputedStyle
 
   // Text (inherited).
   TextAlign text_align = TextAlign::kLeft;
+  // HTML <center> and align also align in-flow descendants with spare
+  // horizontal space. A plain CSS text-align only aligns inline content.
+  bool align_descendants = false;
   std::optional<css::Color> color;
   bool text_decoration_underline = false;
 

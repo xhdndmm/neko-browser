@@ -1265,9 +1265,8 @@ TEST(StyleTest, BoxSizingInheritsOnlyWhenRequested)
 // `white-space: pre`.  The property itself was implemented and the declaration was
 // simply missing, so every <pre> collapsed its newlines and indentation -- the
 // ASCII art on miaow.com rendered as one long line.
-// <center> is obsolete but still in the HTML rendering section's UA rules:
-// `center { display: block; text-align: center }`.  Without it the element was an
-// unknown inline, and a table inside it lost its layout entirely (miaow.com).
+// <center> generates a block with a text alignment hint. As an unknown
+// inline it used to swallow its descendants' table formatting context.
 TEST(StyleTest, CenterElementIsABlockThatCentersText)
 {
   auto doc = html::Parser("<html><body><center id=\"c\"><table><tr><td id=\"d\">x</td>"

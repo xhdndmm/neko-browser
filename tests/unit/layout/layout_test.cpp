@@ -225,6 +225,61 @@ TEST(LayoutTest, BlockFillsContainingBlock)
   EXPECT_FLOAT_EQ(div->width, 784.0f);
 }
 
+TEST(LayoutTest, LegacyAlignmentPositionsTablesAndPreservesAutoMargins)
+{
+  Page page = Build("<body style='margin:0'><center><form>"
+                    "<table style='width:400px'><tr><td align=RIGHT>"
+                    "<div id=rhs style='width:80px'>end</div></td></tr></table>"
+                    "<div id=auto style='width:100px;margin-right:auto'>start</div>"
+                    "<div id=css style='text-align:center'><div id=child style='width:100px'>"
+                    "centered text</div></div></form></center></body>");
+  const LayoutBox* table = FindBox(*page.root, "table", *page.doc);
+  const LayoutBox* rhs = FindBox(*page.root, "#rhs", *page.doc);
+  const LayoutBox* start = FindBox(*page.root, "#auto", *page.doc);
+  const LayoutBox* child = FindBox(*page.root, "#child", *page.doc);
+  ASSERT_NE(table, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(start, nullptr);
+  ASSERT_NE(child, nullptr);
+  EXPECT_FLOAT_EQ(table->x, 200);
+  EXPECT_FLOAT_EQ(rhs->x, 520);
+  EXPECT_FLOAT_EQ(start->x, 0);
+  EXPECT_FLOAT_EQ(child->x, 0);
+}
+
+TEST(LayoutTest, CellAlignmentIsInheritedAndAuthorStyleCanOverrideIt)
+{
+  Page page = Build("<body style='margin:0'><table align=center style='width:400px'>"
+                    "<tr align=right><td><div id=a style='width:40px'>X</div></td></tr>"
+                    "<tr><td align=middle><div id=b style='width:40px'>Y</div></td></tr>"
+                    "<tr><td align=right style='text-align:left'>"
+                    "<div id=c style='width:40px'>Z</div></td></tr></table></body>");
+  const LayoutBox* a = FindBox(*page.root, "#a", *page.doc);
+  const LayoutBox* b = FindBox(*page.root, "#b", *page.doc);
+  const LayoutBox* c = FindBox(*page.root, "#c", *page.doc);
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(c, nullptr);
+  EXPECT_FLOAT_EQ(a->x, 560);
+  EXPECT_FLOAT_EQ(b->x, 380);
+  EXPECT_FLOAT_EQ(c->x, 200);
+}
+
+TEST(LayoutTest, BlockButtonRetainsLabelPositionWhenItsBoxIsAligned)
+{
+  Page page = Build("<body style='margin:0'><div align=center>"
+                    "<input type=submit value=Go style='display:block;box-sizing:border-box;"
+                    "width:140px;height:40px;margin:4px;padding:0;border:none'></div></body>");
+  const LayoutBox* button = FindBox(*page.root, "input", *page.doc);
+  ASSERT_NE(button, nullptr);
+  ASSERT_EQ(button->lines.size(), 1u);
+  ASSERT_EQ(button->lines.front().runs.size(), 1u);
+  const TextRun& label = button->lines.front().runs.front();
+  EXPECT_FLOAT_EQ(button->x, 330);
+  EXPECT_FLOAT_EQ(label.x + label.width / 2, 400);
+  EXPECT_FLOAT_EQ(label.y + label.font_size / 2, button->y + 20);
+}
+
 // margin: 0 auto centers a block with a definite width (CSS 2.1 §10.3.3).
 TEST(LayoutTest, MarginAutoCentersBlock)
 {

@@ -724,13 +724,12 @@ float LayoutBlockContent(LayoutBox& box,
         // nothing to the flow, neither a box nor vertical space.
         continue;
       }
-      child_box->x = box.content_x() + child_box->margin_left;
-      child_box->y = box.content_y() + cursor_y + child_box->margin_top;
-      if (!child_box->lines.empty() && !child_box->lines.front().runs.empty()) {
-        TextRun& run = child_box->lines.front().runs.front();
-        run.x = child_box->x + child_box->border_left + child_box->padding_left;
-        run.y = child_box->y + child_box->border_top + child_box->padding_top;
-      }
+      // BuildFormControl already placed the label inside the local box.
+      const float original_left = child_box->margin_left;
+      CenterWithAutoMargins(*child_box, avail_width);
+      TranslateBox(*child_box,
+                   box.content_x() + child_box->margin_left - original_left,
+                   box.content_y() + cursor_y);
     } else if (bc.table) {
       child_box = BuildTable(*bc.element,
                              avail_width,
@@ -751,6 +750,19 @@ float LayoutBlockContent(LayoutBox& box,
                              cb_h,
                              cur,
                              /*percent_base_h=*/percent_base_h);
+    }
+    // HTML rendering §15.1: only redistribute unused space in normal
+    // flow. Auto margins and an element's own alignment take priority.
+    if (box.style.align_descendants && !bc.style.margin_left_auto && !bc.style.margin_right_auto &&
+        !bc.element->HasAttribute("align") &&
+        (box.style.text_align == style::TextAlign::kCenter ||
+         box.style.text_align == style::TextAlign::kRight)) {
+      const float spare =
+          avail_width - child_box->width - child_box->margin_left - child_box->margin_right;
+      if (spare > 0) {
+        TranslateBox(
+            *child_box, box.style.text_align == style::TextAlign::kCenter ? spare / 2 : spare, 0);
+      }
     }
     if (collapsible) {
       // The child's top margin has been consumed by the collapse, so the
