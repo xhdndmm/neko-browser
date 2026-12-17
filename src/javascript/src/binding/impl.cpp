@@ -9,6 +9,7 @@
 #include "neko/base/logging.h"
 #include "neko/base/status.h"
 #include "neko/base/string_util.h"
+#include "neko/base/utf8.h"
 #include "neko/base/version.h"
 #include "neko/dom/element.h"
 #include "neko/dom/node.h"
@@ -279,6 +280,31 @@ std::string ArgString(JSContext* ctx, JSValueConst value, bool* ok)
   std::string out(s, len);
   JS_FreeCString(ctx, s);
   return out;
+}
+
+std::optional<std::string> ToUsvString(JSContext* ctx, JSValueConst value)
+{
+  std::size_t length = 0;
+  const auto* units = JS_ToCStringLenUTF16(ctx, &length, value);
+  if (!units)
+    return std::nullopt;
+  std::string text;
+  text.reserve(length);
+  for (std::size_t i = 0; i < length; ++i) {
+    char32_t cp = units[i];
+    if (cp < 0x80) {
+      text.push_back(static_cast<char>(cp));
+      continue;
+    }
+    if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < length && units[i + 1] >= 0xDC00 &&
+        units[i + 1] <= 0xDFFF) {
+      cp = 0x10000U + ((cp - 0xD800U) << 10U) + (units[++i] - 0xDC00U);
+    }
+    // EncodeUtf8 also maps unpaired surrogate code units to U+FFFD.
+    text += base::EncodeUtf8(cp);
+  }
+  JS_FreeCStringUTF16(ctx, units);
+  return text;
 }
 
 // ASCII case conversion for the binding layer.  The implementation is

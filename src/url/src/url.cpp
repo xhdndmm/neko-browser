@@ -1,5 +1,6 @@
 #include "neko/url/url.h"
 
+#include "neko/base/encoding.h"
 #include "neko/base/string_util.h"
 
 #include <algorithm>
@@ -452,14 +453,18 @@ std::string Url::Origin() const
   return out;
 }
 
-std::string PercentEncode(std::string_view input)
+namespace {
+
+std::string EncodeComponent(std::string_view input, bool form)
 {
   std::string out;
   out.reserve(input.size());
   for (const char ch : input) {
     const unsigned char c = static_cast<unsigned char>(ch);
-    if (IsUnreserved(static_cast<char>(c))) {
-      out.push_back(static_cast<char>(c));
+    if (form && ch == ' ') {
+      out.push_back('+');
+    } else if (form ? (IsUnreserved(ch) && ch != '~') || ch == '*' : IsUnreserved(ch)) {
+      out.push_back(ch);
     } else {
       out.push_back('%');
       out.push_back(kHexDigits[c >> 4]);
@@ -467,6 +472,25 @@ std::string PercentEncode(std::string_view input)
     }
   }
   return out;
+}
+
+} // namespace
+
+std::string PercentEncode(std::string_view input)
+{
+  return EncodeComponent(input, false);
+}
+
+std::string FormEncodeComponent(std::string_view input)
+{
+  return EncodeComponent(input, true);
+}
+
+std::string FormDecodeComponent(std::string_view input)
+{
+  std::string field(input);
+  std::replace(field.begin(), field.end(), '+', ' ');
+  return base::encoding::DecodeUtf8WithoutBom(PercentDecode(field));
 }
 
 std::string PercentDecode(std::string_view input)

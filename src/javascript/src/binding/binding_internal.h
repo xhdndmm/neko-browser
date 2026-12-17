@@ -183,6 +183,9 @@ std::string NodeNameOf(const dom::Node& node);
 // Converts an argument to a string (JS ToString semantics).  On conversion
 // failure a pending exception is cleared and false is returned.
 std::string ArgString(JSContext* ctx, JSValueConst value, bool* ok);
+// Web IDL USVString. Replace unmatched UTF-16 surrogates, preserve NULs,
+// and leave any exception from JS string conversion pending.
+std::optional<std::string> ToUsvString(JSContext* ctx, JSValueConst value);
 
 std::string ToLower(std::string s);
 std::string ToUpper(std::string s);

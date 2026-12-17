@@ -111,6 +111,10 @@ private:
 std::string PercentEncode(std::string_view input);
 std::string PercentDecode(std::string_view input);
 
+// URL Standard §5. A single UTF-8 form name or value, without delimiters.
+std::string FormEncodeComponent(std::string_view input);
+std::string FormDecodeComponent(std::string_view input);
+
 // Default port for a special scheme, or 0 for unknown schemes.
 uint16_t DefaultPortForScheme(std::string_view scheme);
 

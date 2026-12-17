@@ -4814,6 +4814,33 @@ TEST(DomBinderSessionStorageTest, UsesTheBrowserProvidedTabStore)
   EXPECT_FALSE(store.GetItem(origin, "k").has_value());
 }
 
+TEST_F(DomBinderTest, UrlSearchParamsHandlesEmptyFieldsUnicodeAndOptionalValues)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const p = new URLSearchParams('?&&a=x&&a=y&a=x&nul=%00end&=v&');
+    const result = [new URLSearchParams('').size, p.size, p.get('nul').length, p.has('a','z')];
+    p.delete('a','x');
+    p.append('emoji', '🐱 +~*');
+    p.set('bad', '\uD800');
+    p.set('a','why?');
+    return [...result, p.toString()].join('|');
+  })())JS"),
+            "0|5|4|false|a=why%3F&nul=%00end&=v&emoji=%F0%9F%90%B1+%2B%7E*&bad=%EF%BF%BD");
+}
+
+TEST_F(DomBinderTest, UrlSearchParamsSortIsStableInUtf16Order)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const p = new URLSearchParams();
+    p.append('\uE000','last');
+    p.append('🐱','first');
+    p.append('🐱','second');
+    p.sort();
+    return p.toString();
+  })())JS"),
+            "%F0%9F%90%B1=first&%F0%9F%90%B1=second&%EE%80%80=last");
+}
+
 TEST_F(DomBinderTest, UrlSearchParamsParsesMutatesAndSerializes)
 {
   auto result = binder_->Evaluate(

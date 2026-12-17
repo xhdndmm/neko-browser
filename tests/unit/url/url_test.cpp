@@ -307,6 +307,14 @@ TEST(UrlTest, NonSpecialScheme)
   EXPECT_EQ(r.value().path(), "user@example.com");
 }
 
+TEST(UrlTest, FormComponentsUsePlusAndPreserveEncodedPlus)
+{
+  EXPECT_EQ(FormEncodeComponent("a b+c~*_.-!"), "a+b%2Bc%7E*_.-%21");
+  EXPECT_EQ(FormDecodeComponent("a+b%2Bc%7E*_.-%21"), "a b+c~*_.-!");
+  EXPECT_EQ(FormDecodeComponent("%EF%BB%BF%F0%90%80X"), "\xEF\xBB\xBF\xEF\xBF\xBDX");
+  EXPECT_EQ(FormDecodeComponent("%ff%2"), "\xEF\xBF\xBD%2");
+}
+
 TEST(UrlTest, PercentEncodeDecode)
 {
   EXPECT_EQ(PercentEncode("a b/c"), "a%20b%2Fc");
