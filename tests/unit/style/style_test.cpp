@@ -23,6 +23,28 @@ const ComputedStyle& Style(StyleEngine& engine, dom::Document& doc, std::string_
   return engine.StyleFor(*element);
 }
 
+TEST(StyleTest, CssomPreservesEveryEightBitAlphaAndReducesBoxShorthands)
+{
+  ComputedStyle style;
+  for (int alpha = 0; alpha <= 255; ++alpha) {
+    style.color = css::Color{10, 20, 30, static_cast<std::uint8_t>(alpha)};
+    const auto value = SerializeForCssom(style).at("color");
+    const auto parsed = css::ParseColor(value);
+    ASSERT_TRUE(parsed.has_value()) << value;
+    EXPECT_EQ(*parsed, *style.color) << value;
+    if (alpha == 128)
+      EXPECT_EQ(value, "rgba(10, 20, 30, 0.5)");
+    if (alpha == 255)
+      EXPECT_EQ(value, "rgb(10, 20, 30)");
+  }
+  style.margin_left_auto = style.margin_right_auto = true;
+  style.padding_left.value = 1.5F;
+  const auto result = SerializeForCssom(style);
+  EXPECT_EQ(result.at("margin"), "0px auto");
+  EXPECT_EQ(result.at("padding"), "0px 0px 0px 1.5px");
+  EXPECT_EQ(result.at("border-width"), "0px");
+}
+
 // opacity (CSS Color 4 §3.2): number or percentage, clamped to [0, 1];
 // invalid values are ignored (the initial 1 survives).  NOT inherited.
 TEST(StyleTest, OpacityParsesClampsAndDoesNotInherit)

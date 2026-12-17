@@ -150,6 +150,40 @@ std::shared_ptr<javascript::DomBinder> RunScripts(renderer::Page& page,
       timings);
 }
 
+TEST(PageScriptsTest, ComputedStyleSerializesCssValuesAndInheritedVariables)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(0);
+  base::ThreadPool pool(2);
+  auto binder = RunScripts(page,
+                           R"HTML(
+    <html><head><style>
+      .theme { --Token: #102030; --token: red; color: var(--Token); }
+      #item { width:91.5px; margin:2px 4px; padding:1px 3px 5px; font-size:12px;
+              line-height:16px; opacity:0.25; background-color:rgba(5,6,7,0.5);
+              position:relative;top:8px;box-sizing:border-box; z-index:3; }
+    </style></head><body><div id="item"></div>
+    <script>
+      const el = document.getElementById('item');
+      const view = getComputedStyle(el);
+      document.body.className='theme';
+      const values = [view.color,view.backgroundColor,view.width,view.margin,view.marginLeft,
+        view.padding,view.paddingBottom,view.fontSize,view.lineHeight,view.opacity,
+        view.boxSizing,view.zIndex,view.top,view.getPropertyValue('--Token'),view.getPropertyValue('--token')];
+      el.style.backgroundColor = '#ff0000';
+      values.push(view.backgroundColor);
+    </script></body></html>
+  )HTML",
+                           recorder,
+                           pool);
+  ASSERT_NE(binder, nullptr);
+  const auto result = binder->Evaluate("values.join('|')");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "rgb(16, 32, 48)|rgba(5, 6, 7, 0.5)|91.5px|2px 4px|4px|1px 3px 5px|5px|12px|16px|"
+            "0.25|border-box|3|8px|#102030|red|rgb(255, 0, 0)");
+}
+
 TEST(PageScriptsTest, ComputedStyleTracksConnectedDetachedAndReinsertedNodes)
 {
   renderer::Page page;

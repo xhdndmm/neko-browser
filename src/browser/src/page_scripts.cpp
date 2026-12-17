@@ -61,70 +61,6 @@ bool HasHttpOnlyAttribute(std::string_view assignment)
   return false;
 }
 
-// Serializes an element's computed style as property -> resolved value
-// (kebab-case keys, px strings) for window.getComputedStyle().  Covers the
-// box model, fonts, text and layout-relevant properties the engine computes;
-// values are human-readable (StyleEngine's ToString forms).
-std::map<std::string, std::string> SerializeComputedStyle(const style::ComputedStyle& s)
-{
-  std::map<std::string, std::string> out;
-  const auto size = [](const std::optional<style::SizeSpec>& spec) {
-    return spec.has_value() ? style::ToString(spec.value()) : std::string("auto");
-  };
-  const auto size4 = [](const style::SizeSpec& a,
-                        const style::SizeSpec& b,
-                        const style::SizeSpec& c,
-                        const style::SizeSpec& d) {
-    return style::ToString(a) + " " + style::ToString(b) + " " + style::ToString(c) + " " +
-           style::ToString(d);
-  };
-  out["display"] = std::string(style::ToString(s.display));
-  out["position"] = std::string(style::ToString(s.position));
-  out["float"] = s.floating == style::Float::kLeft    ? "left"
-                 : s.floating == style::Float::kRight ? "right"
-                                                      : "none";
-  out["width"] = size(s.width);
-  out["height"] = size(s.height);
-  out["min-width"] = size(s.min_width);
-  out["max-width"] = size(s.max_width);
-  out["min-height"] = size(s.min_height);
-  out["max-height"] = size(s.max_height);
-  out["margin"] = size4(s.margin_top, s.margin_right, s.margin_bottom, s.margin_left);
-  out["padding"] = size4(s.padding_top, s.padding_right, s.padding_bottom, s.padding_left);
-  out["border-top-width"] = style::ToString(s.border_top);
-  out["border-right-width"] = style::ToString(s.border_right);
-  out["border-bottom-width"] = style::ToString(s.border_bottom);
-  out["border-left-width"] = style::ToString(s.border_left);
-  out["font-size"] = style::ToString(
-      style::SizeSpec{static_cast<float>(s.font_size), false, false, {}, false, false, false, {}});
-  out["font-family"] = s.font_family;
-  out["font-weight"] = std::to_string(s.font_weight);
-  out["line-height"] = std::to_string(s.line_height);
-  out["text-align"] = std::string(style::ToString(s.text_align));
-  out["color"] =
-      s.color.has_value() ? style::ToString(s.color.value()) : std::string("rgb(0, 0, 0)");
-  out["background-color"] = s.background_color.has_value()
-                                ? style::ToString(s.background_color.value())
-                                : std::string("rgba(0, 0, 0, 0)");
-  out["overflow"] = s.overflow == style::Overflow::kHidden   ? "hidden"
-                    : s.overflow == style::Overflow::kAuto   ? "auto"
-                    : s.overflow == style::Overflow::kScroll ? "scroll"
-                                                             : "visible";
-  out["white-space"] = s.white_space == style::WhiteSpace::kNowrap    ? "nowrap"
-                       : s.white_space == style::WhiteSpace::kPre     ? "pre"
-                       : s.white_space == style::WhiteSpace::kPreWrap ? "pre-wrap"
-                       : s.white_space == style::WhiteSpace::kPreLine ? "pre-line"
-                                                                      : "normal";
-  out["flex-direction"] = std::string(style::ToString(s.flex_direction));
-  out["flex-wrap"] = s.flex_wrap == style::FlexWrap::kWrap          ? "wrap"
-                     : s.flex_wrap == style::FlexWrap::kWrapReverse ? "wrap-reverse"
-                                                                    : "nowrap";
-  out["flex-grow"] = std::to_string(s.flex_grow);
-  out["flex-shrink"] = std::to_string(s.flex_shrink);
-  out["order"] = std::to_string(s.order);
-  return out;
-}
-
 // HTML §4.12.1.2 "script's character encoding" for an external classic
 // script: the element's charset="" attribute labels the body; without it the
 // body is decoded with the document's encoding.  Legacy pages still rely on
@@ -776,7 +712,7 @@ RunPageScripts(renderer::Page& page,
     if (!page.TryGetComputedStyle(element, style, tag_name)) {
       return {};
     }
-    return SerializeComputedStyle(style);
+    return style::SerializeForCssom(style);
   };
 
   // Element layout geometry (getBoundingClientRect / offsetWidth etc): the

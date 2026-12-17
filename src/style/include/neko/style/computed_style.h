@@ -651,8 +651,11 @@ struct ComputedStyle
   CustomProperties custom_properties;
 };
 
-// String forms of the style enums / SizeSpec, used by DevTools and debug
-// output.  Not CSS serialization — human-readable labels.
+// CSSOM declaration values, keyed by CSS property name. Layout-dependent
+// lengths can still contain percentages or math functions at this stage.
+std::map<std::string, std::string> SerializeForCssom(const ComputedStyle& style);
+
+// Human-readable labels for DevTools and diagnostic output.
 std::string_view ToString(Display display);
 std::string_view ToString(Position position);
 std::string_view ToString(TextAlign align);

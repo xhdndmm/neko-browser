@@ -209,6 +209,9 @@ performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 连续读取不会重复触发，浏览器仍消费变更标志以更新标题、帧和图片。
 [CSSOM 计算样式](https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle) 对象在属性读取时
 检查布局版本。相同版本复用已序列化的值，移除节点后读到空值，重新连接后按最新级联更新。
+`style::SerializeForCssom` 输出长属性、四边简写、继承的自定义属性和
+[CSS Color 4 的 sRGB 颜色](https://drafts.csswg.org/css-color-4/#serializing-sRGB-values)。
+部分尺寸仍输出计算值（如百分比或 `calc()`），尚未全部转换为布局后的实际像素值。
 未实现伪元素样式查询，带非空伪元素参数时返回空声明。
 
 ### 结构化克隆（Partial）
