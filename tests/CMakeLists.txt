@@ -15,6 +15,11 @@
 
 add_subdirectory(unit)
 
+# Explicitly requested by developers. Timing is evidence, never a CTest gate.
+add_executable(neko_parse_bench EXCLUDE_FROM_ALL parse_bench.cpp)
+target_link_libraries(neko_parse_bench PRIVATE neko::html neko::css)
+apply_compiler_warnings(neko_parse_bench)
+
 # -----------------------------------------------------------------------------
 # The checked-in WebIDL-generated bindings must match their .webidl sources
 # (tools/webidl/gen.py).  The generator runs clang-format so the output also
