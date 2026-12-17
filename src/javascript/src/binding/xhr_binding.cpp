@@ -20,8 +20,8 @@
 //   * withCredentials requires an explicit CORS grant. The transport's
 //     cookie policy is separate. timeout does not yet interrupt a request.
 
-#include "neko/security/origin.h"
-#include "neko/url/url.h"
+#include "neko/base/string_util.h"
+#include "neko/network/http.h"
 
 #include "binding_internal.h"
 #include "headers_internal.h"
@@ -168,20 +168,19 @@ JSValue XhrOpen(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
   if (argc < 2) {
     return JS_ThrowTypeError(ctx, "open requires (method, url)");
   }
-  bool ok = false;
-  const std::string method = ToUpper(ArgString(ctx, argv[0], &ok));
-  if (!ok) {
+  const auto method = ToByteString(ctx, argv[0]);
+  const auto raw_url = method ? ToUsvString(ctx, argv[1]) : std::nullopt;
+  if (!raw_url)
     return JS_EXCEPTION;
-  }
-  const std::string raw_url = ArgString(ctx, argv[1], &ok);
-  if (!ok) {
-    return JS_EXCEPTION;
-  }
-  const auto url = w->impl->ResolveResourceUrl(raw_url);
+  if (!network::IsValidHeaderFieldName(*method))
+    return ThrowDomException(ctx, "SyntaxError", "Invalid HTTP method");
+  if (IsForbiddenMethod(*method))
+    return ThrowDomException(ctx, "SecurityError", "Forbidden HTTP method");
+  const auto url = w->impl->ResolveResourceUrl(*raw_url);
   if (url.empty())
     return JS_ThrowSyntaxError(ctx, "invalid request URL");
   w->async_requested = argc < 3 || JS_ToBool(ctx, argv[2]) > 0;
-  w->method = method;
+  w->method = NormalizeMethod(*method);
   w->url = url;
   w->request_headers.clear();
   w->status = 0;
@@ -202,20 +201,25 @@ JSValue XhrSetRequestHeader(JSContext* ctx, JSValueConst this_val, int argc, JSV
   if (w == nullptr) {
     return JS_ThrowTypeError(ctx, "not an XMLHttpRequest");
   }
-  if (argc < 2 || w->ready_state != 1) {
-    return w->ready_state != 1 ? JS_ThrowTypeError(ctx, "setRequestHeader before open()")
-                               : JS_ThrowTypeError(ctx, "setRequestHeader requires (name, value)");
-  }
-  bool ok = false;
-  const std::string name = ArgString(ctx, argv[0], &ok);
-  if (!ok) {
+  if (argc < 2)
+    return JS_ThrowTypeError(ctx, "setRequestHeader requires (name, value)");
+  auto name = ToByteString(ctx, argv[0]);
+  auto value = name ? ToByteString(ctx, argv[1]) : std::nullopt;
+  if (!value)
     return JS_EXCEPTION;
+  if (w->ready_state != 1 || w->pending_delivery)
+    return ThrowDomException(ctx, "InvalidStateError", "Request is not open for headers");
+  if (!network::IsValidHeaderFieldName(*name) || !NormalizeHeaderValue(*value))
+    return ThrowDomException(ctx, "SyntaxError", "Invalid request header");
+  if (IsForbiddenRequestHeader(*name, *value))
+    return JS_UNDEFINED;
+  for (auto& [field, current] : w->request_headers) {
+    if (base::AsciiEqualsIgnoreCase(field, *name)) {
+      current += ", " + *value;
+      return JS_UNDEFINED;
+    }
   }
-  const std::string value = ArgString(ctx, argv[1], &ok);
-  if (!ok) {
-    return JS_EXCEPTION;
-  }
-  w->request_headers.emplace_back(name, value);
+  w->request_headers.emplace_back(std::move(*name), std::move(*value));
   return JS_UNDEFINED;
 }
 
@@ -248,49 +252,29 @@ JSValue XhrSend(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
   if (w == nullptr) {
     return JS_ThrowTypeError(ctx, "not an XMLHttpRequest");
   }
-  if (w->ready_state != 1) {
-    return JS_ThrowTypeError(ctx, "send before open()");
-  }
-  if (w->pending_delivery) {
-    // DOM Standard §5.1: send() while a request is in flight is an
-    // InvalidStateError (approximated with TypeError like the other state
-    // checks here).
-    return JS_ThrowTypeError(ctx, "send() while a request is already in flight");
-  }
-  if (!w->impl->apis.xhr_request) {
-    return JS_ThrowTypeError(ctx, "XMLHttpRequest is not available");
-  }
-  std::string body;
-  if (argc >= 1 && !JS_IsUndefined(argv[0]) && !JS_IsNull(argv[0])) {
-    bool ok = false;
-    body = ArgString(ctx, argv[0], &ok);
-    if (!ok) {
+  std::optional<std::string> body;
+  if (argc && !JS_IsUndefined(argv[0]) && !JS_IsNull(argv[0])) {
+    body = ToUsvString(ctx, argv[0]);
+    if (!body)
       return JS_EXCEPTION;
-    }
   }
-  // Origin (Fetch §2.2.3): POSTs and cross-origin requests carry it -- it is
-  // what servers gate CORS grants on.  Injected here where the transport
-  // seam accepts headers; window.fetch's seam has no header channel yet
-  // (matrix).  A header the caller set explicitly wins.
-  if (!w->impl->document_url.empty()) {
-    bool send_origin = w->method == "POST";
-    const base::Result<url::Url> page = url::Url::Parse(w->impl->document_url);
-    const base::Result<url::Url> target = url::Url::Parse(w->url);
-    if (page.has_value() && target.has_value()) {
-      const security::Origin page_origin = security::Origin::FromUrl(page.value());
-      const security::Origin target_origin = security::Origin::FromUrl(target.value());
-      send_origin = send_origin || !page_origin.IsSameOrigin(target_origin);
-    }
-    const bool caller_set = std::any_of(w->request_headers.begin(),
-                                        w->request_headers.end(),
-                                        [](const auto& h) { return h.first == "origin"; });
-    if (send_origin && !caller_set && page.has_value()) {
-      w->request_headers.emplace_back("origin",
-                                      security::Origin::FromUrl(page.value()).Serialize());
-    }
-  }
+  // Converting the body can call back into open(), send() or abort().
+  if (w->ready_state != 1 || w->pending_delivery)
+    return ThrowDomException(ctx, "InvalidStateError", "Request is not open for sending");
+  if (!w->impl->apis.xhr_request)
+    return JS_ThrowTypeError(ctx, "XMLHttpRequest is not available");
+  if (w->method == "GET" || w->method == "HEAD")
+    body.reset();
+
+  auto headers = w->request_headers;
+  if (body && std::ranges::none_of(headers, [](const auto& h) {
+        return base::AsciiEqualsIgnoreCase(h.first, "content-type");
+      }))
+    headers.emplace_back("content-type", "text/plain;charset=UTF-8");
+  for (auto& entry : CorsRequestHeaders(w->impl->document_url, w->url, w->method))
+    headers.push_back(std::move(entry));
   base::Result<FetchResponse> response =
-      w->impl->apis.xhr_request(w->url, w->method, w->request_headers, body);
+      w->impl->apis.xhr_request(w->url, w->method, headers, body.value_or(""));
   // CORS (Fetch §4.1): a cross-origin response must grant access before XHR
   // may read it; a failed check is a network error.
   if (response.has_value()) {
@@ -445,6 +429,8 @@ JSValue XhrSetWithCredentials(JSContext* ctx, JSValueConst this_val, JSValueCons
   if (w == nullptr) {
     return JS_UNDEFINED; // WebIDL: silent no-op on an invalid receiver
   }
+  if (w->ready_state > 1 || w->pending_delivery)
+    return ThrowDomException(ctx, "InvalidStateError", "Request has already been sent");
   w->with_credentials = JS_ToBool(ctx, value) > 0;
   return JS_UNDEFINED;
 }

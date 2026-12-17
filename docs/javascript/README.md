@@ -212,6 +212,11 @@ performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 回调可以取消本轮已到期的定时器。交互模式仍遵守脚本执行预算。
 测试见 `FetchTest.Xhr*`。
 
+`open()` 和 `setRequestHeader()` 检查 HTTP 方法与字段语法。
+脚本不能设置 [Fetch 禁止的请求头](https://fetch.spec.whatwg.org/#forbidden-request-header)，
+包括 Cookie、Origin 和代理保留字段。重复字段保留首个名称并合并值。
+发送后修改标头或凭据模式会得到 [InvalidStateError](https://xhr.spec.whatwg.org/#the-setrequestheader()-method)。
+
 ### 脚本内的样式和布局读取（Partial）
 
 脚本写入后，在首次读取样式、元素几何或交叉观察目标之前，通过 `PageApis::flush_layout`

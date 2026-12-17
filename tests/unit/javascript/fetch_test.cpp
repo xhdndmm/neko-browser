@@ -25,10 +25,15 @@ protected:
     apis.fetch = [this](const std::string&, const Headers&) {
       return base::Ok(FetchResponse(response));
     };
-    apis.xhr_request =
-        [this](const std::string&, const std::string&, const Headers&, const std::string&) {
-          return base::Ok(FetchResponse(response));
-        };
+    apis.xhr_request = [this](const std::string&,
+                              const std::string& verb,
+                              const Headers& fields,
+                              const std::string& data) {
+      method = verb;
+      headers = fields;
+      body = data;
+      return base::Ok(FetchResponse(response));
+    };
     page = std::make_unique<DomBinder>(document, apis);
   }
 
@@ -47,6 +52,9 @@ protected:
 
   dom::Document document;
   FetchResponse response;
+  std::string method;
+  Headers headers;
+  std::string body;
   std::unique_ptr<DomBinder> page;
 };
 
@@ -345,6 +353,55 @@ TEST_F(FetchTest, XhrResponseHeadersAreByteStringsInLegacySortOrder)
     return x.getResponseHeader('X_') === '\xff' &&
       x.getAllResponseHeaders() === 'xy: first\r\nx_: \xff\r\n';
   )JS");
+}
+
+TEST_F(FetchTest, XhrKeepsForbiddenRequestHeadersUnderBrowserControl)
+{
+  Check(R"JS(
+    const x = new XMLHttpRequest();
+    x.open('post', '/submit', false);
+    for (const name of ['COOKIE', 'Origin', 'Host', 'Content-Length', 'Referer',
+                         'Sec-Fetch-Site', 'pRoXy-Auth', 'Access-Control-Request-Method',
+                         'Connection', 'Set-Cookie', 'transfer-encoding'])
+      x.setRequestHeader(name, 'test');
+    x.setRequestHeader('X-HTTP-Method-Override', 'POST, tRaCe');
+    x.setRequestHeader('X-Test', ' \t one \r\n');
+    x.setRequestHeader('x-test', 'two');
+    x.setRequestHeader('Content-Type', 'text/plain');
+    x.send('a\0b');
+    return x.status === 200;
+  )JS");
+  EXPECT_EQ(method, "POST");
+  EXPECT_EQ(body, std::string("a\0b", 3));
+  EXPECT_EQ(headers,
+            (Headers{{"X-Test", "one, two"},
+                     {"Content-Type", "text/plain"},
+                     {"origin", "https://page.test"}}));
+}
+
+TEST_F(FetchTest, XhrValidatesMethodsStateAndHeaderSyntax)
+{
+  Check(R"JS(
+    const x = new XMLHttpRequest();
+    const throws = (name, fn) => { try { fn(); return false; } catch(e) { return e.name === name; }};
+    if (!throws('InvalidStateError', () => x.setRequestHeader('X','v')) ||
+        !throws('InvalidStateError', () => x.send()) ||
+        !throws('SyntaxError', () => x.open('GE T','/')) ||
+        !['connect', 'Trace', 'TRACK'].every(m => throws('SecurityError', () => x.open(m, '/'))))
+      return false;
+    x.open('get', '/resource');
+    if (!throws('SyntaxError', () => x.setRequestHeader('Bad Name', 'v')) ||
+        !throws('SyntaxError', () => x.setRequestHeader('X', 'a\rb')) ||
+        !throws('TypeError', () => x.setRequestHeader('X', '雪')))
+      return false;
+    x.send('ignored');
+    return throws('InvalidStateError', () => x.setRequestHeader('X', 'late')) &&
+      throws('InvalidStateError', () => x.withCredentials = true) &&
+      throws('InvalidStateError', () => x.send());
+  )JS");
+  EXPECT_EQ(method, "GET");
+  EXPECT_TRUE(headers.empty());
+  EXPECT_TRUE(body.empty());
 }
 
 } // namespace

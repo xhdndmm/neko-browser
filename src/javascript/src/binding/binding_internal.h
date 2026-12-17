@@ -213,8 +213,8 @@ JSValue CallEventListener(
 
 // Fetch response filtering is shared by fetch(), XHR and module imports.
 // Call before exposing any status, headers or bytes to script.
-std::vector<std::pair<std::string, std::string>> CorsRequestHeaders(const std::string& page_url,
-                                                                    const std::string& request_url);
+std::vector<std::pair<std::string, std::string>> CorsRequestHeaders(
+    const std::string& page_url, const std::string& request_url, std::string_view method = "GET");
 base::Result<void> FilterFetchResponse(const std::string& page_url,
                                        const std::string& request_url,
                                        FetchResponse& response,
@@ -776,7 +776,7 @@ JSValue ImageConstructor(JSContext* ctx, JSValueConst new_target, int argc, JSVa
 struct XhrWrapper
 {
   Impl* impl = nullptr;
-  std::string method; // uppercased by open()
+  std::string method; // normalized by open()
   std::string url;    // absolute after open() resolution
   bool async_requested = true;
   std::vector<std::pair<std::string, std::string>> request_headers;
