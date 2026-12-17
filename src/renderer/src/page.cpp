@@ -627,8 +627,7 @@ float Page::SetUserZoom(float factor)
     return user_zoom_;
   }
   user_zoom_ = requested;
-  // The viewport is unchanged; only the CSS-pixel mapping moves, so the
-  // cascade does not need to run again.
+  // LayoutLocked also refreshes viewport-dependent styles when zoom changes.
   LayoutLocked(viewport_width_, viewport_height_, /*apply_styles=*/false);
   return user_zoom_;
 }
@@ -800,8 +799,11 @@ void Page::LayoutLocked(float viewport_width, float viewport_height, bool apply_
   }
   viewport_width_ = viewport_width;
   viewport_height_ = viewport_height;
-  styles_.SetViewport(viewport_width_, viewport_height_);
-  if (apply_styles && !styles_current_) {
+  // The frame is in physical pixels. Page zoom and device scale affect the
+  // CSS viewport. The body's own CSS zoom is a result of the cascade.
+  const float scale = user_zoom_ * device_scale_;
+  const bool resized = styles_.SetViewport(viewport_width_ / scale, viewport_height_ / scale);
+  if (resized || (apply_styles && !styles_current_)) {
     styles_.ApplyStyles(*document_);
     styles_current_ = true;
   }

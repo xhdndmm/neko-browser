@@ -507,10 +507,8 @@ std::optional<std::string> ResolveVars(const std::string& value,
 }
 
 // Context for resolving a CSS length: font-relative (em/rem) and viewport-
-// relative (vw/vh/vmin/vmax) units resolve here.  The viewport defaults match
-// the engine's documented viewport (800x600 — the same values
-// window.innerWidth/Height report); wiring the real window size is future
-// work.
+// relative (vw/vh/vmin/vmax) units resolve here. The defaults apply before
+// the renderer supplies the first CSS viewport.
 struct SizeContext
 {
   float font_size = 16;
@@ -2029,10 +2027,16 @@ void StyleEngine::BuildCascadeIndex(dom::Document& /*document*/)
   buckets_ = std::move(buckets);
 }
 
-void StyleEngine::SetViewport(float width, float height)
+bool StyleEngine::SetViewport(float width, float height)
 {
-  viewport_width_ = width > 0 ? width : 800;
-  viewport_height_ = height > 0 ? height : 600;
+  const float w = width > 0 ? width : 800;
+  const float h = height > 0 ? height : 600;
+  if (w == viewport_width_ && h == viewport_height_) {
+    return false;
+  }
+  viewport_width_ = w;
+  viewport_height_ = h;
+  return true;
 }
 
 const ComputedStyle& StyleEngine::StyleFor(const dom::Element& element) const
@@ -2389,7 +2393,8 @@ void StyleEngine::ComputeElement(dom::Element& element,
   // clamp() resolve at style time (all arguments are absolute once units are
   // applied, so the containing value is only used for percentages).
   if (const css::Declaration* d = find("font-size")) {
-    const SizeContext inherited_ctx{inherited.font_size, root_font_size};
+    const SizeContext inherited_ctx{
+        inherited.font_size, root_font_size, viewport_width_, viewport_height_};
     if (const std::optional<SizeSpec> math = ParseMathFunction(d->value, inherited_ctx)) {
       out.font_size = ResolveSpec(math.value(), inherited.font_size);
     } else {
@@ -2430,7 +2435,7 @@ void StyleEngine::ComputeElement(dom::Element& element,
 
   // Length context for the remaining properties: font size is final now, so
   // em/rem and viewport units resolve against it.
-  const SizeContext size_ctx{out.font_size, root_font_size};
+  const SizeContext size_ctx{out.font_size, root_font_size, viewport_width_, viewport_height_};
 
   // font-weight.
   if (const css::Declaration* d = find("font-weight")) {

@@ -4,6 +4,10 @@
 
 ## 已实现
 
+- `@media` 和[视口单位](https://drafts.csswg.org/css-values-4/#viewport-relative-lengths)
+  使用同一 CSS 视口。首次布局、窗口大小、用户缩放和设备倍率改变时，
+  如果 CSS 视口改变，重新计算样式。首次布局前保留 800×600 默认值。
+  见 `PageTest.ViewportUnitsAndMediaQueriesFollowTheCssViewport`。
 - `box-sizing: inherit` 逐层沿用父元素的计算值，支持根元素设置
   `border-box` 后用通配选择器显式继承。`unset` 和 `initial` 仍回到
   `content-box`。覆盖见 `StyleTest.BoxSizingInheritsOnlyWhenRequested`。

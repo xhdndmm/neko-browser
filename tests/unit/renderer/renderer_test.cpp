@@ -695,6 +695,33 @@ TEST(PageTest, FixedContentHitTestsAtViewportPlusScroll)
   EXPECT_NE(miss->GetAttribute("id").value_or(""), "fx");
 }
 
+TEST(PageTest, ViewportUnitsAndMediaQueriesFollowTheCssViewport)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <style>
+      body { margin: 0 }
+      #box { width: 50vw; height: calc(100vh - 10px) }
+      @media only screen and (max-width: 600px) { #box { width: 75vw } }
+    </style>
+    <div id="box"></div>)HTML")
+                  .has_value());
+  dom::Element* box = dom::QuerySelector(*page.document(), "#box");
+  ASSERT_NE(box, nullptr);
+  const auto check = [&](float width, float height, float expected_width, float expected_height) {
+    page.Layout(width, height);
+    const auto rect = page.ElementBoxGeometry(*box);
+    ASSERT_TRUE(rect.has_value());
+    EXPECT_FLOAT_EQ(rect->width, expected_width);
+    EXPECT_FLOAT_EQ(rect->height, expected_height);
+  };
+  check(1280, 860, 640, 850);
+  check(480, 720, 360, 710);
+  check(960, 720, 480, 710);
+  page.SetDeviceScaleFactor(2.0f);
+  check(960, 720, 720, 700);
+}
+
 TEST(PageTest, DeviceScaleFactorScalesTheFrameButNotTheCssViewport)
 {
   Page page;

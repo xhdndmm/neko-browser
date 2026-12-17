@@ -23,6 +23,7 @@
 
 | 特性 | 状态 | 测试证据 | 备注 |
 | --- | --- | --- | --- |
+| CSS 视口 | Partial | `PageTest.ViewportUnitsAndMediaQueriesFollowTheCssViewport` | `vw`、`vh`、数学表达式和媒体查询使用换算后的 CSS 像素。首次布局前使用 800×600，未实现移动端动态视口单位。 |
 | 动态外部脚本事件 | Partial | `BrowserControllerTest.DynamicScriptCompletionCanBeObservedAfterInsertion` | 在插入后注册的处理器可接收非冒泡的成功或失败事件，并继续加载下一个脚本。抓取和求值仍同步，见[脚本处理](../javascript/README.md)。 |
 | URL 解析 | Tested | 20 单元测试 | RFC 3986 相对解析样例；`data:` 等不透明 scheme 经 Parse+Serialize 逐字节往返（资源加载器依赖此特性把 URL 交给网络层本地解码） |
 | HTTP/1.1 | Tested | 8 单元测试 + 8 连接池单元测试（本地 keep-alive 服务器） | GET、chunked、重定向、Content-Length；**增量读取**（按 framing 精确读取响应体，而非读到关闭），Content-Length 截断校验（防截断攻击的完整性兜底）；**keep-alive 连接复用**（ADR 0022）：按 origin 的空闲连接池（每 origin ≤8 条、60 s 过期）、复用前非消费式探测、仅在「复用连接未产出任何响应字节」时重发一次（GET 幂等）、残留字节/`Connection: close` 不复用；实测 bilibili.com 183 个请求从 183 次新建 TCP+TLS 降至 54 次（129 个走热连接）；未实现：per-origin 并发上限与排队、TLS 会话复用、HTTP 缓存、HTTP/2+ |
