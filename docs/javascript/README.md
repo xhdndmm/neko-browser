@@ -180,8 +180,11 @@ element"）：页面通过 DOM API 插入的脚本现在会真正执行，而不
 - **`document.currentScript`**：执行期间指向该动态元素，结束后恢复此前值
   （动态脚本可能在另一个 classic 脚本执行中被同步插入，因此必须保存/恢复）；
   动态插入的 module 求值期间恒为 `null`。
-- **事件**：成功后在该元素上派发非冒泡 `load`，抓取/求值失败派发 `error`；
-  插入前设置的 `onload`/`addEventListener('load')` 不会被丢掉。
+- **事件**：动态外部脚本完成后，当前文档在后续事件循环轮次派发非冒泡
+  `load` 或 `error`。派发时才查找监听器，支持在插入后立即注册回调。
+  回调触发的新请求留到下一轮，文档销毁时丢弃未派发事件。
+  对照 [HTML 脚本处理模型](https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element)，
+  这里只延后通知。获取和求值仍同步，求值失败仍走 `error`，内联脚本保留原有的同步通知。
 - **执行时机**：classic 动态脚本在插入调用内同步执行，因此按插入顺序执行；
   这是对规范“动态 classic 脚本默认 async”的文档化近似（引擎网络抓取本身
   是同步的，且顺序执行正好满足 `async=false` 的顺序加载器）。`defer` 对

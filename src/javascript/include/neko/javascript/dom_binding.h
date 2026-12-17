@@ -555,7 +555,7 @@ public:
   void SetTurnBudgetMs(int budget_ms);
   int turn_budget_ms() const;
 
-  // The deadline of the next pending timer, or nullopt when none.
+  // The next wake-up deadline (immediate for queued resource completions).
   [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> NextTimerDeadline() const;
 
   // Dispatches a synthetic event of |type| to |element|; registered listeners
@@ -568,6 +568,10 @@ public:
   // do not).  Used for the image "load"/"error" events browsers fire from
   // their network layer.
   void DispatchNonBubblingEvent(dom::Element& element, std::string_view type);
+
+  // External script handlers may be registered just after insertion. Deliver
+  // the completion on a later turn of this document's event loop.
+  void QueueScriptCompletion(dom::Element& script, bool success);
 
   // Recomputes every live IntersectionObserver of this binder.  Browsers
   // re-evaluate intersections on scroll and as layout changes; the browser

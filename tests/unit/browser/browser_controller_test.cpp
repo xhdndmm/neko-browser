@@ -6395,6 +6395,43 @@ TEST(BrowserControllerTest, DynamicallyInsertedExternalScriptRunsAndFiresLoad)
             requests.end());
 }
 
+// A sequential loader can set its callbacks immediately after inserting the
+// element. A completion must never re-enter the loader during insertion.
+TEST(BrowserControllerTest, DynamicScriptCompletionCanBeObservedAfterInsertion)
+{
+  TempProfile tp;
+  FakeFetcher fetch;
+  fetch.Add("https://example.com/", {200, {{"content-type", "text/html"}}, R"HTML(
+    <body><script>
+      const events = [];
+      function load(path, next) {
+        const s = document.createElement('script');
+        s.src = path;
+        document.head.insertBefore(s, document.head.firstChild);
+        s.onload = s.onerror = function (event) {
+          events.push([path, event.type, event.target === s, event.bubbles,
+                       document.currentScript === null].join(':'));
+          if (next) next();
+        };
+      }
+      load('/a.js', () => load('/missing.js', () => load('/b.js')));
+      events.push('returned');
+    </script>)HTML"});
+  fetch.Add("https://example.com/a.js", {200, {}, "window.first = 1;"});
+  fetch.Add("https://example.com/b.js", {200, {}, "window.last = window.first + 1;"});
+  BrowserController controller(tp.path(), std::ref(fetch));
+  controller.NewTab("https://example.com/");
+  Tab* tab = controller.ActiveTab();
+  ASSERT_NE(tab, nullptr);
+  for (int i = 0; i < 5; ++i) {
+    controller.PumpScriptTimers();
+  }
+  EXPECT_EQ(EvaluatePageString(*tab, "events.join(',')"),
+            "returned,/a.js:load:true:false:true,/missing.js:error:true:false:true,"
+            "/b.js:load:true:false:true");
+  EXPECT_EQ(EvaluatePageString(*tab, "String(window.last)"), "2");
+}
+
 // Inline dynamic scripts execute their text content in the page global scope.
 TEST(BrowserControllerTest, DynamicallyInsertedInlineScriptRuns)
 {

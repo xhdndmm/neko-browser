@@ -510,9 +510,17 @@ RunPageScripts(renderer::Page& page,
       return;
     }
     const bool is_module = IsModuleScript(script);
+    const bool external = script.HasAttribute("src");
+    const auto complete = [&](bool success) {
+      if (external) {
+        binder.QueueScriptCompletion(script, success);
+      } else {
+        binder.DispatchNonBubblingEvent(script, success ? "load" : "error");
+      }
+    };
     std::string filename = base_url;
     std::string source;
-    if (script.HasAttribute("src")) {
+    if (external) {
       const std::string src = std::string(script.GetAttribute("src").value_or(""));
       const base::Result<url::Url> document_base = url::Url::Parse(base_url);
       const base::Result<url::Url> target = document_base.has_value()
@@ -523,7 +531,7 @@ RunPageScripts(renderer::Page& page,
         if (error_sink) {
           error_sink("error", message);
         }
-        binder.DispatchNonBubblingEvent(script, "error");
+        complete(false);
       };
       if (!target.has_value()) {
         fail("script: cannot resolve src \"" + src + "\"");
@@ -574,11 +582,11 @@ RunPageScripts(renderer::Page& page,
         if (error_sink) {
           error_sink("error", "Uncaught [" + filename + "] " + result.error().message());
         }
-        binder.DispatchNonBubblingEvent(script, "error");
+        complete(false);
         binder.SetCurrentScript(previous);
         return;
       }
-      binder.DispatchNonBubblingEvent(script, "load");
+      complete(true);
       binder.SetCurrentScript(previous);
       return;
     }
@@ -597,11 +605,11 @@ RunPageScripts(renderer::Page& page,
       if (error_sink) {
         error_sink("error", "Uncaught [" + filename + "] " + result.error().message());
       }
-      binder.DispatchNonBubblingEvent(script, "error");
+      complete(false);
       binder.SetCurrentScript(previous);
       return;
     }
-    binder.DispatchNonBubblingEvent(script, "load");
+    complete(true);
     binder.SetCurrentScript(previous);
   };
 

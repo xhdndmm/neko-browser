@@ -937,6 +937,15 @@ struct Impl
   // |retained|), so a removed-and-reinserted script is still recognised.
   std::unordered_set<const dom::Element*> started_scripts;
 
+  // Same lifetime as started_scripts. Only the result is captured here,
+  // listeners are looked up at dispatch time, even if the script was removed.
+  struct ScriptCompletion
+  {
+    dom::Element* element;
+    bool success;
+  };
+  std::vector<ScriptCompletion> script_completions;
+
   // Live NodeList/HTMLCollection objects (childNodes, children,
   // getElementsByTagName/ClassName, document.forms/images/links/scripts).
   //

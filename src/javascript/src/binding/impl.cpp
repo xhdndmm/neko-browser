@@ -2154,6 +2154,13 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
   }
   // The other task queues can also cancel a timer in the due snapshot.
   cleared_timer_ids.clear();
+  // Loaders often insert the next script from the previous one's handler.
+  // Snapshot the queue so those completions wait for the following turn.
+  std::vector<ScriptCompletion> scripts;
+  scripts.swap(script_completions);
+  for (const auto& completion : scripts) {
+    DispatchNonBubblingToNode(completion.element, completion.success ? "load" : "error");
+  }
   const auto ports_start = std::chrono::steady_clock::now();
   const int ports = RunPendingMessagePortTasks(*this);
   const auto sockets_start = std::chrono::steady_clock::now();
@@ -2168,7 +2175,7 @@ int Impl::RunPendingTimers(DomBinder::TurnBreakdown* breakdown)
     breakdown->xhr_ms += ElapsedMs(xhr_start);
     breakdown->xhr += static_cast<std::size_t>(xhr);
   }
-  int ran = ports + sockets + xhr;
+  int ran = ports + sockets + xhr + static_cast<int>(scripts.size());
   const auto turn_begin = std::chrono::steady_clock::now();
   // Budgeted microtask drain for the interactive pump: the exhaustive checkpoint
   // is kept when no turn budget is set (the load path must see a final
@@ -2335,6 +2342,9 @@ int Impl::RunPendingRaf()
 
 std::optional<std::chrono::steady_clock::time_point> Impl::NextTimerDeadline() const
 {
+  if (!script_completions.empty()) {
+    return std::chrono::steady_clock::now();
+  }
   std::optional<std::chrono::steady_clock::time_point> next;
   for (const Timer& timer : timers) {
     if (!next.has_value() || timer.due < next.value()) {

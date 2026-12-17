@@ -216,7 +216,9 @@ struct ScriptRequestedFormSubmission
 //   * document.currentScript is set for the body's duration and the previous
 //     value is restored (dynamic scripts may run re-entrantly inside another
 //     script); it is null while a dynamically inserted module evaluates;
-//   * load fires on success and error on fetch/eval failure (non-bubbling);
+//   * load fires on success and error on fetch/eval failure (non-bubbling).
+//     External script completions run on a later turn, so listeners installed
+//     just after insertion observe them. Inline completions remain synchronous;
 //   * classic scripts execute synchronously during insertion, in insertion
 //     order.  This deliberately approximates the spec's async-by-default rule
 //     for dynamically inserted classic scripts: the engine's fetch is

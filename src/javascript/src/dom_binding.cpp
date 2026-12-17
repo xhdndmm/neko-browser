@@ -121,6 +121,11 @@ void DomBinder::DispatchNonBubblingEvent(dom::Element& element, std::string_view
   impl_->DispatchNonBubblingToNode(&element, type);
 }
 
+void DomBinder::QueueScriptCompletion(dom::Element& script, bool success)
+{
+  impl_->script_completions.push_back({&script, success});
+}
+
 bool DomBinder::RefreshIntersectionObservers()
 {
   return ::neko::javascript::RefreshIntersectionObservers(impl_->ctx);
