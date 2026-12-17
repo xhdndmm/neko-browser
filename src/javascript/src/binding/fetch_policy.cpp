@@ -79,15 +79,21 @@ base::Result<void> FilterFetchResponse(const std::string& page_url,
 {
   const auto requested = url::Url::Parse(request_url);
   const auto final = response.final_url.empty() ? requested : url::Url::Parse(response.final_url);
-  if (!requested || !final)
-    return base::Err(base::Error::Network("Invalid response URL"));
   const auto origin = PageOrigin(page_url);
-  const bool local = requested.value().scheme() == "data" && final.value().scheme() == "data";
-  // Standalone binders may have no browsing context. A non-empty malformed
-  // page URL has an opaque origin and still needs an explicit CORS grant.
-  const bool cors = !page_url.empty() && !local &&
-                    (!origin.IsSameOrigin(security::Origin::FromUrl(requested.value())) ||
-                     !origin.IsSameOrigin(security::Origin::FromUrl(final.value())));
+  bool cors = false;
+  if (requested && final) {
+    const bool local = requested.value().scheme() == "data" && final.value().scheme() == "data";
+    cors = !page_url.empty() && !local &&
+           (!origin.IsSameOrigin(security::Origin::FromUrl(requested.value())) ||
+            !origin.IsSameOrigin(security::Origin::FromUrl(final.value())));
+    response.final_url = final.value().Serialize(/*include_fragment=*/false);
+  } else if (page_url.empty() && response.final_url.empty()) {
+    // A standalone embedder with no browsing context can resolve a relative
+    // resource itself. There is no redirect, and basic filtering still applies.
+    response.final_url = request_url;
+  } else {
+    return base::Err(base::Error::Network("Invalid response URL"));
+  }
   Fields fields;
   for (const auto& [raw_name, raw_value] : response.headers) {
     if (!network::IsValidHeaderFieldName(raw_name) || !network::IsValidHeaderFieldValue(raw_value))
@@ -112,7 +118,6 @@ base::Result<void> FilterFetchResponse(const std::string& page_url,
     if (all || IsSafeResponseHeader(name) || exposed.contains(name))
       response.headers.emplace_back(name, std::move(value));
   }
-  response.final_url = final.value().Serialize(/*include_fragment=*/false);
   return base::Ok();
 }
 

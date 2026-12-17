@@ -67,6 +67,8 @@ struct PageApis
   // live document URL. Resolve a reference against the page base to an absolute
   // URL including its fragment, or returns empty when it cannot be parsed.
   // The binder removes fragments before handing a URL to fetch or XHR.
+  // Without location_href or resolve_url, a standalone native embedder
+  // resolves relative requests itself. Basic response filtering still applies.
   std::function<std::string(const std::string&)> resolve_url;
 
   // window.localStorage (per-origin; the caller scopes keys by origin).

@@ -50,6 +50,31 @@ protected:
   std::unique_ptr<DomBinder> page;
 };
 
+TEST(StandaloneFetchTest, EmbedderCanResolveRelativeResourcesWithoutDocumentUrl)
+{
+  dom::Document document;
+  PageApis apis;
+  apis.fetch = [](const auto& url, const auto&) {
+    EXPECT_EQ(url, "/resource");
+    FetchResponse response;
+    response.status = 200;
+    response.headers = {{"set-cookie", "secret=abc"}, {"X-Name", "local"}};
+    return base::Ok(std::move(response));
+  };
+  DomBinder page(document, apis);
+  ASSERT_TRUE(page.Evaluate(R"JS(
+    var result = false;
+    fetch('/resource#hash').then(r => {
+      result = r.url === '/resource' && r.status === 200 && !r.headers.has('set-cookie') &&
+        r.headers.get('X-Name') === 'local';
+    });
+  )JS")
+                  .has_value());
+  auto result = page.Evaluate("result");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_TRUE(result.value().ToBoolean().value_or(false));
+}
+
 TEST_F(FetchTest, XhrCompletionsRunPromiseJobsBeforeTheNextTask)
 {
   const auto run = page->Evaluate(R"JS(
