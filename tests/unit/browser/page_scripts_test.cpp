@@ -150,6 +150,39 @@ std::shared_ptr<javascript::DomBinder> RunScripts(renderer::Page& page,
       timings);
 }
 
+TEST(PageScriptsTest, RelativeRoutesAndResourcesFollowTheLatestDocumentUrl)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(1);
+  base::ThreadPool pool(2);
+  auto binder = RunScripts(page,
+                           R"HTML(
+    <html><body><a id="go" href="detail">Details</a>
+    <script>
+      const link = document.getElementById('go');
+      const routes = [link.href];
+      history.pushState({}, '', '/store/items/page');
+      routes.push(link.href);
+      history.replaceState({}, '', 'other?q=two words#step');
+      history.replaceState({}, '', undefined);
+      routes.push(document.URL, link.baseURI === location.href);
+      link.href = '';
+      routes.push(link.href);
+      fetch('../api#client').then(r => routes.push(r.url));
+    </script></body></html>
+  )HTML",
+                           recorder,
+                           pool);
+  ASSERT_NE(binder, nullptr);
+  const auto result = binder->Evaluate("routes.join('|')");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "https://example.test/detail|https://example.test/store/items/detail|"
+            "https://example.test/store/items/other?q=two%20words#step|true|"
+            "https://example.test/store/items/other?q=two%20words|https://example.test/store/api");
+  EXPECT_EQ(recorder.urls(), std::vector<std::string>{"https://example.test/store/api"});
+}
+
 TEST(PageScriptsTest, ClientRoutingFragmentsStayInLinksAndOutOfFetch)
 {
   renderer::Page page;

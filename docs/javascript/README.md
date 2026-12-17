@@ -200,6 +200,15 @@ element"）：页面通过 DOM API 插入的脚本现在会真正执行，而不
 globalThis` 全局互通/事件处理属性/CustomEvent/innerText/matchMedia/
 performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 
+### 同文档导航（Partial）
+
+`pushState` 和 `replaceState` 按 [HTML 的地址重写规则](https://html.spec.whatwg.org/multipage/nav-history-apis.html#can-have-its-url-rewritten)
+校验目标。解析失败、身份信息变化或跨源时抛出 `SecurityError`，浏览器不会先写入历史。
+省略地址、空字符串和 null 保持原地址。文档 URL、节点 baseURI、脚本读到的链接和
+动态 Fetch/XHR 请求使用更新后的地址。嵌入者若提供自定义 `PageApis::resolve_url`
+会优先使用该解析器。静态脚本预取仍以页面初始地址为准。
+`location.replace` 目前沿用 `assign` 的导航回调，跨条目遍历仍需重新加载。
+
 ### URL 和 URLSearchParams（Partial）
 
 `new URL(input, base)`、`URL.parse` 和 `URL.canParse` 使用浏览器自己的 URL 解析器。

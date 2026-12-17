@@ -1384,6 +1384,7 @@ struct Impl
   // prefer this over calling apis.location_href() (which returns the captured
   // page-load URL and would go stale).
   std::string document_url;
+  [[nodiscard]] std::string ResolvePageUrl(const std::string& raw) const;
   [[nodiscard]] std::string ResolveResourceUrl(const std::string& raw) const;
 
   // document.domain after a script relaxed it (empty = not relaxed).  The

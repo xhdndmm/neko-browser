@@ -299,6 +299,51 @@ TEST_F(DomBinderTest, MatchMediaRegistersListeners)
                        "typeof m.removeListener === 'function'; })()"));
 }
 
+TEST_F(DomBinderTest, HistoryRejectsInvalidAuthorityChangesBeforeWritingState)
+{
+  PageApis apis;
+  apis.location_href = [] { return "https://example.test:443/start#ok"; };
+  std::vector<std::string> writes;
+  apis.history_push = apis.history_replace = [&](const std::string& url) { writes.push_back(url); };
+  std::string state;
+  apis.history_state_set = [&](std::string next) { state = std::move(next); };
+  apis.history_state_get = [&] { return state; };
+  DomBinder binder(*document_, apis);
+  const auto result = binder.Evaluate(R"JS((() => {
+    history.pushState({count:1}, '', '/account/home?view=1#ok');
+    const errors = [];
+    for (const url of ['https://example.test:bad/', '//other.test/path',
+                       'https://user:pass@example.test/', 'http://example.test/',
+                       'https://example.test:444/']) {
+      try { history.replaceState({count:2}, '', url); } catch(e){ errors.push(e.name); }
+    }
+    return [errors.length, errors.every(e => e === 'SecurityError'), history.state.count,
+            location.href, document.URL === location.href].join('|');
+  })())JS");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "5|true|1|https://example.test/account/home?view=1#ok|true");
+  EXPECT_EQ(writes, std::vector<std::string>{"https://example.test/account/home?view=1#ok"});
+}
+
+TEST_F(DomBinderTest, HistoryAcceptsOnlyFragmentChangesForOpaquePaths)
+{
+  PageApis apis;
+  apis.location_href = [] { return "about:blank"; };
+  DomBinder binder(*document_, apis);
+  const auto result = binder.Evaluate(R"JS((() => {
+    history.pushState(null, '', '#one');
+    history.replaceState(null, '', null);
+    let errors = 0;
+    for (const url of ['about:blank?x', 'about:new', 'data:text/plain,other']) {
+      try { history.replaceState({}, '', url); } catch(e){ errors += e.name === 'SecurityError'; }
+    }
+    return [location.href,errors].join('|');
+  })())JS");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(), "about:blank#one|3");
+}
+
 TEST_F(DomBinderTest, HistoryPushStateUpdatesLocation)
 {
   document_ = html::Parser(R"(<!doctype html><html><body><p>hi</p></body></html>)").Parse();
@@ -1189,7 +1234,8 @@ TEST_F(DomBinderTest, HtmlScriptElementUsesDedicatedPrototype)
       "return typeof HTMLScriptElement === 'function' && element instanceof HTMLScriptElement "
       "    && HTMLScriptElement.prototype !== Element.prototype && typeof descriptor.get === "
       "'function' "
-      "    && typeof descriptor.set === 'function' && element.src === '/app.js'; })()"));
+      "    && typeof descriptor.set === 'function' && element.getAttribute('src') === '/app.js' "
+      "    && element.src === 'https://www.example.com/app.js'; })()"));
 }
 
 TEST_F(DomBinderTest, HtmlAnchorElementUsesDedicatedPrototype)
@@ -1224,7 +1270,9 @@ TEST_F(DomBinderTest, HtmlFormElementReflectsSubmissionAttributes)
       "    && typeof enctype.get === 'function' && typeof enctype.set === 'function' "
       "    && typeof method.get === 'function' && typeof method.set === 'function' "
       "    && typeof form.submit === 'function' && typeof form.requestSubmit === 'function' "
-      "    && form.action === '/submit' && form.enctype === 'multipart/form-data' "
+      "    && form.getAttribute('action') === '/submit' "
+      "    && form.action === 'https://www.example.com/submit' && form.enctype === "
+      "'multipart/form-data' "
       "    && form.method === 'post' && submitted; })()"));
 }
 
@@ -1308,7 +1356,9 @@ TEST_F(DomBinderTest, HtmlImageElementUsesDedicatedPrototype)
       "    && typeof src.set === 'function' && typeof currentSrc.get === 'function' "
       "    && !currentSrc.set && typeof srcset.get === 'function' && typeof srcset.set === "
       "'function' "
-      "    && element.currentSrc === '/image.png' && element.srcset === 'small.png 320w, large.png "
+      "    && element.getAttribute('src') === '/image.png' "
+      "    && element.currentSrc === 'https://www.example.com/image.png' && element.srcset === "
+      "'small.png 320w, large.png "
       "640w'; })()"));
 }
 
@@ -1324,7 +1374,8 @@ TEST_F(DomBinderTest, HtmlVideoElementInheritsHtmlMediaElement)
       "Object.getPrototypeOf(HTMLVideoElement.prototype) "
       "       === HTMLMediaElement.prototype && typeof src.get === 'function' "
       "    && typeof src.set === 'function' && typeof currentSrc.get === 'function' "
-      "    && !currentSrc.set && element.currentSrc === '/clip.mp4'; })()"));
+      "    && !currentSrc.set && element.getAttribute('src') === '/clip.mp4' "
+      "    && element.currentSrc === 'https://www.example.com/clip.mp4'; })()"));
 }
 
 TEST_F(DomBinderTest, HtmlIFrameElementReflectsSrcAndSrcDoc)
@@ -1340,7 +1391,9 @@ TEST_F(DomBinderTest, HtmlIFrameElementReflectsSrcAndSrcDoc)
       "return typeof src.get === 'function' && typeof src.set === 'function' "
       "    && typeof srcdoc.get === 'function' && typeof srcdoc.set === 'function' "
       "    && typeof credentialless.get === 'function' && typeof credentialless.set === 'function' "
-      "    && element.src === '/frame.html' && element.srcdoc === '<p>frame</p>' "
+      "    && element.getAttribute('src') === '/frame.html' "
+      "    && element.src === 'https://www.example.com/frame.html' && element.srcdoc === "
+      "'<p>frame</p>' "
       "    && element.credentialless; })()"));
 }
 
@@ -1355,7 +1408,9 @@ TEST_F(DomBinderTest, HtmlAnchorElementReflectsHrefDownloadAndPing)
       "return typeof href.get === 'function' && typeof href.set === 'function' "
       "    && typeof download.get === 'function' && typeof download.set === 'function' "
       "    && typeof ping.get === 'function' && typeof ping.set === 'function' "
-      "    && element.href === '/file' && element.download === 'report.json' "
+      "    && element.getAttribute('href') === '/file' "
+      "    && element.href === 'https://www.example.com/file' && element.download === "
+      "'report.json' "
       "    && element.ping === '/audit'; })()"));
 }
 

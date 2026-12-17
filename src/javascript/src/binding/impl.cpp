@@ -15,6 +15,7 @@
 #include "neko/dom/node.h"
 #include "neko/javascript/script_engine_internal.h"
 #include "neko/security/origin.h"
+#include "neko/url/url.h"
 
 #include "binding_internal.h"
 #include "iterable.h"
@@ -516,9 +517,23 @@ void DefineInterface(
 // Impl definition.
 // ---------------------------------------------------------------------------
 
+std::string Impl::ResolvePageUrl(const std::string& raw) const
+{
+  if (apis.resolve_url)
+    return apis.resolve_url(raw);
+  if (document_url.empty())
+    return raw; // A standalone binder may have no browsing context.
+  const auto base = url::Url::Parse(document_url);
+  auto url = base ? url::Url::Parse(raw, base.value()) : url::Url::Parse(raw);
+  if (!url)
+    return {};
+  url.value().NormalizeWebComponents();
+  return url.value().Serialize(/*include_fragment=*/true);
+}
+
 std::string Impl::ResolveResourceUrl(const std::string& raw) const
 {
-  auto value = apis.resolve_url ? apis.resolve_url(raw) : raw;
+  auto value = ResolvePageUrl(raw);
   // Fragment data is visible to script navigation, never to a resource transport.
   if (const auto hash = value.find('#'); hash != std::string::npos)
     value.resize(hash);

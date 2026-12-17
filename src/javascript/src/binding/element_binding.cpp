@@ -633,15 +633,10 @@ JSValue ElementClick(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValu
   // Hyperlinks navigate to their resolved href.
   if ((tag == "a" || tag == "area") && impl->apis.navigate) {
     const std::optional<std::string_view> href = element->GetAttribute("href");
-    if (href.has_value() && !href->empty()) {
-      std::string resolved(*href);
-      if (impl->apis.resolve_url) {
-        const std::string from_page = impl->apis.resolve_url(resolved);
-        if (!from_page.empty()) {
-          resolved = from_page;
-        }
-      }
-      impl->apis.navigate(resolved);
+    if (href) {
+      const auto resolved = impl->ResolvePageUrl(std::string(*href));
+      if (!resolved.empty())
+        impl->apis.navigate(resolved);
     }
   }
   return JS_UNDEFINED;

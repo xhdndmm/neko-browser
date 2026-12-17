@@ -216,17 +216,13 @@ std::string RawAttr(const dom::Element& element, std::string_view name)
   return value.has_value() ? std::string(value.value()) : std::string();
 }
 
-// The absolute URL for an href/src attribute (resolved against the page base
-// via the PageApis callback when wired; otherwise the raw attribute).
+// Preserve the raw content attribute if it cannot be resolved.
 std::string ResolvedUrl(const Impl& impl, const std::string& raw)
 {
-  if (impl.apis.resolve_url && !raw.empty()) {
-    const std::string resolved = impl.apis.resolve_url(raw);
-    if (!resolved.empty()) {
-      return resolved;
-    }
-  }
-  return raw;
+  if (raw.empty())
+    return {};
+  auto resolved = impl.ResolvePageUrl(raw);
+  return resolved.empty() ? raw : std::move(resolved);
 }
 
 [[maybe_unused]] bool IsFormControl(const dom::Element& element)
@@ -1587,7 +1583,7 @@ JSValue ElementGetAnchorUrlPart(JSContext* ctx, JSValueConst this_val, int magic
   const auto part = static_cast<Part>(magic);
   const auto href = element->GetAttribute("href");
   const std::string raw(href.value_or(""));
-  auto url = url::Url::Parse(href ? ResolvedUrl(*impl, raw) : "");
+  auto url = url::Url::Parse(href ? impl->ResolvePageUrl(raw) : "");
   if (!url) {
     if (part == Part::kHref)
       return JS_NewStringLen(ctx, raw.data(), raw.size());
@@ -1610,7 +1606,7 @@ ElementSetAnchorUrlPart(JSContext* ctx, JSValueConst this_val, JSValueConst valu
     return JS_EXCEPTION;
   if (!element->HasAttribute("href"))
     return JS_UNDEFINED;
-  auto url = url::Url::Parse(ResolvedUrl(*impl, RawAttr(*element, "href")));
+  auto url = url::Url::Parse(impl->ResolvePageUrl(RawAttr(*element, "href")));
   if (url) {
     url.value().NormalizeWebComponents();
     if (url.value().SetComponent(static_cast<url::Url::Component>(magic), *text))
