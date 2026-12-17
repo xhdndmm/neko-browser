@@ -39,6 +39,7 @@ void DefineGeneratedImplDocumentTypeProto(JSContext* ctx, Impl& impl);
 void DefineGeneratedImplHtmlScriptElementProto(JSContext* ctx, Impl& impl);
 void DefineGeneratedImplHtmlBaseElementProto(JSContext* ctx, Impl& impl);
 void DefineGeneratedImplHtmlAnchorElementProto(JSContext* ctx, Impl& impl);
+void DefineGeneratedImplHtmlAreaElementProto(JSContext* ctx, Impl& impl);
 void DefineGeneratedImplHtmlIframeElementProto(JSContext* ctx, Impl& impl);
 void DefineGeneratedImplHtmlFormElementProto(JSContext* ctx, Impl& impl);
 void DefineGeneratedImplHtmlButtonElementProto(JSContext* ctx, Impl& impl);
@@ -515,6 +516,15 @@ void DefineInterface(
 // Impl definition.
 // ---------------------------------------------------------------------------
 
+std::string Impl::ResolveResourceUrl(const std::string& raw) const
+{
+  auto value = apis.resolve_url ? apis.resolve_url(raw) : raw;
+  // Fragment data is visible to script navigation, never to a resource transport.
+  if (const auto hash = value.find('#'); hash != std::string::npos)
+    value.resize(hash);
+  return value;
+}
+
 Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(page_apis)
 {
   if (apis.location_href) {
@@ -616,6 +626,7 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   html_base_element_proto = JS_NewObjectProto(ctx, element_proto);
   html_script_element_proto = JS_NewObjectProto(ctx, element_proto);
   html_anchor_element_proto = JS_NewObjectProto(ctx, element_proto);
+  html_area_element_proto = JS_NewObjectProto(ctx, element_proto);
   html_iframe_element_proto = JS_NewObjectProto(ctx, element_proto);
   html_form_element_proto = JS_NewObjectProto(ctx, element_proto);
   html_button_element_proto = JS_NewObjectProto(ctx, element_proto);
@@ -807,8 +818,11 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
 
   DefineInterface(ctx, global, "HTMLBaseElement", html_base_element_proto);
   DefineGeneratedImplHtmlAnchorElementProto(ctx, *this);
-
+  DefineHyperlinkAccessors(ctx, html_anchor_element_proto);
   DefineInterface(ctx, global, "HTMLAnchorElement", html_anchor_element_proto);
+  DefineGeneratedImplHtmlAreaElementProto(ctx, *this);
+  DefineHyperlinkAccessors(ctx, html_area_element_proto);
+  DefineInterface(ctx, global, "HTMLAreaElement", html_area_element_proto);
   DefineGeneratedImplHtmlIframeElementProto(ctx, *this);
 
   DefineInterface(ctx, global, "HTMLIFrameElement", html_iframe_element_proto);
@@ -1334,23 +1348,14 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   JS_SetPropertyStr(ctx, window, "parent", JS_DupValue(ctx, window));
   JS_SetPropertyStr(ctx, window, "frames", JS_DupValue(ctx, window));
 
-  // window.location: href (get/set), read-only URL parts, assign()/replace()/
+  // window.location: href and URL components, assign()/replace()/
   // reload()/toString().  Navigation requests are deferred to the browser
   // layer via the PageApis callbacks (see dom_binding.h); scripts that assign
   // location.href (e.g. Baidu's anti-bot redirect page) trigger a navigation
   // that the controller acts on after the script run.
   if (apis.location_href || apis.navigate || apis.reload) {
     JSValue location = JS_NewObject(ctx);
-    // Magic values shared with LocationPropGetter.
-    static constexpr std::array<const char*, 8> kLocationMagic = {
-        "protocol", "host", "hostname", "port", "pathname", "search", "hash", "origin"};
-    for (int i = 0; i < static_cast<int>(kLocationMagic.size()); ++i) {
-      DefineGetter(
-          ctx,
-          location,
-          kLocationMagic[static_cast<std::size_t>(i)],
-          MakeGetterMagic(ctx, kLocationMagic[static_cast<std::size_t>(i)], LocationPropGetter, i));
-    }
+    DefineLocationAccessors(ctx, location);
     DefineAccessor(ctx,
                    location,
                    "href",
@@ -1711,6 +1716,7 @@ Impl::~Impl()
   JS_FreeValue(ctx, html_base_element_proto);
   JS_FreeValue(ctx, html_script_element_proto);
   JS_FreeValue(ctx, html_anchor_element_proto);
+  JS_FreeValue(ctx, html_area_element_proto);
   JS_FreeValue(ctx, html_iframe_element_proto);
   JS_FreeValue(ctx, html_form_element_proto);
   JS_FreeValue(ctx, html_button_element_proto);
@@ -1845,6 +1851,8 @@ JSValue Impl::PrototypeFor(const dom::Node* node) const
     if (element->tag_name() == "a") {
       return html_anchor_element_proto;
     }
+    if (element->tag_name() == "area")
+      return html_area_element_proto;
     if (element->tag_name() == "iframe") {
       return html_iframe_element_proto;
     }

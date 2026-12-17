@@ -458,13 +458,13 @@ RunPageScripts(renderer::Page& page,
       return idb->GetAll(origin, db, store);
     };
   }
-  // Resolve relative URLs against the page's base URL.  Used by fetch() and
-  // window.location assignments.
+  // Keep fragments for DOM links and same-document navigation. Resource
+  // consumers drop them at the transport boundary.
   const base::Result<url::Url> base = url::Url::Parse(base_url);
   apis.resolve_url = [base](const std::string& raw) -> std::string {
     const base::Result<url::Url> parsed =
         base.has_value() ? url::Url::Parse(raw, base.value()) : url::Url::Parse(raw);
-    return parsed.has_value() ? parsed.value().Serialize() : std::string();
+    return parsed.has_value() ? parsed.value().Serialize(/*include_fragment=*/true) : std::string();
   };
   // XMLHttpRequest transport: same network path as external scripts (GET
   // through the page fetcher, cookies included).  Non-GET methods are

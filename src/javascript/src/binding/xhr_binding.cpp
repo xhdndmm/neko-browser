@@ -178,16 +178,11 @@ JSValue XhrOpen(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
   if (argc >= 3 && !JS_IsUndefined(argv[2]) && !JS_IsNull(argv[2])) {
     w->async_requested = JS_ToBool(ctx, argv[2]) > 0;
   }
+  const auto url = w->impl->ResolveResourceUrl(raw_url);
+  if (url.empty())
+    return JS_ThrowSyntaxError(ctx, "invalid request URL");
   w->method = method;
-  // Resolve relative URLs against the page base (fetch()/location share it).
-  if (w->impl->apis.resolve_url) {
-    w->url = w->impl->apis.resolve_url(raw_url);
-    if (w->url.empty()) {
-      w->url = raw_url;
-    }
-  } else {
-    w->url = raw_url;
-  }
+  w->url = url;
   w->request_headers.clear();
   w->status = 0;
   w->status_text.clear();

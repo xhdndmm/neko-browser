@@ -1769,23 +1769,6 @@ void DefineElementPrototype(JSContext* ctx, Impl& impl)
 
   // Form controls (input/textarea/select/option/button).
 
-  // Links (<a>).
-
-  for (const auto& [name, part] :
-       std::array<std::pair<const char*, AnchorUrlPart>, 7>{{{"protocol", AnchorUrlPart::kProtocol},
-                                                             {"host", AnchorUrlPart::kHost},
-                                                             {"hostname", AnchorUrlPart::kHostname},
-                                                             {"port", AnchorUrlPart::kPort},
-                                                             {"pathname", AnchorUrlPart::kPathname},
-                                                             {"search", AnchorUrlPart::kSearch},
-                                                             {"hash", AnchorUrlPart::kHash}}}) {
-    DefineAccessor(ctx,
-                   impl.element_proto,
-                   name,
-                   MakeGetterMagic(ctx, name, ElementGetAnchorUrlPart, static_cast<int>(part)),
-                   JS_UNDEFINED);
-  }
-
   // Images (<img>) and script src.
 
   // Media (<video>): duration/currentTime/paused + play()/pause() (methods

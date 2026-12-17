@@ -64,7 +64,8 @@ struct IdbStoreMeta
 struct PageApis
 {
   // Resolves a (possibly relative) URL against the page base to an absolute
-  // URL, or returns empty when it cannot be parsed.
+  // URL including its fragment, or returns empty when it cannot be parsed.
+  // The binder removes fragments before handing a URL to fetch or XHR.
   std::function<std::string(const std::string&)> resolve_url;
 
   // window.localStorage (per-origin; the caller scopes keys by origin).

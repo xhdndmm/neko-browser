@@ -421,7 +421,7 @@ JSValue JsFetch(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
   if (!ok) {
     return JS_EXCEPTION;
   }
-  std::string url = impl->apis.resolve_url ? impl->apis.resolve_url(raw_url) : raw_url;
+  const std::string url = impl->ResolveResourceUrl(raw_url);
   if (url.empty()) {
     return RejectPromise(ctx, "Failed to parse URL: " + raw_url);
   }

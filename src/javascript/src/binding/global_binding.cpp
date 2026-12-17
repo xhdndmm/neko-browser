@@ -366,78 +366,6 @@ JSValue WindowDispatchEvent(JSContext* ctx, JSValueConst this_val, int argc, JSV
 
 // ---- location ---------------------------------------------------------------
 
-// Splits an absolute URL string into its Location components using simple
-// string parsing so the javascript layer stays decoupled from the url module.
-struct LocationParts
-{
-  std::string protocol; // "https:"
-  std::string host;     // "www.example.com:8080"
-  std::string hostname; // "www.example.com"
-  std::string port;     // "8080" (empty when the URL has no port)
-  std::string pathname; // "/a/b" (empty when the URL has no path)
-  std::string search;   // "?x=1" (empty when absent)
-  std::string hash;     // "#frag" (empty when absent)
-  std::string origin;   // "https://www.example.com:8080"
-};
-
-LocationParts ParseLocationParts(std::string_view href)
-{
-  LocationParts out;
-  std::size_t path_start = 0;
-  const std::size_t scheme_end = href.find("://");
-  if (scheme_end == std::string_view::npos) {
-    // Bare path (no scheme, e.g. a local form submission target): the whole
-    // string is the path plus an optional query/fragment.
-    const std::size_t colon = href.find(':');
-    if (colon != std::string_view::npos) {
-      out.protocol = std::string(href.substr(0, colon + 1));
-    }
-  } else {
-    out.protocol = std::string(href.substr(0, scheme_end + 1));
-    std::size_t i = scheme_end + 3;
-    const std::size_t ps = href.find_first_of("/?#", i);
-    const std::size_t host_end = ps == std::string_view::npos ? href.size() : ps;
-    out.host = std::string(href.substr(i, host_end - i));
-    // The origin must come from the URL/origin model, not from string
-    // concatenation.  `out.protocol + "//" + out.host` produced "file://"
-    // and "data://"-style constant origins for opaque-origin schemes, which
-    // would have made every file: (or data:) document same-origin with every
-    // other one, and returned "" for a file: URL.  url::Url::Origin() applies
-    // the HTML rule: non-special schemes have an opaque origin, serialized
-    // as "null".
-    if (const auto parsed = url::Url::Parse(href)) {
-      out.origin = parsed.value().Origin();
-    } else {
-      out.origin = "null";
-    }
-    const std::size_t colon = out.host.rfind(':');
-    if (colon != std::string::npos) {
-      out.hostname = out.host.substr(0, colon);
-      out.port = out.host.substr(colon + 1);
-    } else {
-      out.hostname = out.host;
-    }
-    path_start = ps == std::string_view::npos ? href.size() : ps;
-  }
-
-  // Path / search / hash extraction shared by both cases.
-  const std::size_t q = href.find('?', path_start);
-  const std::size_t h = href.find('#', path_start);
-  const std::size_t path_end = std::min(q == std::string_view::npos ? href.size() : q,
-                                        h == std::string_view::npos ? href.size() : h);
-  if (path_start < href.size()) {
-    out.pathname = std::string(href.substr(path_start, path_end - path_start));
-  }
-  if (q != std::string_view::npos) {
-    const std::size_t search_end = h == std::string_view::npos ? href.size() : h;
-    out.search = std::string(href.substr(q, search_end - q));
-  }
-  if (h != std::string_view::npos) {
-    out.hash = std::string(href.substr(h));
-  }
-  return out;
-}
-
 // Resolves a (possibly relative) target against the page base, falling back to
 // the raw string when resolution is unavailable or fails.
 std::string ResolveLocationTarget(Impl* impl, std::string_view target)
@@ -476,44 +404,35 @@ JSValue LocationHrefSetter(JSContext* ctx, JSValueConst this_val, JSValueConst v
   return JS_UNDEFINED;
 }
 
-// Read-only Location parts, dispatched by magic (see kLocationMagic below).
+// Component names and magic values are shared with the URL binding.
 JSValue LocationPropGetter(JSContext* ctx, JSValueConst this_val, int magic)
 {
   Impl* impl = ImplFor(ctx, this_val);
-  if (impl == nullptr) {
-    return JS_NewStringLen(ctx, "", 0);
+  if (!impl)
+    return JS_ThrowTypeError(ctx, "no page runtime");
+  auto url = url::Url::Parse(impl->document_url);
+  if (!url)
+    return JS_NewString(ctx, "");
+  url.value().NormalizeWebComponents();
+  const auto value = url.value().GetComponent(static_cast<url::Url::Component>(magic));
+  return JS_NewStringLen(ctx, value.data(), value.size());
+}
+
+JSValue LocationPropSetter(JSContext* ctx, JSValueConst this_val, JSValueConst value, int magic)
+{
+  Impl* impl = ImplFor(ctx, this_val);
+  if (!impl || !impl->apis.navigate)
+    return JS_UNDEFINED;
+  auto text = ToUsvString(ctx, value);
+  if (!text)
+    return JS_EXCEPTION;
+  auto url = url::Url::Parse(impl->document_url);
+  if (url) {
+    url.value().NormalizeWebComponents();
+    if (url.value().SetComponent(static_cast<url::Url::Component>(magic), *text))
+      impl->apis.navigate(url.value().Serialize(true));
   }
-  const LocationParts parts = ParseLocationParts(impl->document_url);
-  const std::string* value = nullptr;
-  switch (magic) {
-  case 0:
-    value = &parts.protocol;
-    break;
-  case 1:
-    value = &parts.host;
-    break;
-  case 2:
-    value = &parts.hostname;
-    break;
-  case 3:
-    value = &parts.port;
-    break;
-  case 4:
-    value = &parts.pathname;
-    break;
-  case 5:
-    value = &parts.search;
-    break;
-  case 6:
-    value = &parts.hash;
-    break;
-  case 7:
-    value = &parts.origin;
-    break;
-  default:
-    return JS_NewStringLen(ctx, "", 0);
-  }
-  return JS_NewStringLen(ctx, value->data(), value->size());
+  return JS_UNDEFINED;
 }
 
 JSValue LocationAssign(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)

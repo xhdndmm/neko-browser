@@ -150,6 +150,33 @@ std::shared_ptr<javascript::DomBinder> RunScripts(renderer::Page& page,
       timings);
 }
 
+TEST(PageScriptsTest, ClientRoutingFragmentsStayInLinksAndOutOfFetch)
+{
+  renderer::Page page;
+  ScriptFetcherRecorder recorder(1);
+  base::ThreadPool pool(2);
+  auto binder = RunScripts(page,
+                           R"HTML(
+    <html><body><a id="go" href="/view#tab?client=ok">View</a>
+    <script>
+      const link = document.getElementById('go');
+      const parts = [link.href, link.search, link.hash];
+      history.pushState({}, '', link.href);
+      parts.push(location.search, location.hash, location.href);
+      fetch('/resource?q=yes#tab?client=local').then(r => parts.push(r.url));
+    </script></body></html>
+  )HTML",
+                           recorder,
+                           pool);
+  ASSERT_NE(binder, nullptr);
+  const auto result = binder->Evaluate("parts.join('|')");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "https://example.test/view#tab?client=ok||#tab?client=ok||#tab?client=ok|"
+            "https://example.test/view#tab?client=ok|https://example.test/resource?q=yes");
+  EXPECT_EQ(recorder.urls(), std::vector<std::string>{"https://example.test/resource?q=yes"});
+}
+
 TEST(PageScriptsTest, FetchesExternalScriptsInParallelAndExecutesInDocumentOrder)
 {
   renderer::Page page;

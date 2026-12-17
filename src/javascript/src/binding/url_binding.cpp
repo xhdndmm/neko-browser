@@ -170,6 +170,37 @@ JSValue CanParse(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
 
 } // namespace
 
+void DefineHyperlinkAccessors(JSContext* ctx, JSValue prototype)
+{
+  for (const auto& [name, part] : kComponents) {
+    if (part == Part::kHref)
+      continue; // Reflected by the generated interface binding.
+    const auto magic = static_cast<int>(part);
+    DefineAccessor(ctx,
+                   prototype,
+                   name,
+                   MakeGetterMagic(ctx, name, ElementGetAnchorUrlPart, magic),
+                   part == Part::kOrigin
+                       ? JS_UNDEFINED
+                       : MakeSetterMagic(ctx, name, ElementSetAnchorUrlPart, magic));
+  }
+}
+
+void DefineLocationAccessors(JSContext* ctx, JSValue location)
+{
+  for (const auto& [name, part] : kComponents) {
+    if (part == Part::kHref || part == Part::kUsername || part == Part::kPassword)
+      continue;
+    const auto magic = static_cast<int>(part);
+    DefineAccessor(ctx,
+                   location,
+                   name,
+                   MakeGetterMagic(ctx, name, LocationPropGetter, magic),
+                   part == Part::kOrigin ? JS_UNDEFINED
+                                         : MakeSetterMagic(ctx, name, LocationPropSetter, magic));
+  }
+}
+
 void InstallUrlGlobal(JSContext* ctx, JSValue global)
 {
   JSRuntime* rt = JS_GetRuntime(ctx);

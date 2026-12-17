@@ -3137,6 +3137,41 @@ TEST_F(DomBinderTest, LinkHrefAndImageSrc)
                        "return ok; })()"));
 }
 
+TEST_F(DomBinderTest, AnchorComponentsUseUrlParsingAndReflectWrites)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const a = document.createElement('a');
+    a.href = 'https://user:pass@[::1]:443/p?a=b#x';
+    const before = [a.origin, a.host, a.username, a.password, a.port];
+    a.hostname = 'Example.org'; a.port = '8443';
+    a.pathname = 'two words'; a.search = 'x=#local'; a.hash = 'view';
+    return [...before, a.href, a.getAttribute('href') === a.href, String(a) === a.href,
+      'protocol' in document.createElement('div')].join('|');
+  })())JS"),
+            "https://[::1]|[::1]|user|pass||https://user:pass@example.org:8443/"
+            "two%20words?x=%23local#view|true|true|false");
+}
+
+TEST_F(DomBinderTest, LocationAndAreaKeepFragmentsSeparateFromSearch)
+{
+  PageApis apis;
+  apis.location_href = [] { return "https://[::1]:443/p#hash?q=client"; };
+  std::string navigated;
+  apis.navigate = [&](const std::string& value) { navigated = value; };
+  DomBinder binder(*document_, apis);
+  const auto result = binder.Evaluate(R"JS((() => {
+    const area = document.createElement('area');
+    area.href = location.href;
+    location.search = 'view=a b';
+    return [location.host, location.hostname, location.port, location.search, location.hash,
+      area instanceof HTMLAreaElement, area.origin, String(area)].join('|');
+  })())JS");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result.value().ToString().value(),
+            "[::1]|[::1]|||#hash?q=client|true|https://[::1]|https://[::1]/p#hash?q=client");
+  EXPECT_EQ(navigated, "https://[::1]/p?view=a%20b#hash?q=client");
+}
+
 TEST_F(DomBinderTest, AnchorReflectsResolvedUrlComponents)
 {
   PageApis apis;

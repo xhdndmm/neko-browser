@@ -527,16 +527,8 @@ JSValue AttrSetNodeValue(JSContext* ctx, JSValueConst this_val, JSValueConst val
 JSValue AttrGetOwnerElement(JSContext* ctx, JSValueConst this_val);
 
 // ui_binding.cpp — referenced by DefineElementPrototype (element_binding.cpp).
-enum class AnchorUrlPart
-{
-  kProtocol,
-  kHost,
-  kHostname,
-  kPort,
-  kPathname,
-  kSearch,
-  kHash,
-};
+void DefineHyperlinkAccessors(JSContext* ctx, JSValue prototype);
+void DefineLocationAccessors(JSContext* ctx, JSValue location);
 JSValue
 ElementGetBoundingClientRect(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue ElementGetOffsetWidth(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
@@ -648,6 +640,9 @@ JSValue ElementSetDownload(JSContext* ctx, JSValueConst this_val, JSValueConst v
 JSValue ElementGetPing(JSContext* ctx, JSValueConst this_val);
 JSValue ElementSetPing(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 JSValue ElementGetAnchorUrlPart(JSContext* ctx, JSValueConst this_val, int magic);
+JSValue
+ElementSetAnchorUrlPart(JSContext* ctx, JSValueConst this_val, JSValueConst value, int magic);
+JSValue AnchorToString(JSContext* ctx, JSValueConst this_val, int, JSValueConst*);
 JSValue ElementGetTarget(JSContext* ctx, JSValueConst this_val);
 JSValue ElementSetTarget(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 JSValue ElementGetRel(JSContext* ctx, JSValueConst this_val);
@@ -811,6 +806,7 @@ JSValue UIEventConstructor(JSContext* ctx, JSValueConst this_val, int argc, JSVa
 JSValue LocationHrefGetter(JSContext* ctx, JSValueConst this_val);
 JSValue LocationHrefSetter(JSContext* ctx, JSValueConst this_val, JSValueConst value);
 JSValue LocationPropGetter(JSContext* ctx, JSValueConst this_val, int magic);
+JSValue LocationPropSetter(JSContext* ctx, JSValueConst this_val, JSValueConst value, int magic);
 JSValue LocationAssign(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue LocationReplace(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue LocationReload(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
@@ -954,6 +950,7 @@ struct Impl
   JSValue html_base_element_proto = JS_UNDEFINED;
   JSValue html_script_element_proto = JS_UNDEFINED;
   JSValue html_anchor_element_proto = JS_UNDEFINED;
+  JSValue html_area_element_proto = JS_UNDEFINED;
   JSValue html_iframe_element_proto = JS_UNDEFINED;
   JSValue html_form_element_proto = JS_UNDEFINED;
   JSValue html_button_element_proto = JS_UNDEFINED;
@@ -1387,6 +1384,7 @@ struct Impl
   // prefer this over calling apis.location_href() (which returns the captured
   // page-load URL and would go stale).
   std::string document_url;
+  [[nodiscard]] std::string ResolveResourceUrl(const std::string& raw) const;
 
   // document.domain after a script relaxed it (empty = not relaxed).  The
   // legacy setter only accepts a suffix of the document's host; the value is

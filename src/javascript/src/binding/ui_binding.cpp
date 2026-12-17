@@ -1569,74 +1569,66 @@ JSValue FormRequestSubmit(JSContext* ctx, JSValueConst this_val, int argc, JSVal
 
 JSValue ElementGetHref(JSContext* ctx, JSValueConst this_val)
 {
-  Impl* impl = ImplFor(ctx, this_val);
-  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
-  if (impl == nullptr || element == nullptr) {
-    return JS_ThrowTypeError(ctx, "not an element");
-  }
-  const std::string raw = RawAttr(*element, "href");
-  const std::string resolved = ResolvedUrl(*impl, raw);
-  return JS_NewStringLen(ctx, resolved.data(), resolved.size());
+  return ElementGetAnchorUrlPart(ctx, this_val, static_cast<int>(url::Url::Component::kHref));
+}
+
+JSValue AnchorToString(JSContext* ctx, JSValueConst this_val, int, JSValueConst*)
+{
+  return ElementGetHref(ctx, this_val);
 }
 
 JSValue ElementGetAnchorUrlPart(JSContext* ctx, JSValueConst this_val, int magic)
 {
   Impl* impl = ImplFor(ctx, this_val);
-  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
-  if (impl == nullptr || element == nullptr) {
+  const auto* element = AsElement(UnwrapNode(ctx, this_val));
+  if (!impl || !element)
     return JS_ThrowTypeError(ctx, "not an element");
+  using Part = url::Url::Component;
+  const auto part = static_cast<Part>(magic);
+  const auto href = element->GetAttribute("href");
+  const std::string raw(href.value_or(""));
+  auto url = url::Url::Parse(href ? ResolvedUrl(*impl, raw) : "");
+  if (!url) {
+    if (part == Part::kHref)
+      return JS_NewStringLen(ctx, raw.data(), raw.size());
+    return JS_NewString(ctx, part == Part::kProtocol ? ":" : "");
   }
-  const base::Result<url::Url> parsed =
-      url::Url::Parse(ResolvedUrl(*impl, RawAttr(*element, "href")));
-  if (!parsed.has_value()) {
-    return JS_NewStringLen(ctx, "", 0);
-  }
-
-  const url::Url& parsed_url = parsed.value();
-  std::string value;
-  switch (static_cast<AnchorUrlPart>(magic)) {
-  case AnchorUrlPart::kProtocol:
-    value = parsed_url.scheme().empty() ? "" : parsed_url.scheme() + ":";
-    break;
-  case AnchorUrlPart::kHost:
-    value = parsed_url.host();
-    if (parsed_url.port().has_value()) {
-      value += ":" + std::to_string(parsed_url.port().value());
-    }
-    break;
-  case AnchorUrlPart::kHostname:
-    value = parsed_url.host();
-    break;
-  case AnchorUrlPart::kPort:
-    value = parsed_url.port().has_value() ? std::to_string(parsed_url.port().value()) : "";
-    break;
-  case AnchorUrlPart::kPathname:
-    value = parsed_url.path().empty() ? "/" : parsed_url.path();
-    break;
-  case AnchorUrlPart::kSearch:
-    value = parsed_url.has_query() ? "?" + parsed_url.query() : "";
-    break;
-  case AnchorUrlPart::kHash:
-    value = parsed_url.has_fragment() ? "#" + parsed_url.fragment() : "";
-    break;
-  }
+  url.value().NormalizeWebComponents();
+  const auto value = url.value().GetComponent(part);
   return JS_NewStringLen(ctx, value.data(), value.size());
+}
+
+JSValue
+ElementSetAnchorUrlPart(JSContext* ctx, JSValueConst this_val, JSValueConst value, int magic)
+{
+  Impl* impl = ImplFor(ctx, this_val);
+  auto* element = AsElement(UnwrapNode(ctx, this_val));
+  if (!impl || !element)
+    return JS_ThrowTypeError(ctx, "not an element");
+  auto text = ToUsvString(ctx, value);
+  if (!text)
+    return JS_EXCEPTION;
+  if (!element->HasAttribute("href"))
+    return JS_UNDEFINED;
+  auto url = url::Url::Parse(ResolvedUrl(*impl, RawAttr(*element, "href")));
+  if (url) {
+    url.value().NormalizeWebComponents();
+    if (url.value().SetComponent(static_cast<url::Url::Component>(magic), *text))
+      impl->SetReflectedAttribute(*element, "href", url.value().Serialize(true));
+  }
+  return JS_UNDEFINED;
 }
 
 JSValue ElementSetHref(JSContext* ctx, JSValueConst this_val, JSValueConst value)
 {
-  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
-  if (element == nullptr) {
+  Impl* impl = ImplFor(ctx, this_val);
+  auto* element = AsElement(UnwrapNode(ctx, this_val));
+  if (!impl || !element)
     return JS_ThrowTypeError(ctx, "not an element");
-  }
-  bool ok = false;
-  const std::string href = ArgString(ctx, value, &ok);
-  if (!ok) {
+  auto href = ToUsvString(ctx, value);
+  if (!href)
     return JS_EXCEPTION;
-  }
-  element->SetAttribute("href", href);
-  // Reflector setter: behaves like setAttribute (cascade may change).
-  ImplFor(ctx, this_val)->MarkDomDirty(element);
+  impl->SetReflectedAttribute(*element, "href", *href);
   return JS_UNDEFINED;
 }
 

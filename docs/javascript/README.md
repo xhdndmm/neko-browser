@@ -207,6 +207,11 @@ performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 `origin` 只读。写入无效 `href` 会抛出 TypeError 并保留原记录。组件编码和支持范围见
 [URL 设计](../design/url.md)。
 
+[链接的 URL 组件](https://html.spec.whatwg.org/multipage/links.html#api-for-a-and-area-elements)
+和 `Location` 共用 URL 记录的读写逻辑。`<a>` 和 `<area>` 的组件写入会反映到
+`href` 属性，`Location` 写入沿用浏览器的延后导航回调。脚本解析地址时保留片段，
+Fetch 和 XHR 在传给传输层前去掉片段。片段里的问号不会变成查询参数。
+
 `url.searchParams` 始终返回同一对象。改写 `href` 或 `search` 会更新列表，反向修改
 列表后会在下一次读取 URL 时序列化。只读访问保留原始查询字节。URL 向 QuickJS GC
 标记参数对象，解析记录由参数对象拥有，页面单独持有列表时也不会访问已释放的 URL。
