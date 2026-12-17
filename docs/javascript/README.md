@@ -216,7 +216,13 @@ import() 共用 [HTML 模块加载算法](https://html.spec.whatwg.org/multipage
 `PageScriptsTest.RedirectedModuleResolvesImportsAndMetaUrlAtDestination`
 覆盖跳转后的入口。
 
-限制包括子依赖重定向后的基址、凭据模式在完整模块图中的继承、非 JavaScript
+有重定向的依赖通过 `ScriptEngine::SetModuleSourceFetcher` 返回响应网址。
+QuickJS 仍按请求网址复用模块，import.meta.url 和下一级导入则使用响应网址。
+[模块映射表](https://html.spec.whatwg.org/multipage/webappapis.html#module-map)的键保留片段，
+HTTP 传输删除片段。`PageScriptsTest.ImportedModuleRetainsCacheKeyAndUsesRedirectedBase`
+和 `ModuleFragmentsAreDistinctWithoutReachingTransport` 覆盖这两层语义。
+
+限制包括凭据模式在完整模块图中的继承、非 JavaScript
 模块和异步下载。显式 `crossorigin="use-credentials"` 目前应用于外部入口。
 
 ### XHR 完成任务（Partial）

@@ -14,6 +14,7 @@ enum class Credentials
 struct FetchOptions
 {
   Credentials credentials = Credentials::kSameOrigin;
+  bool module = false;
   bool xhr = false; // select the legacy embedder hook when needed
 };
 

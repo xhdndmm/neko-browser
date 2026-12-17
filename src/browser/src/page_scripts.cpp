@@ -529,7 +529,7 @@ RunPageScripts(renderer::Page& page,
         fail("script: cannot resolve src \"" + src + "\"");
         return;
       }
-      const std::string absolute = target.value().Serialize();
+      const std::string absolute = target.value().Serialize(/*include_fragment=*/is_module);
       if (!fetch) {
         fail("script: fetch failed for " + absolute + ": no script fetcher");
         return;
@@ -1064,7 +1064,7 @@ RunPageScripts(renderer::Page& page,
         report_error("module script: cannot resolve src \"" + std::string(*src) + "\"");
         return;
       }
-      const std::string module_url = target.value().Serialize();
+      const std::string module_url = target.value().Serialize(/*include_fragment=*/true);
       if (!loaded_module_urls.insert(module_url).second) {
         return; // same-URL entry already evaluated
       }

@@ -239,7 +239,7 @@ std::optional<std::string> ResolveImportMap(const ImportMap& map,
   if (!resolved.has_value()) {
     return std::nullopt;
   }
-  return resolved.value().Serialize();
+  return resolved.value().Serialize(/*include_fragment=*/true);
 }
 
 } // namespace neko::javascript

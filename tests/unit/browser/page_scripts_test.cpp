@@ -623,6 +623,81 @@ TEST(PageScriptsTest, ModuleEntriesAndImportsRequireSuccessCorsAndJavascriptMime
   EXPECT_TRUE(rejected.value().ToBoolean().value_or(false));
 }
 
+TEST(PageScriptsTest, ImportedModuleRetainsCacheKeyAndUsesRedirectedBase)
+{
+  renderer::Page page;
+  base::ThreadPool pool(2);
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <script type="module">
+      import { value } from '/lib';
+      const same = await import('/lib');
+      document.title = same.value === value ? value : 'different';
+    </script>
+  )HTML")
+                  .has_value());
+  std::vector<std::string> paths;
+  auto binder = RunPageScripts(
+      page,
+      "https://page.test/app/",
+      [&](const url::Url& target, const RequestContext&) {
+        paths.push_back(target.path());
+        network::HttpResponse response;
+        response.status_code = 200;
+        response.headers = {{"content-type", "application/javascript"}};
+        if (target.path() == "/lib") {
+          response.status_code = 302;
+          response.headers = {{"location", "/assets/mod.js"}};
+        } else if (target.path() == "/assets/mod.js") {
+          response.body = "import { text } from './child.js'; export const value = text + ':' + "
+                          "import.meta.url;";
+        } else if (target.path() == "/assets/child.js") {
+          response.body = "export const text = 'ok';";
+        } else {
+          response.status_code = 404;
+        }
+        return base::Ok(std::move(response));
+      },
+      {},
+      pool);
+  ASSERT_NE(binder, nullptr);
+  EXPECT_EQ(page.document()->Title(), "ok:https://page.test/assets/mod.js");
+  EXPECT_EQ(paths, (std::vector<std::string>{"/lib", "/assets/mod.js", "/assets/child.js"}));
+}
+
+TEST(PageScriptsTest, ModuleFragmentsAreDistinctWithoutReachingTransport)
+{
+  renderer::Page page;
+  base::ThreadPool pool(2);
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <script type=module>
+      import {id as a} from './lib.js#one';
+      import {id as b} from './lib.js#two';
+      import {id as again} from 'https://PAGE.test:443/dir/../lib.js#one';
+      document.title = [a,b,again].join(',');
+    </script>
+  )HTML")
+                  .has_value());
+  int calls = 0;
+  auto binder = RunPageScripts(
+      page,
+      "https://page.test/",
+      [&](const url::Url& target, const RequestContext&) {
+        ++calls;
+        EXPECT_FALSE(target.has_fragment());
+        EXPECT_EQ(target.path(), "/lib.js");
+        network::HttpResponse response;
+        response.status_code = 200;
+        response.headers = {{"content-type", "text/javascript"}};
+        response.body = "export const id = import.meta.url.split('#')[1];";
+        return base::Ok(std::move(response));
+      },
+      {},
+      pool);
+  ASSERT_NE(binder, nullptr);
+  EXPECT_EQ(page.document()->Title(), "one,two,one");
+  EXPECT_EQ(calls, 2);
+}
+
 TEST(PageScriptsTest, RedirectedModuleResolvesImportsAndMetaUrlAtDestination)
 {
   renderer::Page page;

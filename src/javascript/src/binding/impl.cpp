@@ -513,12 +513,14 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   // compiled modules by URL, so repeated imports of the same specifier hit
   // the network once.
   if (apis.request || apis.fetch) {
-    engine.SetModuleFetcher([this](const std::string& url) -> base::Result<std::string> {
-      auto response = LoadModuleScript(*this, url);
-      if (!response)
-        return base::Err(response.error());
-      return base::Ok(std::move(response.value().body));
-    });
+    engine.SetModuleSourceFetcher(
+        [this](const std::string& url) -> base::Result<ScriptEngine::ModuleSource> {
+          auto response = LoadModuleScript(*this, url);
+          if (!response)
+            return base::Err(response.error());
+          return ScriptEngine::ModuleSource{std::move(response.value().body),
+                                            std::move(response.value().final_url)};
+        });
   }
 
   JSRuntime* rt = JS_GetRuntime(ctx);

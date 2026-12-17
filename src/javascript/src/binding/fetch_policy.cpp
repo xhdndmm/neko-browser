@@ -319,14 +319,19 @@ base::Result<FetchResponse> PerformFetch(Impl& impl, FetchRequest request, Fetch
     const auto access = FilterFetchResponse(response, origin, cors, include);
     if (!access)
       return base::Err(access.error());
-    if (!location)
+    if (!location) {
+      if (options.module && target)
+        response.final_url = target.value().Serialize(/*include_fragment=*/true);
       return result;
+    }
     if (!target || hop >= 20)
       return base::Err(base::Error::Network("Invalid redirect chain"));
     auto next = url::Url::Parse(*location, target.value());
     if (!next || !IsHttp(next.value()) || HasCredentials(next.value()) ||
         (target.value().scheme() == "https" && next.value().scheme() == "http"))
       return base::Err(base::Error::Network("Invalid redirect destination"));
+    if (target.value().has_fragment() && !next.value().has_fragment())
+      next.value().SetComponent(url::Url::Component::kHash, "#" + target.value().fragment());
     const bool changes_origin = !security::Origin::FromUrl(target.value())
                                      .IsSameOrigin(security::Origin::FromUrl(next.value()));
     // Once a CORS request changes origins, its origin serializes as null.
@@ -366,6 +371,7 @@ LoadModuleScript(Impl& impl, const std::string& url, bool include_credentials)
   FetchRequest request;
   request.url = url;
   FetchOptions options;
+  options.module = true;
   if (include_credentials)
     options.credentials = Credentials::kInclude;
   auto result = PerformFetch(impl, std::move(request), options);
