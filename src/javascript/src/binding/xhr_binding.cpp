@@ -555,7 +555,7 @@ JSValue XhrRemoveEventListener(JSContext* ctx, JSValueConst this_val, int argc, 
 void EnsureXhrClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_xhr_class_mutex);
-  JS_NewClassID(rt, &g_xhr_class_id);
+  EnsureNativeClassId(rt, g_xhr_class_id);
   // JS_IsRegisteredClass, not the runtime set: a freed JSRuntime's address
   // can be reused, and the bookkeeping set alone would then skip
   // registration in the new runtime (its objects would carry an unregistered

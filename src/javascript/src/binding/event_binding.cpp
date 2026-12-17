@@ -724,7 +724,7 @@ void DomBinder::PerformFocusUpdate(dom::Element* previous, dom::Element* next)
 void EnsureEventClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_event_class_mutex);
-  JS_NewClassID(rt, &g_event_class_id);
+  EnsureNativeClassId(rt, g_event_class_id);
   // A reused JSRuntime address must not skip registration (see
   // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
   if (!JS_IsRegisteredClass(rt, g_event_class_id)) {

@@ -70,7 +70,7 @@ void AbortSignalGcMark(JSRuntime* rt, JSValueConst val, JS_MarkFunc* mark_func)
 void EnsureAbortSignalClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_abort_signal_class_mutex);
-  JS_NewClassID(rt, &g_abort_signal_class_id);
+  EnsureNativeClassId(rt, g_abort_signal_class_id);
   // A reused JSRuntime address must not skip registration (see
   // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
   if (JS_IsRegisteredClass(rt, g_abort_signal_class_id)) {

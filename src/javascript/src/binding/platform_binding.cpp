@@ -791,7 +791,7 @@ void DefinePlatformGlobals(JSContext* ctx)
     // A reused JSRuntime address must not skip registration (see
     // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
     if (g_text_encoder_class_id == 0) {
-      JS_NewClassID(rt, &g_text_encoder_class_id);
+      EnsureNativeClassId(rt, g_text_encoder_class_id);
     }
     if (!JS_IsRegisteredClass(rt, g_text_encoder_class_id)) {
       JSClassDef encoder_def = {};
@@ -800,7 +800,7 @@ void DefinePlatformGlobals(JSContext* ctx)
       JS_NewClass(rt, g_text_encoder_class_id, &encoder_def);
     }
     if (g_text_decoder_class_id == 0) {
-      JS_NewClassID(rt, &g_text_decoder_class_id);
+      EnsureNativeClassId(rt, g_text_decoder_class_id);
     }
     if (!JS_IsRegisteredClass(rt, g_text_decoder_class_id)) {
       JSClassDef decoder_def = {};

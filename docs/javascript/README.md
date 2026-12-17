@@ -230,6 +230,13 @@ performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 
 ## 生命周期 / GC 注意点
 
+每个页面在自己的脚本线程上持有独立的 QuickJS 运行时。
+[quickjs-ng v0.16.1](https://github.com/quickjs-ng/quickjs/blob/v0.16.1/quickjs.c)
+的 `JS_NewClassID` 计数器属于运行时，非零的输出参数会跳过分配。所有原生绑定
+统一使用 `EnsureNativeClassId`，首次分配时在进程内同步，避免不同页面交错初始化
+时为两种类型分配同一编号。每个运行时仍需独立检查 `JS_IsRegisteredClass` 并注册
+类定义。原生对象和回调不跨脚本线程共享。测试见 `DomBinderConcurrencyTest`。
+
 `DomBinder` 把 `window` 建成全局对象本身，因此页面在 `window`/全局上创建的
 任意属性（如 bing 的 `window._G`、事件对象的 `window._ev`）都直接挂在全局
 对象上，随页面 runtime 一起被 GC 回收。`Event` 类的 `gc_mark` 回调标记其

@@ -1436,7 +1436,7 @@ bool DeleteRangeContentsBetween(Impl& impl,
 void EnsureRangeClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_range_class_mutex);
-  JS_NewClassID(rt, &g_range_class_id);
+  EnsureNativeClassId(rt, g_range_class_id);
   if (!JS_IsRegisteredClass(rt, g_range_class_id)) {
     JSClassDef def;
     std::memset(&def, 0, sizeof(def));

@@ -133,7 +133,7 @@ void EnsureCanvasClassRegistered(JSRuntime* runtime)
 {
   std::lock_guard<std::mutex> lock(g_canvas_class_mutex);
   if (g_canvas_class_id == 0) {
-    JS_NewClassID(runtime, &g_canvas_class_id);
+    EnsureNativeClassId(runtime, g_canvas_class_id);
   }
   // A reused JSRuntime address must not skip registration (see
   // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.

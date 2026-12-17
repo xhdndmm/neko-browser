@@ -1801,7 +1801,7 @@ void DefineElementPrototype(JSContext* ctx, Impl& impl)
 void EnsureDatasetClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_dataset_class_mutex);
-  JS_NewClassID(rt, &g_dataset_class_id);
+  EnsureNativeClassId(rt, g_dataset_class_id);
   // A reused JSRuntime address must not skip registration (see
   // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
   if (!JS_IsRegisteredClass(rt, g_dataset_class_id)) {

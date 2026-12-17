@@ -12,6 +12,8 @@
 
 #include "neko/javascript/dom_binding.h"
 
+#include "native_class_id.h"
+
 #include <array>
 #include <chrono>
 #include <cstddef>

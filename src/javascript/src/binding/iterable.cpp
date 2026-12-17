@@ -229,7 +229,7 @@ void InstallPairIterator(JSContext* ctx, JSAtom iterator_symbol)
   JSRuntime* rt = JS_GetRuntime(ctx);
   {
     std::lock_guard<std::mutex> lock(g_iterator_mutex);
-    JS_NewClassID(rt, &g_pair_iterator_class);
+    EnsureNativeClassId(rt, g_pair_iterator_class);
     if (!JS_IsRegisteredClass(rt, g_pair_iterator_class)) {
       JSClassDef definition{};
       definition.class_name = "Pair Iterator";

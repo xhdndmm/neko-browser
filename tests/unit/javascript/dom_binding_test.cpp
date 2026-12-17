@@ -9,6 +9,8 @@
 #include "neko/storage/indexed_db.h"
 #include "neko/storage/session_storage.h"
 
+#include <array>
+#include <barrier>
 #include <chrono>
 #include <filesystem>
 #include <gtest/gtest.h>
@@ -95,6 +97,43 @@ protected:
   std::unique_ptr<DomBinder> binder_;
   std::vector<std::string> console_;
 };
+
+// Each thread owns its document, QuickJS runtime and wrapper registry. The
+// process-wide native class IDs must not depend on which page initializes first.
+TEST(DomBinderConcurrencyTest, IndependentPagesRegisterDistinctNativeClasses)
+{
+  constexpr std::size_t kPages = 4;
+  std::array<bool, kPages> passed{};
+  std::barrier ready(static_cast<std::ptrdiff_t>(kPages));
+  std::vector<std::thread> pages;
+  for (std::size_t i = 0; i < kPages; ++i) {
+    pages.emplace_back([&, i] {
+      dom::Document document;
+      ready.arrive_and_wait();
+      DomBinder page(document, PageApis{});
+      auto result = page.Evaluate(R"JS((() => {
+        const node = document.createElement('div');
+        const event = new Event('change');
+        const pairs = new URLSearchParams([['a', 'b']]);
+        const headers = new Headers();
+        headers.append('Test', 'ok');
+        const text = new TextDecoder().decode(new TextEncoder().encode('page'));
+        const signal = new AbortController().signal;
+        return node.nodeType === 1 && event.type === 'change' && !signal.aborted &&
+          pairs.get('a') === 'b' && [...pairs][0][1] === 'b' &&
+          headers.get('test') === 'ok' && text === 'page';
+      })())JS");
+      if (result.has_value()) {
+        const auto check = result.value().ToBoolean();
+        passed[i] = check.has_value() && check.value();
+      }
+    });
+  }
+  for (auto& worker : pages)
+    worker.join();
+  for (bool ok : passed)
+    EXPECT_TRUE(ok);
+}
 
 TEST_F(DomBinderTest, GlobalDocumentAndWindow)
 {

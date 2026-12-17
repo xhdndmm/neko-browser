@@ -60,8 +60,8 @@ void DefineGeneratedImplStorageProto(JSContext* ctx, JSValue storage_proto);
 //
 // Every DomBinder creates its own runtime, but the node-wrapper class id and
 // the ctx -> Impl registry are shared across runtimes.  The class id is
-// assigned once (JS_NewClassID is idempotent for a non-zero output) and the
-// class is registered once per runtime.
+// assigned once across all types (native_class_id.h) and the class is
+// registered once per runtime.
 // ---------------------------------------------------------------------------
 
 JSClassID g_node_class_id = 0;
@@ -81,7 +81,7 @@ void NodeFinalizer(JSRuntime* /*rt*/, JSValue obj)
 void EnsureNodeClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_class_mutex);
-  JS_NewClassID(rt, &g_node_class_id);
+  EnsureNativeClassId(rt, g_node_class_id);
   // A reused JSRuntime address must not skip registration (see
   // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
   if (!JS_IsRegisteredClass(rt, g_node_class_id)) {
@@ -103,7 +103,7 @@ void AttrFinalizer(JSRuntime* /*rt*/, JSValue obj)
 void EnsureAttrClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_attr_class_mutex);
-  JS_NewClassID(rt, &g_attr_class_id);
+  EnsureNativeClassId(rt, g_attr_class_id);
   // A reused JSRuntime address must not skip registration (see
   // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
   if (!JS_IsRegisteredClass(rt, g_attr_class_id)) {
