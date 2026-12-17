@@ -1636,6 +1636,148 @@ TEST_F(DomBinderTest, MutationObserverDeliversSubtreeAttributeRecords)
   EXPECT_EQ(EvalString("window._record"), "attributes:data-x:true");
 }
 
+TEST_F(DomBinderTest, MutationObserversEachReceiveTheWholeBatch)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const root = document.createElement('div'), child = document.createElement('b');
+    const observers = [new MutationObserver(() => {}), new MutationObserver(() => {})];
+    for (const observer of observers)
+      observer.observe(root, {attributes: true, childList: true});
+    root.appendChild(child);
+    root.setAttribute('data-count', '1');
+    root.removeChild(child);
+    return observers.map(o => {
+      const [add, attr, remove] = o.takeRecords();
+      return [add.addedNodes[0] === child, attr.attributeName, remove.removedNodes[0] === child]
+        .join('/');
+    }).join(',');
+  })())JS"),
+            "true/data-count/true,true/data-count/true");
+}
+
+TEST_F(DomBinderTest, MutationObserverUsesMicrotasksAndSupportsReentrantChanges)
+{
+  ASSERT_EQ(EvalString(R"JS(
+    var log = [], root = document.createElement('div');
+    var first = new MutationObserver(function(records, observer) {
+      log.push(this === observer ? 'first' : 'wrong-this');
+      observer.disconnect();
+      const later = new MutationObserver(records => log.push('later:' + records.length));
+      later.observe(root, {attributes: true});
+      root.setAttribute('title', 'during delivery');
+    });
+    first.observe(root, {attributes: true});
+    queueMicrotask(() => log.push('before'));
+    root.setAttribute('title', 'first');
+    Promise.resolve().then(() => log.push('after'));
+    'queued'
+  )JS"),
+            "queued");
+  EXPECT_EQ(EvalString("log.join(',')"), "before,first,after,later:1");
+}
+
+TEST_F(DomBinderTest, MutationObserverDrainingRecordsPreservesNotifyOrder)
+{
+  ASSERT_EQ(EvalString(R"JS(
+    var log = [], host = document.createElement('div');
+    var first = new MutationObserver(function() {
+      log.push('first');
+      first.disconnect();
+      host.title = 'during';
+      throw new Error('observer callback');
+    });
+    var second = new MutationObserver(records => log.push('second:' + records.length));
+    second.observe(host, {attributes:true});
+    first.observe(host, {attributes:true});
+    host.title = 'start';
+    Promise.resolve().then(() => log.push('after'));
+    String(second.takeRecords().length)
+  )JS"),
+            "1");
+  EXPECT_EQ(EvalString("log.join(',')"), "first,second:1,after");
+}
+
+TEST_F(DomBinderTest, MutationObserverTracksMultipleTargetsFiltersAndOldValues)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const a = document.createElement('div'), b = document.createElement('p');
+    const text = document.createTextNode('alpha');
+    b.appendChild(text);
+    const observer = new MutationObserver(() => {});
+    observer.observe(a, {attributeFilter: ['data-key'], attributeOldValue: true});
+    observer.observe(b, {characterDataOldValue: true, subtree: true});
+    a.setAttribute('irrelevant', '0');
+    a.setAttribute('data-key', 'start');
+    a.setAttribute('data-key', 'middle');
+    a.removeAttribute('data-key');
+    a.removeAttribute('data-key');
+    text.data = 'beta';
+    text.nodeValue = 'gamma';
+    text.textContent = 'delta';
+    observer.observe(a, {childList: true});
+    a.setAttribute('data-key', 'end');
+    a.appendChild(b);
+    return observer.takeRecords().map(r => r.type + ':' + r.oldValue).join(',');
+  })())JS"),
+            "attributes:null,attributes:start,attributes:middle,characterData:alpha,"
+            "characterData:beta,characterData:gamma,childList:null");
+}
+
+TEST_F(DomBinderTest, MutationObserverDeduplicatesAndProtectsRegistrations)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const root = document.createElement('div'), child = document.createElement('p');
+    root.appendChild(child);
+    child.setAttribute('id', 'one');
+    const observer = new MutationObserver(() => {});
+    observer.observe(root, {attributes: true, subtree: true});
+    observer.observe(child, {attributeOldValue: true});
+    const log = [];
+    for (const options of [{}, {attributes:false, attributeFilter:[]},
+                           {characterData:false, characterDataOldValue:true},
+                           {get subtree() {throw new RangeError()}}]) {
+      try { observer.observe(child, options); } catch (e) { log.push(e.name); }
+    }
+    child.setAttribute('id', 'two');
+    const records = observer.takeRecords();
+    log.push(records.length, records[0].oldValue);
+    try { observer.disconnect.call(Object.create(observer)); } catch (e) { log.push(e.name); }
+    observer.disconnect();
+    return log.join('/');
+  })())JS"),
+            "TypeError/TypeError/TypeError/RangeError/1/one/TypeError");
+}
+
+TEST_F(DomBinderTest, MutationObserverSeesReflectedAttributesAndParsedChildren)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const host = document.createElement('div');
+    host.innerHTML = '<span>old</span>';
+    const old = host.firstChild;
+    const observer = new MutationObserver(() => {});
+    observer.observe(host, {attributes:true, attributeOldValue:true, childList:true});
+    host.title = 'a';
+    host.title = '';
+    host.hidden = true;
+    host.hidden = false;
+    host.hidden = false;
+    host.className = 'one';
+    host.classList.add('two');
+    host.style.width = '3px';
+    host.innerHTML = '<b>b</b><i>i</i>';
+    host.insertAdjacentHTML('afterbegin', '<br><u>u</u>');
+    host.insertAdjacentText('beforeend', 'end');
+    const records = observer.takeRecords();
+    const attributes = records.filter(r => r.type === 'attributes');
+    const children = records.filter(r => r.type === 'childList');
+    return [host.hasAttribute('title'), attributes.map(r => r.attributeName + ':' + r.oldValue).join(','),
+      children.map(r => Array.from(r.addedNodes, n => n.nodeName).join('/')).join(','),
+      children[0]?.removedNodes[0] === old, old.textContent].join('|');
+  })())JS"),
+            "true|title:null,title:a,hidden:null,hidden:,class:null,class:one,style:null|"
+            "B/I,BR/U,#text|true|old");
+}
+
 TEST_F(DomBinderTest, MutationObserverUsesSharedInterfacePrototype)
 {
   EXPECT_TRUE(

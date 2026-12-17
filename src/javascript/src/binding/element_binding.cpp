@@ -112,16 +112,8 @@ int DatasetSetProperty(JSContext* ctx,
   if (!ok) {
     return 0; // exception pending
   }
-  if (value_str.empty()) {
-    el->RemoveAttribute(attr);
-  } else {
-    el->SetAttribute(attr, value_str);
-  }
-  // data-* attributes are styled through [data-x] selectors on real sites:
-  // the mutation must mark the DOM dirty like setAttribute does.  They are
-  // style-only, so the batch stays on the scoped-restyle path.
   if (w->impl != nullptr) {
-    w->impl->MarkAttrDirty(el, attr);
+    w->impl->SetReflectedAttribute(*el, attr, value_str);
   }
   return 1;
 }
@@ -165,8 +157,21 @@ int DatasetGetOwnPropertyNames(JSContext* ctx,
   return 0;
 }
 
-// Reads the 'type' of an event-like value: the opaque wrapper's type for a
-// real Event, else the JS 'type' property (for plain {type: ...} objects,
+void Impl::SetReflectedAttribute(dom::Element& element,
+                                 std::string_view name,
+                                 std::optional<std::string_view> value)
+{
+  if (!value && !element.HasAttribute(name)) {
+    return;
+  }
+  RecordAttributeMutation(&element, name);
+  if (value) {
+    element.SetAttribute(name, *value);
+  } else {
+    element.RemoveAttribute(name);
+  }
+  MarkAttrDirty(&element, name);
+}
 
 JSValue ElementGetTagName(JSContext* ctx, JSValueConst this_val)
 {
@@ -212,12 +217,7 @@ JSValue ElementSetId(JSContext* ctx, JSValueConst this_val, JSValueConst value)
   if (!ok) {
     return JS_EXCEPTION;
   }
-  if (id.empty()) {
-    element->RemoveAttribute("id");
-  } else {
-    element->SetAttribute("id", id);
-  }
-  ImplFor(ctx, this_val)->MarkDomDirty(element);
+  ImplFor(ctx, this_val)->SetReflectedAttribute(*element, "id", id);
   return JS_UNDEFINED;
 }
 
@@ -245,12 +245,7 @@ JSValue ElementSetClassName(JSContext* ctx, JSValueConst this_val, JSValueConst 
   if (!ok) {
     return JS_EXCEPTION;
   }
-  if (cls.empty()) {
-    element->RemoveAttribute("class");
-  } else {
-    element->SetAttribute("class", cls);
-  }
-  ImplFor(ctx, this_val)->MarkAttrDirty(element, "class");
+  ImplFor(ctx, this_val)->SetReflectedAttribute(*element, "class", cls);
   return JS_UNDEFINED;
 }
 
@@ -531,6 +526,7 @@ JSValue ElementRemove(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSVal
   }
   std::unique_ptr<dom::Node> removed = parent->RemoveChild(node);
   impl->TakeOwnership(node, std::move(removed));
+  impl->RecordChildListMutation(parent, {}, {node});
   impl->MarkDomDirty(parent);
   return JS_UNDEFINED;
 }
@@ -898,8 +894,9 @@ void ApplyClassTokens(JSContext* ctx,
                       dom::Element& element,
                       const std::vector<std::string>& tokens)
 {
-  SetClassTokens(element, tokens);
   if (Impl* impl = ImplFor(ctx, this_val); impl != nullptr) {
+    impl->RecordAttributeMutation(&element, "class");
+    SetClassTokens(element, tokens);
     impl->MarkAttrDirty(&element, "class");
   }
 }
@@ -1190,8 +1187,9 @@ JSValue ElementSetInnerHTML(JSContext* ctx, JSValueConst this_val, JSValueConst 
   if (impl == nullptr || element == nullptr) {
     return JS_ThrowTypeError(ctx, "not an element");
   }
-  bool ok = false;
-  const std::string html = ArgString(ctx, value, &ok);
+  // innerHTML is [LegacyNullToEmptyString].
+  bool ok = true;
+  const std::string html = JS_IsNull(value) ? std::string() : ArgString(ctx, value, &ok);
   if (!ok) {
     return JS_EXCEPTION;
   }
@@ -1213,13 +1211,22 @@ JSValue ElementSetInnerHTML(JSContext* ctx, JSValueConst this_val, JSValueConst 
   // nodes are later moved: flag them "already started" (HTML §4.12.1) so the
   // dynamic-insertion hook leaves them inert.
   impl->MarkScriptsAlreadyStarted(*fragment);
+  for (const dom::Node* child : fragment->ChildNodes()) {
+    if (target->WouldExceedMaximumTreeDepth(*child)) {
+      return ThrowDomException(ctx, "HierarchyRequestError", "innerHTML exceeds maximum DOM depth");
+    }
+  }
+  std::vector<dom::Node*> removed_nodes;
+  std::vector<dom::Node*> added_nodes;
   while (target->first_child() != nullptr) {
-    std::unique_ptr<dom::Node> removed = target->RemoveChild(target->first_child());
-    impl->TakeOwnership(removed.get(), std::move(removed));
+    removed_nodes.push_back(target->first_child());
+    impl->TakeOwnership(removed_nodes.back(), target->RemoveChild(removed_nodes.back()));
   }
   while (fragment->first_child() != nullptr) {
+    added_nodes.push_back(fragment->first_child());
     target->AppendChild(fragment->RemoveChild(fragment->first_child()));
   }
+  impl->RecordChildListMutation(target, std::move(added_nodes), std::move(removed_nodes));
   impl->MarkDomDirty(target);
   return JS_UNDEFINED;
 }
@@ -1311,12 +1318,19 @@ ElementInsertAdjacentHTML(JSContext* ctx, JSValueConst this_val, int argc, JSVal
   // insertAdjacentHTML is fragment parsing: its <script> children must never
   // execute, even if moved into the document later (HTML §4.12.1).
   for (auto& node : nodes) {
+    if (!parent->CanAcceptChild(*node)) {
+      return ThrowDomException(
+          ctx, "HierarchyRequestError", "insertAdjacentHTML exceeds maximum DOM depth");
+    }
     impl->MarkScriptsAlreadyStarted(*node);
   }
+  std::vector<dom::Node*> added_nodes;
   for (auto& node : nodes) {
+    added_nodes.push_back(node.get());
     parent->InsertBefore(std::move(node), reference);
   }
-  impl->MarkDomDirty(element);
+  impl->RecordChildListMutation(parent, std::move(added_nodes), {});
+  impl->MarkDomDirty(parent);
   return JS_UNDEFINED;
 }
 
@@ -1385,7 +1399,13 @@ ElementInsertAdjacentText(JSContext* ctx, JSValueConst this_val, int argc, JSVal
   }
   // The new Text node goes straight into the DOM: JS gets no reference to it, so
   // it needs no wrapper registry entry.
-  parent->InsertBefore(std::make_unique<dom::Text>(text), reference);
+  auto node = std::make_unique<dom::Text>(text);
+  dom::Node* added = node.get();
+  if (!parent->InsertBefore(std::move(node), reference)) {
+    return ThrowDomException(
+        ctx, "HierarchyRequestError", "insertAdjacentText exceeds maximum DOM depth");
+  }
+  impl->RecordChildListMutation(parent, {added}, {});
   impl->MarkDomDirty(parent);
   return JS_UNDEFINED;
 }
@@ -1496,8 +1516,8 @@ JSValue ElementSetAttribute(JSContext* ctx, JSValueConst this_val, int argc, JSV
   const std::string old_type = is_input ? html::InputTypeKeyword(*element) : std::string();
   const std::string old_value =
       is_input && name == "type" ? html::InputValue(*element) : std::string();
-  element->SetAttribute(name, value);
   impl->RecordAttributeMutation(element, name);
+  element->SetAttribute(name, value);
   // Media-loading attributes (src/srcset/...) only need the late-fetch pass;
   // style-only names take the scoped-restyle path; anything else can affect
   // geometry outside the cascade and takes the full restyle path.
@@ -1538,8 +1558,10 @@ JSValue ElementRemoveAttribute(JSContext* ctx, JSValueConst this_val, int argc, 
   const std::string old_type = is_input ? html::InputTypeKeyword(*element) : std::string();
   const std::string old_value =
       is_input && name == "type" ? html::InputValue(*element) : std::string();
-  element->RemoveAttribute(name);
+  if (!element->HasAttribute(name))
+    return JS_UNDEFINED;
   impl->RecordAttributeMutation(element, name);
+  element->RemoveAttribute(name);
   impl->MarkAttrDirty(element, name);
   if (is_input) {
     if (name == "value") {
@@ -1597,12 +1619,12 @@ JSValue ElementToggleAttribute(JSContext* ctx, JSValueConst this_val, int argc, 
   const std::string old_type = is_input ? html::InputTypeKeyword(*element) : std::string();
   const std::string old_value =
       is_input && name == "type" ? html::InputValue(*element) : std::string();
+  impl->RecordAttributeMutation(element, name);
   if (force) {
     element->SetAttribute(name, "");
   } else {
     element->RemoveAttribute(name);
   }
-  impl->RecordAttributeMutation(element, name);
   impl->MarkDomDirty(element);
   if (is_input && (name == "value" || name == "type")) {
     if (name == "value") {

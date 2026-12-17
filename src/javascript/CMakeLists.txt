@@ -20,6 +20,7 @@ add_library(neko_javascript
   src/binding/selection_binding.cpp
   src/binding/style_binding.cpp
   src/binding/event_binding.cpp
+  src/binding/mutation_observer_binding.cpp
   src/binding/event_target_binding.cpp
   src/binding/abort_binding.cpp
   src/binding/intersection_observer_binding.cpp

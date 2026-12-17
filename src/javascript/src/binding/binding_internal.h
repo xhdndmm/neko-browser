@@ -190,6 +190,8 @@ bool IsAncestorOf(const dom::Node* ancestor, const dom::Node* node);
 // Deep or shallow clone of a node (cloneNode).  Documents cannot be cloned.
 std::unique_ptr<dom::Node> CloneNodeImpl(const dom::Node& source, bool deep);
 
+void LogErrorToConsole(JSContext* ctx, JSValueConst text);
+
 // Throws a DOMException with the given WebIDL exception name (DOM spec §4.4,
 // WebIDL §3.5).  DOM tree operations report NotFoundError, HierarchyRequestError,
 // InvalidNodeTypeError, etc. rather than a plain TypeError.
@@ -1141,20 +1143,30 @@ struct Impl
     std::vector<dom::Node*> added_nodes;
     std::vector<dom::Node*> removed_nodes;
     std::string attribute_name;
+    std::optional<std::string> old_value = std::nullopt;
   };
-  struct MutationObserver
+  struct MutationOptions
   {
-    JSValue callback = JS_UNDEFINED;
-    JSValue self = JS_UNDEFINED;
     dom::Node* target = nullptr;
     bool child_list = false;
     bool attributes = false;
     bool character_data = false;
     bool subtree = false;
+    bool attribute_old_value = false;
+    bool character_data_old_value = false;
+    std::optional<std::unordered_set<std::string>> attribute_filter;
+  };
+  struct MutationObserver
+  {
+    JSValue callback = JS_UNDEFINED;
+    JSValue self = JS_UNDEFINED;
+    std::vector<MutationOptions> registrations;
     std::vector<MutationRecord> records;
+    // takeRecords() empties the queue but leaves the observer in the notify set.
+    bool pending = false;
   };
   std::vector<MutationObserver> mutation_observers;
-  bool delivering_mutation_observers = false;
+  bool mutation_job_queued = false;
   // Set while a selectionchange event is being dispatched.  The Selection API
   // queues the event as a task and coalesces changes; this synchronous
   // approximation (see selection_binding.cpp) uses the flag to keep a listener
@@ -1164,8 +1176,15 @@ struct Impl
   void RecordChildListMutation(dom::Node* target,
                                std::vector<dom::Node*> added,
                                std::vector<dom::Node*> removed);
-  void RecordAttributeMutation(dom::Node* target, std::string attribute_name);
+  // Call before the mutation. Only observers requesting the old value need a copy.
+  void RecordAttributeMutation(dom::Element* target, std::string_view attribute_name);
+  // Plain reflected attributes. nullopt removes, an empty string is a value.
+  void SetReflectedAttribute(dom::Element& element,
+                             std::string_view name,
+                             std::optional<std::string_view> value);
   void RecordCharacterDataMutation(dom::Node* target);
+  void QueueMutation(const MutationRecord& record,
+                     std::optional<std::string_view> old_value = std::nullopt);
   void DeliverMutationObservers();
 
   // Set whenever a JS DOM mutation runs (textContent/attribute/style/node

@@ -41,6 +41,27 @@ namespace neko::javascript {
 void DefineGeneratedPlatformBindingEncoderProto(JSContext* ctx, JSValue encoder_proto);
 void DefineGeneratedPlatformBindingDecoderProto(JSContext* ctx, JSValue decoder_proto);
 
+// Logs through the engine's own console binding (the same sink console.error
+// uses), so uncaught microtask errors show up exactly like console errors.
+void LogErrorToConsole(JSContext* ctx, JSValueConst text)
+{
+  JSValue global = JS_GetGlobalObject(ctx);
+  JSValue console = JS_GetPropertyStr(ctx, global, "console");
+  JSValue error_fn = JS_IsObject(console) ? JS_GetPropertyStr(ctx, console, "error") : JS_UNDEFINED;
+  if (JS_IsFunction(ctx, error_fn)) {
+    JSValue result = JS_Call(ctx, error_fn, console, 1, &text);
+    JS_FreeValue(ctx, result);
+  }
+  JS_FreeValue(ctx, error_fn);
+  JS_FreeValue(ctx, console);
+  JS_FreeValue(ctx, global);
+  // A page can replace console or throw from its error sink. Reporting a
+  // callback error must not poison the next callback in the same job.
+  if (JS_HasException(ctx)) {
+    JS_FreeValue(ctx, JS_GetException(ctx));
+  }
+}
+
 namespace {
 
 JSValue NewString(JSContext* ctx, std::string_view text)
@@ -413,22 +434,6 @@ JSValue Atob(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* 
 // ---------------------------------------------------------------------------
 // queueMicrotask
 // ---------------------------------------------------------------------------
-
-// Logs through the engine's own console binding (the same sink console.error
-// uses), so uncaught microtask errors show up exactly like console errors.
-void LogErrorToConsole(JSContext* ctx, JSValueConst text)
-{
-  JSValue global = JS_GetGlobalObject(ctx);
-  JSValue console = JS_GetPropertyStr(ctx, global, "console");
-  JSValue error_fn = JS_GetPropertyStr(ctx, console, "error");
-  if (JS_IsFunction(ctx, error_fn)) {
-    JSValue result = JS_Call(ctx, error_fn, console, 1, &text);
-    JS_FreeValue(ctx, result);
-  }
-  JS_FreeValue(ctx, error_fn);
-  JS_FreeValue(ctx, console);
-  JS_FreeValue(ctx, global);
-}
 
 JSValue MicrotaskJob(JSContext* ctx, int /*argc*/, JSValueConst* argv)
 {

@@ -193,8 +193,8 @@ void ReplaceRangeData(Impl& impl,
     return;
   }
   std::string updated = dom::ReplaceUtf16Range(*data, offset, offset + count, replacement);
-  SetCharacterData(node, updated);
   impl.RecordCharacterDataMutation(&node);
+  SetCharacterData(node, updated);
   impl.MarkDomDirty(&node);
 }
 
@@ -394,8 +394,8 @@ dom::Node* SplitTextNode(Impl& impl, dom::Text& text, std::size_t offset)
   } else {
     impl.TakeOwnership(raw, std::move(new_text));
   }
-  text.SetData(data.substr(0, byte_offset));
   impl.RecordCharacterDataMutation(&text);
+  text.SetData(data.substr(0, byte_offset));
   impl.MarkDomDirty(&text);
   return raw;
 }

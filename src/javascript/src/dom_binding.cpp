@@ -46,16 +46,12 @@ DomBinder::~DomBinder() = default;
 
 base::Result<ScriptValue> DomBinder::Evaluate(std::string_view source, std::string_view filename)
 {
-  const base::Result<ScriptValue> result = impl_->engine.Evaluate(source, filename);
-  impl_->DeliverMutationObservers();
-  return result;
+  return impl_->engine.Evaluate(source, filename);
 }
 
 base::Result<ScriptValue> DomBinder::EvaluateModule(std::string_view source, std::string_view url)
 {
-  const base::Result<ScriptValue> result = impl_->engine.EvaluateModule(source, url);
-  impl_->DeliverMutationObservers();
-  return result;
+  return impl_->engine.EvaluateModule(source, url);
 }
 
 void DomBinder::SetCurrentScript(dom::Element* element)

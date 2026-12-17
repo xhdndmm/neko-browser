@@ -84,6 +84,7 @@ JSValue StyleSetProperty(JSContext* ctx, JSValueConst this_val, int argc, JSValu
   if (!value.empty()) {
     decls.push_back(InlineDecl{name, value, false});
   }
+  ImplFor(ctx, this_val)->RecordAttributeMutation(element, "style");
   SetStyleAttr(*element, SerializeInlineStyle(decls));
   ImplFor(ctx, this_val)->MarkAttrDirty(element, "style");
   return JS_UNDEFINED;
@@ -134,6 +135,7 @@ JSValue StyleRemoveProperty(JSContext* ctx, JSValueConst this_val, int argc, JSV
                                return false;
                              }),
               decls.end());
+  ImplFor(ctx, this_val)->RecordAttributeMutation(element, "style");
   SetStyleAttr(*element, SerializeInlineStyle(decls));
   ImplFor(ctx, this_val)->MarkAttrDirty(element, "style");
   return JS_NewStringLen(ctx, removed.data(), removed.size());
@@ -180,6 +182,7 @@ JSValue StyleSetPropertyDirect(JSContext* ctx, JSValueConst this_val, JSValueCon
   if (!prop_value.empty()) {
     decls.push_back(InlineDecl{std::string(prop), prop_value, false});
   }
+  ImplFor(ctx, this_val)->RecordAttributeMutation(element, "style");
   SetStyleAttr(*element, SerializeInlineStyle(decls));
   ImplFor(ctx, this_val)->MarkAttrDirty(element, "style");
   return JS_UNDEFINED;

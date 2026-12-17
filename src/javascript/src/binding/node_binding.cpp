@@ -602,30 +602,28 @@ JSValue NodeSetTextContent(JSContext* ctx, JSValueConst this_val, JSValueConst v
   if (impl == nullptr || node == nullptr) {
     return JS_ThrowTypeError(ctx, "detached node");
   }
-  bool ok = false;
-  const std::string text = ArgString(ctx, value, &ok);
+  if (node->NodeValue() != nullptr) {
+    return CharacterDataSetData(ctx, this_val, value);
+  }
+  if (node->node_type() == dom::NodeType::kDocument ||
+      node->node_type() == dom::NodeType::kDocumentType)
+    return JS_UNDEFINED;
+  bool ok = true;
+  const std::string text = JS_IsNull(value) ? std::string() : ArgString(ctx, value, &ok);
   if (!ok) {
     return JS_EXCEPTION;
   }
-  // Per DOM spec, setting textContent on a Text or Comment node replaces its
-  // data; it must not create child nodes (which a Text/Comment cannot have).
-  if (node->node_type() == dom::NodeType::kText) {
-    static_cast<dom::Text*>(node)->SetData(text);
-    impl->MarkDomDirty(node);
-    return JS_UNDEFINED;
-  }
-  if (node->node_type() == dom::NodeType::kComment) {
-    static_cast<dom::Comment*>(node)->SetData(text);
-    impl->MarkDomDirty(node);
-    return JS_UNDEFINED;
-  }
+  std::vector<dom::Node*> removed_nodes;
   while (node->first_child() != nullptr) {
     std::unique_ptr<dom::Node> removed = node->RemoveChild(node->first_child());
-    impl->TakeOwnership(removed.get(), std::move(removed));
+    removed_nodes.push_back(removed.get());
+    impl->TakeOwnership(removed_nodes.back(), std::move(removed));
   }
-  if (!text.empty()) {
-    node->AppendChild(std::make_unique<dom::Text>(text));
+  std::vector<dom::Node*> added;
+  if (!text.empty() && node->AppendChild(std::make_unique<dom::Text>(text))) {
+    added.push_back(node->last_child());
   }
+  impl->RecordChildListMutation(node, std::move(added), std::move(removed_nodes));
   impl->MarkDomDirty(node);
   return JS_UNDEFINED;
 }
@@ -649,18 +647,7 @@ JSValue NodeSetNodeValue(JSContext* ctx, JSValueConst this_val, JSValueConst val
   if (node == nullptr) {
     return JS_ThrowTypeError(ctx, "detached node");
   }
-  bool ok = false;
-  const std::string text = ArgString(ctx, value, &ok);
-  if (!ok) {
-    return JS_EXCEPTION;
-  }
-  if (node->node_type() == dom::NodeType::kText) {
-    static_cast<dom::Text*>(node)->SetData(text);
-  } else if (node->node_type() == dom::NodeType::kComment) {
-    static_cast<dom::Comment*>(node)->SetData(text);
-  }
-  ImplFor(ctx, this_val)->MarkDomDirty(node);
-  return JS_UNDEFINED;
+  return node->NodeValue() == nullptr ? JS_UNDEFINED : CharacterDataSetData(ctx, this_val, value);
 }
 
 // CharacterData.data getter/setter (DOM spec §4.7): only Text and Comment
@@ -685,11 +672,11 @@ JSValue CharacterDataSetData(JSContext* ctx, JSValueConst this_val, JSValueConst
   if (node == nullptr) {
     return JS_ThrowTypeError(ctx, "detached node");
   }
-  bool ok = false;
-  const std::string text = ArgString(ctx, value, &ok);
-  if (!ok) {
+  bool ok = true;
+  const std::string text = JS_IsNull(value) ? std::string() : ArgString(ctx, value, &ok);
+  if (!ok)
     return JS_EXCEPTION;
-  }
+  ImplFor(ctx, this_val)->RecordCharacterDataMutation(node);
   if (node->node_type() == dom::NodeType::kText) {
     static_cast<dom::Text*>(node)->SetData(text);
   } else if (node->node_type() == dom::NodeType::kComment) {

@@ -195,6 +195,23 @@ element"）：页面通过 DOM API 插入的脚本现在会真正执行，而不
 globalThis` 全局互通/事件处理属性/CustomEvent/innerText/matchMedia/
 performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 
+### MutationObserver（Partial）
+
+按 [DOM §4.3](https://dom.spec.whatwg.org/#mutation-observers)，脚本线程在有匹配变更时
+排入一个 QuickJS 微任务。投递前按创建顺序保存待通知观察者的索引，在每个回调前
+取出该观察者的当前记录。这样，前一个回调可以取消后一个注册或继续修改 DOM，
+`takeRecords()` 清空记录也不会改变本轮通知顺序。回调抛错后继续通知其他观察者。
+
+`observe()` 支持在多个目标上注册，重复注册同一目标会更新选项。支持
+`subtree`、数组形式的 `attributeFilter`（最多 65,536 项）、属性及字符数据旧值。
+节点引用由 DOM 树或绑定层保留至文档释放。反射属性遵循
+[HTML 属性反射](https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#reflect)，
+例如 `title = ""` 保留空属性。`innerHTML` 替换会合并为一条子节点记录。
+
+现有限制包括未实现移除子树后的临时观察，属性命名空间和部分表单控件专用写入路径
+没有完整覆盖。观察者由页面持有至绑定销毁，`disconnect()` 清除注册和记录。
+回归入口为 `DomBinderTest.MutationObserver*`。
+
 ## 生命周期 / GC 注意点
 
 `DomBinder` 把 `window` 建成全局对象本身，因此页面在 `window`/全局上创建的
