@@ -4,9 +4,7 @@
     std::unique_ptr<LayoutBox> LayoutCell(
         dom::Element& element, float content_width, float cb_x, float cb_y, float cb_w, float cb_h)
     {
-      auto box = std::make_unique<LayoutBox>();
-      box->element = &element;
-      box->style = styles.StyleFor(element);
+      auto box = CreateElementBox(element);
       ResolveBoxEdges(*box, content_width);
       box->width = content_width + box->border_left + box->border_right + box->padding_left +
                    box->padding_right;
@@ -33,9 +31,7 @@
                                           float cb_w,
                                           float cb_h)
     {
-      auto table = std::make_unique<LayoutBox>();
-      table->element = &element;
-      table->style = styles.StyleFor(element);
+      auto table = CreateElementBox(element);
       ResolveBoxEdges(*table, containing_width);
 
       // Table width.  An explicit width is honored directly; with width:auto
@@ -291,9 +287,7 @@
         if (styles.StyleFor(child_el).display != style::Display::kTableCaption) {
           continue;
         }
-        caption_box = std::make_unique<LayoutBox>();
-        caption_box->element = &child_el;
-        caption_box->style = styles.StyleFor(child_el);
+        caption_box = CreateElementBox(child_el);
         ResolveBoxEdges(*caption_box, content_width);
         caption_box->width = content_width + caption_box->border_left + caption_box->border_right +
                              caption_box->padding_left + caption_box->padding_right;

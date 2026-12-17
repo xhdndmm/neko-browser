@@ -67,9 +67,7 @@ void CenterWithAutoMargins(LayoutBox& box, float containing_width)
 std::unique_ptr<LayoutBox>
 BuildInlineBlock(dom::Element& element, float containing_width, float percent_base_height = 0)
 {
-  auto box = std::make_unique<LayoutBox>();
-  box->element = &element;
-  box->style = styles.StyleFor(element);
+  auto box = CreateElementBox(element);
   // <button> is an inline-block per the UA sheet and reaches this builder
   // instead of BuildFormControl, so it is marked here.
   SetFormControlState(*box, ClassifyFormControl(element));
@@ -178,9 +176,7 @@ std::unique_ptr<LayoutBox> BuildFloat(dom::Element& element,
                                       float float_y,
                                       const std::vector<const LayoutBox*>& earlier_floats = {})
 {
-  auto box = std::make_unique<LayoutBox>();
-  box->element = &element;
-  box->style = styles.StyleFor(element);
+  auto box = CreateElementBox(element);
   ResolveBoxEdges(*box, containing_width);
 
   const bool replaced_media = IsReplacedElement(element.tag_name());
@@ -840,21 +836,10 @@ std::unique_ptr<LayoutBox> BuildBlock(dom::Element& element,
                                       const std::vector<const LayoutBox*>& parent_floats,
                                       float percent_base_h = 0)
 {
-  auto box = std::make_unique<LayoutBox>();
-  box->element = &element;
-  box->style = styles.StyleFor(element);
+  auto box = CreateElementBox(element);
   // A block-level <button> (display:block from author CSS) is still a
   // button widget, so it is marked here.
   SetFormControlState(*box, ClassifyFormControl(element));
-  // CSS background-image: carry the URL and resolve the decoded image
-  // through the ImageProvider (the browser fetches it keyed by element,
-  // the same mechanism as <img>).
-  if (box->style.background_image.has_value()) {
-    box->background_image_url = box->style.background_image.value();
-    if (images != nullptr) {
-      box->background_image = images->Find(element);
-    }
-  }
   ResolveBoxEdges(*box, containing_width);
 
   // A <summary> that is the disclosure control of a <details> reserves a
@@ -1091,9 +1076,7 @@ std::unique_ptr<LayoutBox> BuildAbsolute(dom::Element& element,
                                          float static_y,
                                          const std::vector<const LayoutBox*>& parent_floats)
 {
-  auto box = std::make_unique<LayoutBox>();
-  box->element = &element;
-  box->style = styles.StyleFor(element);
+  auto box = CreateElementBox(element);
   // position: fixed anchors to the initial containing block (the
   // viewport), not to the positioned ancestor (CSS 2.2 §10.1): insets,
   // percentage resolutions and the auto-inset pin below all resolve

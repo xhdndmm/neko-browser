@@ -68,9 +68,7 @@
         return nullptr;
       }
 
-      auto box = std::make_unique<LayoutBox>();
-      box->element = &element;
-      box->style = styles.StyleFor(element);
+      auto box = CreateElementBox(element);
       ResolveBoxEdges(*box, containing_width);
       SetFormControlState(*box, kind);
 

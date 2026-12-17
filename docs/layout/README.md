@@ -5,6 +5,8 @@
 ## 已实现
 
 - 独立 Layout Tree（与 DOM 分离），绝对视口坐标
+- 创建元素布局盒时绑定已解码的 CSS 背景，包含固定定位盒和 Flex 子项。
+  重新布局后仍可绘制背景，像素验证见 `PageTest.FixedAndFlexBoxesPaintDecodedBackgrounds`。
 - 盒模型（margin/border/padding，百分比按包含块宽度解析）
 - 按 [CSS 2.2 §10.4](https://www.w3.org/TR/CSS22/visudet.html#min-max-widths)
   在替换元素尺寸计算中处理最小和最大尺寸。已有固有比例的图片受

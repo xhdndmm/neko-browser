@@ -1089,6 +1089,29 @@ image::Image SolidImage(int w, int h, uint8_t r, uint8_t g, uint8_t b)
   return img;
 }
 
+TEST(PageTest, FixedAndFlexBoxesPaintDecodedBackgrounds)
+{
+  Page page;
+  ASSERT_TRUE(page.LoadHtml(R"HTML(
+    <style>
+      body {margin:0;display:flex}
+      #wall {position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:-1;
+             background-image:url(wall.png);background-repeat:no-repeat}
+      #card {width:40px;height:30px;background-image:url(card.png)}
+    </style><div id="wall"></div><div id="card"></div>)HTML")
+                  .has_value());
+  auto* wall = dom::QuerySelector(*page.document(), "#wall");
+  auto* card = dom::QuerySelector(*page.document(), "#card");
+  ASSERT_NE(wall, nullptr);
+  ASSERT_NE(card, nullptr);
+  page.SetElementImage(*wall, SolidImage(4, 3, 10, 20, 30));
+  page.SetElementImage(*card, SolidImage(2, 2, 70, 80, 90));
+  page.Layout(200, 150);
+  const auto raster = page.Rasterize(200, 150);
+  EXPECT_EQ(raster.pixels()[(100 * 200 + 100) * 4], 10);
+  EXPECT_EQ(raster.pixels()[(10 * 200 + 10) * 4], 70);
+}
+
 // A 3-frame 2x1 video strip whose frames are solid shades of red.
 renderer::Page::VideoStrip MakeTestVideoStrip()
 {

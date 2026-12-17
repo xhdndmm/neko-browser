@@ -13,9 +13,7 @@
                                              float cb_w,
                                              float cb_h)
     {
-      auto box = std::make_unique<LayoutBox>();
-      box->element = &element;
-      box->style = styles.StyleFor(element);
+      auto box = CreateElementBox(element);
       ResolveBoxEdges(*box, containing_width);
 
       const bool replaced_media = IsReplacedElement(element.tag_name());
