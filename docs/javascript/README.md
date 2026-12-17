@@ -200,6 +200,15 @@ element"）：页面通过 DOM API 插入的脚本现在会真正执行，而不
 globalThis` 全局互通/事件处理属性/CustomEvent/innerText/matchMedia/
 performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 
+### 结构化克隆（Partial）
+
+[`structuredClone`](https://html.spec.whatwg.org/multipage/structured-data.html#structuredserializeinternal)
+在所属脚本线程内复制对象图。循环和重复引用在新图中保持身份，普通对象只枚举自有可枚举
+字符串键。保留稀疏数组长度、BigInt、Date、ArrayBuffer、DataView 和类型数组的视图关系。
+按原生类型识别缓冲区，绝不通过页面的 `constructor` 创建副本。
+单次克隆的对象嵌套上限为 128 层，对象数上限为 65,536。超限、不可克隆值和失效视图抛出
+`DataCloneError`，普通属性 getter 自身的异常原样传播。
+
 ### 同文档导航（Partial）
 
 `pushState` 和 `replaceState` 按 [HTML 的地址重写规则](https://html.spec.whatwg.org/multipage/nav-history-apis.html#can-have-its-url-rewritten)

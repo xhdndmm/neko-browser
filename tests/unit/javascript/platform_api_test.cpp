@@ -173,6 +173,59 @@ TEST_F(PlatformApiTest, StructuredCloneReleasesThePartialCloneWhenCloningFails)
                        "})()"));
 }
 
+TEST_F(PlatformApiTest, StructuredClonePreservesViewsAndAliasesWithoutReadingConstructors)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const buffer = new ArrayBuffer(24);
+    const values = new Uint32Array(buffer, 4, 3);
+    const view = new DataView(buffer, 8, 8);
+    values[1] = 42;
+    Object.defineProperty(values, 'constructor', {get(){ throw new Error("unreachable"); }});
+    const copy = structuredClone({values, view, buffer, again: values, count: 1234567890123456789n});
+    copy.values[0] = 7;
+    return [copy.values instanceof Uint32Array, copy.values.length, copy.values.byteOffset,
+            copy.values[1], copy.values === copy.again, copy.values.buffer === copy.buffer,
+            copy.view instanceof DataView, copy.view.buffer === copy.buffer,
+            copy.view.byteOffset, copy.view.byteLength, copy.buffer !== buffer,
+            values[0], copy.count].join('|');
+  })())JS"),
+            "true|3|4|42|true|true|true|true|8|8|true|0|1234567890123456789");
+}
+
+TEST_F(PlatformApiTest, StructuredCloneUsesOwnEnumerableStringsAndOrdinaryPrototypes)
+{
+  EXPECT_TRUE(EvalBool(R"JS((() => {
+    const data = Object.create({ignored: true});
+    const sparse = new Array(8);
+    sparse[2] = data;
+    Object.defineProperty(data, 'constructor', {get(){throw 'not enumerable';}});
+    Object.defineProperty(data, '__proto__', {value:'text', enumerable:true});
+    data[Symbol('ignored')] = Symbol();
+    let reads = 0;
+    Object.defineProperty(data, 'first', {enumerable:true, get(){reads++; delete data.last; return sparse;}});
+    data.last = 1;
+    const copy = structuredClone(data);
+    return Object.getPrototypeOf(copy) === Object.prototype && !('ignored' in copy) &&
+      reads === 1 && !Object.hasOwn(copy,'last') && copy.__proto__ === 'text' &&
+      copy.first.length === 8 && !(0 in copy.first) && copy.first[2] === copy;
+  })())JS"));
+}
+
+TEST_F(PlatformApiTest, StructuredCloneRejectsUnserializableValuesAndExcessiveDepth)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const errors = [];
+    let root = {};
+    for(let i = 0; i < 350; ++i) root = {child:root};
+    for (const value of [Symbol('x'), () => 1, new WeakSet(), new Proxy({}, {}),
+                         document.body, Promise.resolve(1), root]) {
+      try { structuredClone({value}); } catch(e) { errors.push(e.name); }
+    }
+    return [errors.length,errors.every(e => e === 'DataCloneError'),structuredClone({n:3}).n].join('|');
+  })())JS"),
+            "7|true|3");
+}
+
 TEST_F(PlatformApiTest, StructuredCloneDeepCopiesValues)
 {
   // Nested objects/arrays are independent copies.

@@ -38,6 +38,7 @@ add_library(neko_javascript
   src/binding/message_channel_binding.cpp
   src/binding/websocket_binding.cpp
   src/binding/platform_binding.cpp
+  src/binding/structured_clone.cpp
 )
 add_library(neko::javascript ALIAS neko_javascript)
 

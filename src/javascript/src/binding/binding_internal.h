@@ -738,8 +738,10 @@ void EnsureUrlSearchParamsClassRegistered(JSRuntime* rt);
 void ForgetUrlSearchParamsRuntime(JSRuntime* rt);
 
 // platform_binding.cpp — TextEncoder/TextDecoder, atob/btoa, queueMicrotask,
-// structuredClone, reportError and CSS (escape/supports).
+// reportError and CSS (escape/supports).
 void DefinePlatformGlobals(JSContext* ctx);
+void InstallStructuredClone(Impl& impl, JSValue global);
+JSValue CloneScriptValue(Impl& impl, JSValueConst value);
 void ForgetPlatformRuntime(JSRuntime* rt);
 void InstallUrlSearchParamsGlobal(JSContext* ctx, JSValue global);
 void InstallUrlGlobal(JSContext* ctx, JSValue global);
@@ -970,6 +972,8 @@ struct Impl
   JSValue css_style_sheet_proto = JS_UNDEFINED;
   JSValue css_rule_proto = JS_UNDEFINED;
   JSValue window = JS_UNDEFINED;
+  // Private built-ins captured before scripts can replace constructors and accessors.
+  JSValue clone_intrinsics = JS_UNDEFINED;
 
   struct MessagePortTask
   {
