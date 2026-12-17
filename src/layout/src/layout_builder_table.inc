@@ -6,8 +6,8 @@
     {
       auto box = CreateElementBox(element);
       ResolveBoxEdges(*box, column_width);
-      const float extras = box->border_left + box->border_right + box->padding_left +
-                           box->padding_right;
+      const float extras =
+          box->border_left + box->border_right + box->padding_left + box->padding_right;
       box->width = std::max(extras, column_width);
       const float avail_width = box->width - extras;
       std::vector<AbsoluteChild> absolute_children;
