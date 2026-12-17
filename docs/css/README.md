@@ -5,7 +5,11 @@
 ## 已实现
 
 - tokenizer（ident/at-keyword/hash/数字/尺寸/百分比/字符串/标点/注释）
-- parser：样式表（限定规则 + @media 嵌套）、声明块、!important
+- parser 支持样式表（限定规则和 @media 嵌套）、声明块和 !important。
+  按 [CSS Syntax 的声明解析步骤](https://drafts.csswg.org/css-syntax-3/#consume-declaration)
+  区分顶层与括号内的分隔符，仅将末尾、顶层的 `!important`（忽略 ASCII 大小写）视为优先级。
+  `ParseSingleProperty` 为 CSSOM 单次写入校验一个属性和一个值，拒绝夹带其他声明或优先级。
+  具体属性的取值语法仍由级联处理，尚未实现全部 CSS 语法错误恢复。
 - 选择器（实现位于 `neko::dom`，`querySelector` 与级联共用）：type/id/class/属性（全部操作符）/伪类(:first-child/:last-child/
   :nth-child/**:nth-of-type/:first-of-type/:last-of-type**/:root/:not(simple-selector))
   + 组合器（后代/子/相邻/后续兄弟），特异性计算；类型伪类按同类元素兄弟
