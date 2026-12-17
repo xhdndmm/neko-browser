@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <quickjs.h>
+#include <string>
 #include <unordered_map>
 
 namespace neko::javascript {
@@ -27,6 +28,35 @@ JSValue GetBuiltinGetter(JSContext* ctx, JSValueConst prototype, const char* nam
   JS_FreeValue(ctx, desc.value);
   JS_FreeValue(ctx, desc.setter);
   return desc.getter;
+}
+
+constexpr std::pair<const char*, char> kRegExpFlags[] = {{"hasIndices", 'd'},
+                                                         {"global", 'g'},
+                                                         {"ignoreCase", 'i'},
+                                                         {"multiline", 'm'},
+                                                         {"dotAll", 's'},
+                                                         {"unicode", 'u'},
+                                                         {"unicodeSets", 'v'},
+                                                         {"sticky", 'y'}};
+
+// The intrinsic forEach supplies (value, key). Snapshot references before
+// cloning any keys or values, whose getters can change the collection.
+JSValue
+SaveEntry(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int map, JSValueConst* data)
+{
+  int64_t length = 0;
+  if (argc < 2 || JS_GetLength(ctx, data[0], &length) < 0)
+    return JS_EXCEPTION;
+  if (length >= (map ? 131072 : 65536))
+    return CloneError(ctx, "too many collection entries");
+  for (int i = map; i >= 0; --i)
+    if (JS_DefinePropertyValueUint32(ctx,
+                                     data[0],
+                                     static_cast<uint32_t>(length++),
+                                     JS_DupValue(ctx, argv[i]),
+                                     JS_PROP_C_W_E | JS_PROP_THROW) < 0)
+      return JS_EXCEPTION;
+  return JS_UNDEFINED;
 }
 
 class CloneContext
@@ -57,6 +87,8 @@ public:
       return CloneError(ctx, "structured clone exceeds the graph limit");
     if (JS_IsArray(source) || JS_GetClassID(source) == JS_GetClassID(builtins))
       return CloneProperties(source, depth);
+    if (JS_IsMap(source) || JS_IsSet(source))
+      return CloneCollection(source, depth);
     LocalValue copy(ctx, CloneBuiltin(source, depth));
     if (copy.failed())
       return JS_EXCEPTION;
@@ -98,6 +130,8 @@ private:
 
   JSValue CloneBuiltin(JSValueConst source, unsigned depth)
   {
+    if (JS_IsRegExp(source))
+      return CloneRegExp(source);
     if (JS_IsDate(source)) {
       LocalValue time(ctx, Read("getTime", source));
       double millis = 0;
@@ -144,6 +178,70 @@ private:
       return JS_NewTypedArray(ctx, 3, args, static_cast<JSTypedArrayEnum>(type));
     }
     return CloneError(ctx);
+  }
+
+  JSValue CloneRegExp(JSValueConst source) const
+  {
+    LocalValue pattern(ctx, Read("source", source));
+    if (pattern.failed())
+      return JS_EXCEPTION;
+    // RegExp.prototype.flags itself looks up properties on the receiver.
+    std::string flags;
+    for (const auto& [key, letter] : kRegExpFlags) {
+      LocalValue getter(ctx, JS_GetPropertyStr(ctx, builtins, key));
+      if (JS_IsUndefined(getter.get()))
+        continue; // Flags not provided by this QuickJS build.
+      LocalValue enabled(ctx, JS_Call(ctx, getter.get(), source, 0, nullptr));
+      if (enabled.failed())
+        return JS_EXCEPTION;
+      if (JS_ToBool(ctx, enabled.get()))
+        flags.push_back(letter);
+    }
+    LocalValue constructor(ctx, JS_GetPropertyStr(ctx, builtins, "RegExp"));
+    LocalValue options(ctx, JS_NewStringLen(ctx, flags.data(), flags.size()));
+    if (options.failed())
+      return JS_EXCEPTION;
+    JSValue args[] = {pattern.get(), options.get()};
+    return JS_CallConstructor(ctx, constructor.get(), 2, args);
+  }
+
+  JSValue CloneCollection(JSValueConst source, unsigned depth)
+  {
+    const bool map = JS_IsMap(source);
+    LocalValue constructor(ctx, JS_GetPropertyStr(ctx, builtins, map ? "Map" : "Set"));
+    LocalValue copy(ctx, JS_CallConstructor(ctx, constructor.get(), 0, nullptr));
+    if (copy.failed())
+      return JS_EXCEPTION;
+    Remember(source, copy.get());
+    LocalValue entries(ctx, JS_NewArray(ctx));
+    if (entries.failed())
+      return JS_EXCEPTION;
+    JSValue data = entries.get();
+    LocalValue callback(ctx, JS_NewCFunctionData(ctx, SaveEntry, 2, map ? 1 : 0, 1, &data));
+    if (callback.failed())
+      return JS_EXCEPTION;
+    JSValue argument = callback.get();
+    LocalValue for_each(ctx, JS_GetPropertyStr(ctx, builtins, map ? "mapForEach" : "setForEach"));
+    LocalValue result(ctx, JS_Call(ctx, for_each.get(), source, 1, &argument));
+    int64_t length = 0;
+    if (result.failed() || JS_GetLength(ctx, entries.get(), &length) < 0)
+      return JS_EXCEPTION;
+    LocalValue insert(ctx, JS_GetPropertyStr(ctx, builtins, map ? "set" : "add"));
+    for (uint32_t i = 0; i < static_cast<uint32_t>(length);) {
+      LocalValue key(ctx, JS_GetPropertyUint32(ctx, entries.get(), i++));
+      LocalValue cloned_key(ctx, Clone(key.get(), depth + 1));
+      if (cloned_key.failed())
+        return JS_EXCEPTION;
+      LocalValue value(ctx, map ? JS_GetPropertyUint32(ctx, entries.get(), i++) : JS_UNDEFINED);
+      LocalValue cloned_value(ctx, Clone(value.get(), depth + 1));
+      if (cloned_value.failed())
+        return JS_EXCEPTION;
+      JSValue args[] = {cloned_key.get(), cloned_value.get()};
+      LocalValue inserted(ctx, JS_Call(ctx, insert.get(), copy.get(), map ? 2 : 1, args));
+      if (inserted.failed())
+        return JS_EXCEPTION;
+    }
+    return copy.release();
   }
 
   JSValue CloneProperties(JSValueConst source, unsigned depth)
@@ -222,6 +320,26 @@ void InstallStructuredClone(Impl& impl, JSValue global)
   for (const auto* key : {"buffer", "byteOffset", "byteLength"})
     JS_SetPropertyStr(ctx, builtins, key, GetBuiltinGetter(ctx, view_proto.get(), key));
   JS_SetPropertyStr(ctx, builtins, "DataView", view.release());
+  LocalValue regexp(ctx, JS_GetPropertyStr(ctx, global, "RegExp"));
+  LocalValue regexp_prototype(ctx, JS_GetPropertyStr(ctx, regexp.get(), "prototype"));
+  JS_SetPropertyStr(
+      ctx, builtins, "source", GetBuiltinGetter(ctx, regexp_prototype.get(), "source"));
+  for (const auto& flag : kRegExpFlags)
+    JS_SetPropertyStr(
+        ctx, builtins, flag.first, GetBuiltinGetter(ctx, regexp_prototype.get(), flag.first));
+  JS_SetPropertyStr(ctx, builtins, "RegExp", regexp.release());
+  for (const bool map : {true, false}) {
+    const char* name = map ? "Map" : "Set";
+    LocalValue ctor(ctx, JS_GetPropertyStr(ctx, global, name));
+    LocalValue prototype(ctx, JS_GetPropertyStr(ctx, ctor.get(), "prototype"));
+    JS_SetPropertyStr(ctx, builtins, name, ctor.release());
+    JS_SetPropertyStr(ctx,
+                      builtins,
+                      map ? "mapForEach" : "setForEach",
+                      JS_GetPropertyStr(ctx, prototype.get(), "forEach"));
+    const char* insert = map ? "set" : "add";
+    JS_SetPropertyStr(ctx, builtins, insert, JS_GetPropertyStr(ctx, prototype.get(), insert));
+  }
   JS_SetPropertyStr(
       ctx, global, "structuredClone", JS_NewCFunction(ctx, StructuredClone, "structuredClone", 1));
 }

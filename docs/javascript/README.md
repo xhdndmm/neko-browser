@@ -205,8 +205,9 @@ performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 [`structuredClone`](https://html.spec.whatwg.org/multipage/structured-data.html#structuredserializeinternal)
 在所属脚本线程内复制对象图。循环和重复引用在新图中保持身份，普通对象只枚举自有可枚举
 字符串键。保留稀疏数组长度、BigInt、Date、ArrayBuffer、DataView 和类型数组的视图关系。
-按原生类型识别缓冲区，绝不通过页面的 `constructor` 创建副本。
-单次克隆的对象嵌套上限为 128 层，对象数上限为 65,536。超限、不可克隆值和失效视图抛出
+Map 和 Set 在进入键值 getter 前先保存条目顺序。RegExp 保存模式和标志并重置 `lastIndex`。
+按原生类型识别缓冲区，不调用页面自定义的 `constructor`。
+单次克隆的对象嵌套上限为 128 层，对象数和单个集合的条目上限均为 65,536。超限、不可克隆值和失效视图抛出
 `DataCloneError`，普通属性 getter 自身的异常原样传播。
 
 ### 同文档导航（Partial）

@@ -226,6 +226,39 @@ TEST_F(PlatformApiTest, StructuredCloneRejectsUnserializableValuesAndExcessiveDe
             "7|true|3");
 }
 
+TEST_F(PlatformApiTest, StructuredClonePreservesMapSetCyclesAndSnapshotsEntriesBeforeGetters)
+{
+  EXPECT_TRUE(EvalBool(R"JS((() => {
+    const key = {name:'item'};
+    const table = new Map();
+    const values = new Set([key,table]);
+    table.set(key,values);
+    table.set(table, {get mutate(){table.clear();return true;}});
+    table.set('last',key);
+    const copy = structuredClone({table,values,key});
+    return copy.table instanceof Map && copy.values instanceof Set && copy.table.size === 3 &&
+      copy.table.get(copy.key) === copy.values && copy.table.get(copy.table).mutate &&
+      copy.values.has(copy.key) && copy.values.has(copy.table) && !copy.values.has(key) &&
+      copy.table.get('last') === copy.key && table.size === 0;
+  })())JS"));
+}
+
+TEST_F(PlatformApiTest, StructuredCloneUsesIntrinsicCollectionAndRegExpOperations)
+{
+  EXPECT_EQ(EvalString(R"JS((() => {
+    const map = new Map([[1,2]]);
+    const re = /[a-c]+\/x/gi;
+    re.lastIndex = 3;
+    Object.defineProperty(re, 'source', {get(){throw new Error('source');}});
+    Object.defineProperty(re, 'global', {get(){throw new Error('global');}});
+    Map.prototype.forEach = Map.prototype.set = () => {throw new Error('method');};
+    const copy = structuredClone({re,map,other:re});
+    return [copy.map.get(1), copy.re instanceof RegExp, copy.re.flags, copy.re.lastIndex,
+            copy.re !== re, copy.re === copy.other,copy.re.test('AB/x')].join('|');
+  })())JS"),
+            "2|true|gi|0|true|true|true");
+}
+
 TEST_F(PlatformApiTest, StructuredCloneDeepCopiesValues)
 {
   // Nested objects/arrays are independent copies.
@@ -260,7 +293,7 @@ TEST_F(PlatformApiTest, StructuredCloneDeepCopiesValues)
   // Non-cloneable values throw a DataCloneError.
   EXPECT_TRUE(EvalBool("(function(){ try { structuredClone(function () {}); }"
                        " catch (e) { return e.name === 'DataCloneError'; } return false; })()"));
-  EXPECT_TRUE(EvalBool("(function(){ try { structuredClone(new Map()); }"
+  EXPECT_TRUE(EvalBool("(function(){ try { structuredClone(new Map([[1, Symbol()]])); }"
                        " catch (e) { return e.name === 'DataCloneError'; } return false; })()"));
 }
 
