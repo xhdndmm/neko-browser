@@ -815,8 +815,6 @@ dom::Element* FindUsernameInput(const std::vector<dom::Element*>& inputs, dom::E
   return best;
 }
 
-thread_local int NavigationDepthGuard::depth_ = 0;
-
 // True when |bytes| begin with '<' (after optional whitespace/BOM), which we
 // take as a hint for HTML content when no Content-Type was provided.
 bool LooksLikeHtml(std::string_view bytes)

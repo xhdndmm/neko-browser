@@ -3490,6 +3490,40 @@ TEST(BrowserControllerTest, PageScriptLocationHrefNavigates)
   EXPECT_EQ(fetch.RequestCount(), 2u);
 }
 
+TEST(BrowserControllerTest, NavigationLoopStopsAndTheNextNavigationStartsFresh)
+{
+  TempProfile tp;
+  FakeFetcher fetch;
+  fetch.Add("http://example.com/a",
+            FakeFetcher::Route{200,
+                               {{"content-type", "text/html"}},
+                               "<script>location.href='http://example.com/b'</script>"});
+  fetch.Add("http://example.com/b",
+            FakeFetcher::Route{200,
+                               {{"content-type", "text/html"}},
+                               "<script>location.href='http://example.com/a'</script>"});
+  fetch.Add("http://example.com/done",
+            FakeFetcher::Route{200, {{"content-type", "text/html"}}, "<title>Done</title>"});
+
+  BrowserController controller(tp.path(), std::ref(fetch));
+  controller.NewTab();
+  // A single successful fetch wouldn't catch a depth counter left at one
+  // after the rejected hop. Each new chain must get the full 20 requests.
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const auto before = fetch.RequestCount();
+    ASSERT_TRUE(controller.NavigateActive("http://example.com/a").has_value());
+    EXPECT_EQ(fetch.RequestCount() - before, 20u);
+    const auto snapshot = controller.SnapshotActiveTab();
+    EXPECT_EQ(snapshot.content_type, ContentType::kError);
+    ASSERT_NE(snapshot.error, nullptr);
+    EXPECT_EQ(*snapshot.error, "navigation loop detected");
+  }
+
+  ASSERT_TRUE(controller.NavigateActive("http://example.com/done").has_value());
+  EXPECT_EQ(fetch.RequestCount(), 41u);
+  EXPECT_EQ(controller.SnapshotActiveTab().title, "Done");
+}
+
 // location.reload() from a script reloads the current page.
 TEST(BrowserControllerTest, PageScriptLocationReloadRefetches)
 {

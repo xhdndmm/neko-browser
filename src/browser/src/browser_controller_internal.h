@@ -105,7 +105,9 @@ public:
 
 private:
   int limit_;
-  static thread_local int depth_;
+  // Keep the constant initializer visible at each access. In particular,
+  // navigation must not depend on a TLS initializer in another object file.
+  inline static thread_local constinit int depth_ = 0;
 };
 
 // Returns the allocator's free pages to the OS when the enclosing operation
