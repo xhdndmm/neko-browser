@@ -565,8 +565,8 @@ void LayoutLines(std::vector<InlineItem>& items,
     desc = run.font_size * 0.2f;
   };
 
-  auto flush_line = [&]() {
-    if (line.runs.empty() && line.boxes.empty() && line.height <= 0) {
+  auto flush_line = [&](bool forced = false) {
+    if (!forced && line.runs.empty() && line.boxes.empty() && line.height <= 0) {
       // Nothing to emit: no content and no height (e.g. leading whitespace).
       return;
     }
@@ -759,12 +759,9 @@ void LayoutLines(std::vector<InlineItem>& items,
   for (InlineItem& item : items) {
     const style::ComputedStyle& style = *item.style;
     if (item.line_break) {
-      // <br>: end the current line (content or a previous empty break line),
-      // then start a new empty line that carries the break's line height.
-      if (!line.runs.empty() || line.height > 0) {
-        flush_line();
-      }
-      line.height = std::max(line.height, style.line_height);
+      // A forced break belongs to the line it terminates, even an empty
+      // one. A final break does not create another line after it.
+      flush_line(/*forced=*/true);
       continue;
     }
     if (item.atomic) {
@@ -853,11 +850,11 @@ void LayoutLines(std::vector<InlineItem>& items,
       if (IsWordBreak(text[start])) {
         // A preserved newline is a forced break (CRLF counts once).
         if (preserves_newlines && (text[start] == '\n' || text[start] == '\r')) {
-          ++start;
-          if (start < text.size() && text[start] == '\n') {
+          const char newline = text[start++];
+          if (newline == '\r' && start < text.size() && text[start] == '\n') {
             ++start;
           }
-          flush_line();
+          flush_line(/*forced=*/true);
           continue;
         }
         const std::size_t whitespace_start = start;

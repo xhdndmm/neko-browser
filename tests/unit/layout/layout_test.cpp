@@ -773,6 +773,49 @@ TEST(LayoutTest, ConsecutiveBrProduceEmptyLines)
   EXPECT_GT(p->height, p->lines[0].height + p->lines[1].height);
 }
 
+TEST(LayoutTest, LeadingBrEndsAnEmptyLine)
+{
+  Page page = Build("<body><div style='line-height:24px'><br>text</div></body>");
+  const auto* box = FindBox(*page.root, "div", *page.doc);
+  ASSERT_NE(box, nullptr);
+  ASSERT_EQ(box->lines.size(), 2u);
+  EXPECT_TRUE(box->lines.front().runs.empty());
+  EXPECT_FLOAT_EQ(box->lines.front().height, 24.0f);
+  ASSERT_EQ(box->lines.back().runs.size(), 1u);
+  EXPECT_GE(box->lines.back().runs.front().y, box->y + 24.0f);
+}
+
+TEST(LayoutTest, TrailingBrEndsTheCurrentLineWithoutAddingAnother)
+{
+  Page page = Build("<body><div><img width=48 height=32><br><br></div><p>text<br></p></body>");
+  const auto* box = FindBox(*page.root, "div", *page.doc);
+  ASSERT_NE(box, nullptr);
+  ASSERT_EQ(box->lines.size(), 2u);
+  EXPECT_EQ(box->lines.front().boxes.size(), 1u);
+  EXPECT_TRUE(box->lines.back().boxes.empty());
+  EXPECT_FLOAT_EQ(box->height, box->lines.front().height + box->lines.back().height);
+  const auto* text = FindBox(*page.root, "p", *page.doc);
+  ASSERT_NE(text, nullptr);
+  EXPECT_EQ(text->lines.size(), 1u);
+}
+
+TEST(LayoutTest, PreservedNewlinesKeepBlankLinesAndEndAtTheLastBreak)
+{
+  for (const std::string mode : {"pre", "pre-wrap", "pre-line"}) {
+    SCOPED_TRACE(mode);
+    Page page =
+        Build("<body><div style='white-space:" + mode + "'>\nfirst\n\nlast\r\n</div></body>");
+    const auto* box = FindBox(*page.root, "div", *page.doc);
+    ASSERT_NE(box, nullptr);
+    ASSERT_EQ(box->lines.size(), 4u);
+    EXPECT_TRUE(box->lines[0].runs.empty());
+    EXPECT_TRUE(box->lines[2].runs.empty());
+    EXPECT_GT(box->lines[2].height, 0.0f);
+    ASSERT_EQ(box->lines[3].runs.size(), 1u);
+    EXPECT_EQ(box->lines[3].runs.front().text, "last");
+  }
+}
+
 TEST(LayoutTest, BrInsideInlineElement)
 {
   // <br> nested in an inline element still breaks the line.
