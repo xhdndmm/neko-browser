@@ -1,4 +1,6 @@
 #include "neko/dom/query.h"
+#include "neko/html/form_validation.h"
+#include "neko/html/input_value.h"
 #include "neko/html/parser.h"
 
 #include <gtest/gtest.h>
@@ -26,6 +28,52 @@ std::string_view ParentTag(const dom::Element* element)
     return "<none>";
   }
   return static_cast<const dom::Element*>(parent)->tag_name();
+}
+
+TEST(HtmlTest, NumberConstraintsParseSignedDecimalsAndExponents)
+{
+  auto doc = ParseDoc("<input type=number min='+.5' max='2.' step='2.5e-1' value='1.25'>");
+  auto* input = dom::QuerySelector(*doc, "input");
+  ASSERT_NE(input, nullptr);
+  EXPECT_TRUE(ValidateControl(*input).state.valid);
+  SetInputValue(*input, "-1e-1");
+  EXPECT_TRUE(ValidateControl(*input).state.range_underflow);
+  SetInputValue(*input, "3E+0");
+  EXPECT_TRUE(ValidateControl(*input).state.range_overflow);
+  SetInputValue(*input, ".6");
+  EXPECT_TRUE(ValidateControl(*input).state.step_mismatch);
+  // Number-state value sanitization uses the stricter HTML authoring grammar.
+  EXPECT_TRUE(SanitizeInputValue(*input, "+.5").empty());
+  EXPECT_TRUE(SanitizeInputValue(*input, "2.").empty());
+}
+
+TEST(HtmlTest, InvalidNumberLimitsAreIgnoredAsAWhole)
+{
+  auto doc = ParseDoc("<input type=number value=1 step=any>");
+  auto* input = dom::QuerySelector(*doc, "input");
+  ASSERT_NE(input, nullptr);
+  for (const auto* text : {"+-2", " 0", "0 ", "0x0", "0e+", "0tail", "0,5", "-1e999", "-inf"}) {
+    SCOPED_TRACE(text);
+    input->SetAttribute("max", text);
+    EXPECT_TRUE(ValidateControl(*input).state.valid);
+  }
+}
+
+TEST(HtmlTest, NumberSanitizationAndValidationAgreeOnDecimalUnderflow)
+{
+  auto doc = ParseDoc("<input type=number min=1 step=any required>");
+  auto* input = dom::QuerySelector(*doc, "input");
+  ASSERT_NE(input, nullptr);
+  for (const auto* text : {"1e-310", "1e-9999"}) {
+    SCOPED_TRACE(text);
+    SetInputValue(*input, text);
+    EXPECT_EQ(InputValue(*input), text);
+    const auto state = ValidateControl(*input).state;
+    EXPECT_TRUE(state.range_underflow);
+    EXPECT_FALSE(state.bad_input);
+  }
+  SetInputValue(*input, "1e9999");
+  EXPECT_TRUE(ValidateControl(*input).state.value_missing);
 }
 
 TEST(HtmlTest, FullDocumentStructure)
