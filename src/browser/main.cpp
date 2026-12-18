@@ -653,10 +653,10 @@ void DumpLayoutBox(const neko::layout::LayoutBox& box, int depth)
                depth * 2,
                "",
                label.c_str(),
-               box.x,
-               box.y,
-               box.width,
-               box.height,
+               static_cast<double>(box.x),
+               static_cast<double>(box.y),
+               static_cast<double>(box.width),
+               static_cast<double>(box.height),
                std::string(neko::style::ToString(box.style.display)).c_str());
   std::fprintf(stderr,
                "%*s  float=%d width=%s maxw=%s font=%.1f\n",
@@ -1132,7 +1132,7 @@ int main(int argc, char** argv)
                 << "\n";
     } else {
       const float kViewportWidth = static_cast<float>(parsed.options.viewport_width);
-      const int kMinHeight = parsed.options.viewport_height;
+      const float kViewportHeight = static_cast<float>(parsed.options.viewport_height);
       // A desktop browser window shows a classic vertical scrollbar when the
       // page overflows, and the scrollbar narrows the layout viewport.  The
       // headless canvas has no scrollbar widget, so the same width is
@@ -1143,17 +1143,18 @@ int main(int argc, char** argv)
       // A fixed initial viewport height gives percentage-height chains
       // (html/body/... { height: 100% }) a definite basis to resolve against,
       // matching a browser window rather than an unbounded "whole page" canvas.
-      page.Layout(kViewportWidth, kMinHeight);
-      if (page.layout_root() != nullptr && page.ContentHeight() > kMinHeight) {
-        page.Layout(kViewportWidth - kClassicScrollbarWidth, kMinHeight);
+      page.Layout(kViewportWidth, kViewportHeight);
+      if (page.layout_root() != nullptr && page.ContentHeight() > kViewportHeight) {
+        page.Layout(kViewportWidth - kClassicScrollbarWidth, kViewportHeight);
       }
       if (std::getenv("NEKO_DUMP_LAYOUT") != nullptr && page.layout_root() != nullptr) {
-        std::fprintf(stderr, "content_height=%.0f\n", page.ContentHeight());
+        std::fprintf(stderr, "content_height=%.0f\n", static_cast<double>(page.ContentHeight()));
         DumpLayoutBox(*page.layout_root(), 0);
       }
       const float content_height =
-          page.layout_root() != nullptr ? page.ContentHeight() : kMinHeight;
-      const int height = std::max(kMinHeight, static_cast<int>(content_height) + 40);
+          page.layout_root() != nullptr ? page.ContentHeight() : kViewportHeight;
+      const int height =
+          std::max(parsed.options.viewport_height, static_cast<int>(content_height) + 40);
       // Rasterize band by band instead of allocating one full-page RGBA
       // buffer: a page hundreds of thousands of pixels tall (real pages can
       // be) would otherwise need gigabytes even though the screenshot itself

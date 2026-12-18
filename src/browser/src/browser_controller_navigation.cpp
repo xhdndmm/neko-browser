@@ -284,11 +284,6 @@ bool BrowserController::DispatchPointerClickInner(int tab_id, float doc_x, float
   if (element == nullptr) {
     return false;
   }
-  // Inert subtrees are not clickable (HTML §6.6.1): the pointer events below
-  // still dispatch (documented approximation -- a conforming inert subtree
-  // would swallow them), but the element does not take focus and its default
-  // action (toggle / navigation) does not run.
-  const bool inert = InInertSubtree(*element);
   // Run the page's cancelable pointer events (mousedown -> mouseup -> click)
   // when a script runtime exists; a page with no scripts skips straight to the
   // default action.  The document owns the element, so const_cast is safe.

@@ -110,21 +110,22 @@ void BoxBlurPass(const std::vector<uint8_t>& src,
     }
     return;
   }
-  for (int x = 0; x < width; ++x) {
+  const auto stride = static_cast<std::size_t>(width);
+  for (std::size_t x = 0; x < stride; ++x) {
     int sum = 0;
     for (int y = 0; y <= radius && y < height; ++y) {
-      sum += src[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + x];
+      sum += src[static_cast<std::size_t>(y) * stride + x];
     }
     for (int y = 0; y < height; ++y) {
-      dst[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + x] =
+      dst[static_cast<std::size_t>(y) * stride + x] =
           static_cast<uint8_t>((sum + window / 2) / window);
       const int add = y + radius + 1;
       const int sub = y - radius;
       if (add < height) {
-        sum += src[static_cast<std::size_t>(add) * static_cast<std::size_t>(width) + x];
+        sum += src[static_cast<std::size_t>(add) * stride + x];
       }
       if (sub >= 0) {
-        sum -= src[static_cast<std::size_t>(sub) * static_cast<std::size_t>(width) + x];
+        sum -= src[static_cast<std::size_t>(sub) * stride + x];
       }
     }
   }

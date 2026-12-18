@@ -398,7 +398,6 @@ void Page::LoadHtmlImpl(std::string_view bytes, base::encoding::Charset charset)
   styles_.ApplyStyles(*document_);
   styles_current_ = true;
   root_.reset();
-  InvalidateLayout();
   // The old DOM is gone; image entries keyed by element address are stale.
   images_.clear();
   claimed_image_sources_.clear();
@@ -607,8 +606,6 @@ void Page::ReapplyStylesLocked()
   }
   styles_.ApplyStyles(*document_);
   styles_current_ = true;
-  // The cascade just changed the computed styles the tree was built from.
-  InvalidateLayout();
   // Rebuild the layout tree right away so the document/root stays consistent
   // for hit-testing and geometry queries even before the UI repaints (which
   // would otherwise see a null root and defer everything to its own pass).
@@ -632,7 +629,6 @@ bool Page::ReapplyStylesFor(const std::vector<const dom::Element*>& roots)
     return false; // no computed style changed: layout and display list stay
   }
   styles_current_ = true;
-  InvalidateLayout(); // computed styles changed under the tree
   LayoutLocked(viewport_width_, viewport_height_, false);
   display_list_.reset();
   BumpVersion();
@@ -1135,7 +1131,6 @@ void Page::SetElementImage(const dom::Element* element,
   const image::Image* stored = &images_.find(element)->second;
   if (LayoutSizeDependsOnImage(*element, styles_)) {
     root_.reset(); // the replaced box's intrinsic size may have changed
-    InvalidateLayout();
   } else if (root_ != nullptr) {
     UpdateAttachedImageInTree(*root_, *element, stored, IsReplacedMediaElement(*element));
   }
@@ -1212,7 +1207,6 @@ void Page::SetElementImagesMoving(std::vector<const dom::Element*> elements,
   }
   if (layout_affected) {
     root_.reset(); // an intrinsic-sized replaced box may have a new size
-    InvalidateLayout();
   } else if (root_ != nullptr) {
     for (const auto& [element, replaced] : in_place) {
       UpdateAttachedImageInTree(*root_, *element, &images_.find(element)->second, replaced);
@@ -1288,7 +1282,6 @@ void Page::FillCanvasRect(const dom::Element& element,
     canvas.height = 150;
     canvas.rgba.assign(300U * 150U * 4U, 0);
     root_.reset();
-    InvalidateLayout();
   }
 
   const int left = std::clamp(static_cast<int>(std::floor(x)), 0, canvas.width);
@@ -1359,7 +1352,6 @@ bool Page::LoadWebFont(const std::string& family,
     return false;
   }
   root_.reset(); // text metrics may change everywhere
-  InvalidateLayout();
   display_list_.reset();
   BumpVersion();
   return true;
@@ -1400,7 +1392,6 @@ void Page::SetElementVideo(const dom::Element* element,
   state.autoplay = autoplay;
   video_states_[element] = std::move(state);
   root_.reset();
-  InvalidateLayout();
   display_list_.reset();
   BumpVersion();
 }

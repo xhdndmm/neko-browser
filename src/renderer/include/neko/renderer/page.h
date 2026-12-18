@@ -533,20 +533,6 @@ private:
   std::uint64_t version_ = 0;
   std::uint64_t document_version_ = 0;
 
-  // Whether the layout tree is current for |layout_version_|.  Geometry
-  // queries (ElementBoxGeometry and friends) used to run a whole layout pass
-  // each time they found a stale tree; a page that reads offsetWidth in a loop
-  // over many elements then laid the document out once per read.  The layout
-  // runs once per version and every query in between reads the same tree.
-  // Dropping the tree or re-running the cascade goes through InvalidateLayout()
-  // so this flag can never outlive the tree it describes.
-  bool layout_current_ = false;
-  std::uint64_t layout_version_ = 0;
-  void InvalidateLayout()
-  {
-    layout_current_ = false;
-  }
-
   // Whether styles_ reflects the current document (LoadHtml and every
   // ReapplyStyles variant set it; DOM mutations that bypass them do not).
   // LayoutLocked skips its cascade pass when it is set, so a load does not

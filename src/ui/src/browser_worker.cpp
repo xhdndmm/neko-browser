@@ -337,7 +337,7 @@ void BrowserWorker::PumpScriptTimers()
     pump_queued_at_ = std::chrono::steady_clock::now();
     pump_task_ = [this] {
       {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> pump_lock(mutex_);
         pump_queued_ = false;
       }
       controller_.PumpScriptTimers();

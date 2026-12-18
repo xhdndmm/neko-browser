@@ -1594,8 +1594,9 @@ float ControlContentWidth(const dom::Element& element,
     return std::max(0.0f, kFileWidthEm * style.font_size - border_padding);
   case FormControlKind::kNone:
   case FormControlKind::kHidden:
-    return 0;
+    break;
   }
+  return 0;
 }
 
 // <input type="password"> renders its value as U+2022 bullets (WHATWG

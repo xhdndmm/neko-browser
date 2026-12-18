@@ -175,8 +175,8 @@ TEST(PageTest, BoxShadowPaintsSoftShadowAroundTheBox)
                   .has_value());
   page.Layout(120, 80);
   paint::Rasterizer image = page.Rasterize(120, 80);
-  const auto pixel = [&](int x, int y) {
-    const std::size_t offset = (static_cast<std::size_t>(y) * 120 + x) * 4;
+  const auto pixel = [&](std::size_t x, std::size_t y) {
+    const std::size_t offset = (y * 120 + x) * 4;
     return std::array<uint8_t, 4>{image.pixels()[offset],
                                   image.pixels()[offset + 1],
                                   image.pixels()[offset + 2],
