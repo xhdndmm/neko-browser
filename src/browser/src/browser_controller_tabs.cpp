@@ -71,9 +71,8 @@ void BrowserController::ReclaimDetachedTabs()
   if (retired.empty())
     return;
   retired.clear();
-  // The closed tab's document (DOM, style store, images, frame buffers) is
-  // destroyed just above; hand its arena pages back to the OS so closing a
-  // tab actually lowers the process footprint (see base::ReleaseFreeMemory).
+  // Return tab-owned buffers even for non-HTML tabs. A Page retained by a
+  // snapshot or resource job trims separately when its last owner lets go.
   base::ReleaseFreeMemory();
 }
 

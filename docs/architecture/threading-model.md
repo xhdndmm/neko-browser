@@ -113,6 +113,12 @@ Page，且该 shared_ptr **声明在锁之前**（局部变量逆序析构，保
 mutex，就是 use-after-free。`browser_controller.cpp` 中所有「取 DOM 锁」的
 路径都遵循这一模式。
 
+进程内 HTML 页面的最后一个引用可能由资源池任务或 GUI 快照释放。标签和视图
+销毁时，页面可能仍在使用。`MakeBrowserPage` 让所有引用共享同一个 `PageStorage`，
+其中的 `HeapTrimOnExit` 在 `Page` 析构完成后才请求分配器归还空闲内存。该操作
+在释放最后一个引用的线程执行，无需访问控制器。发布新页面时在控制器锁外释放
+旧页面。仅观察到 `weak_ptr::expired()` 不能证明另一线程已经完成析构和内存回收。
+
 ### 3.3 并行光栅化与 DOM 锁的交互
 
 `ProduceFrame` 在**持 DOM 锁**的帧泵路径上调用带池光栅化（`pump` →

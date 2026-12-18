@@ -2,6 +2,23 @@
 #include "browser_controller_internal.h"
 
 namespace neko::browser {
+namespace {
+
+std::shared_ptr<renderer::Page> MakeBrowserPage()
+{
+  // A resource job or a GUI snapshot can release the last reference after
+  // both tab and view teardown have already trimmed their heaps. Keep the
+  // trim guard in the same allocation, destroyed after the Page's members.
+  struct PageStorage
+  {
+    HeapTrimOnExit trim;
+    renderer::Page page;
+  };
+  auto storage = std::make_shared<PageStorage>();
+  return {storage, &storage->page};
+}
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // Renderer-process mode (ADR 0016 M2)
@@ -310,7 +327,7 @@ void BrowserController::LoadBytes(Tab& tab,
       return;
     }
     // The worker owns the live page, including after first paint.
-    auto new_page = std::make_shared<renderer::Page>();
+    auto new_page = MakeBrowserPage();
     // The HTTP Content-Type charset (if any) is the sniffing algorithm's
     // transport-layer hint; the BOM and <meta charset> still take precedence
     // inside Page::LoadHtml.

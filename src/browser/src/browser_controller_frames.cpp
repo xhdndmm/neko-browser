@@ -215,9 +215,11 @@ void BrowserController::PublishFirstPaint(Tab& tab,
   if (title.empty()) {
     title = url;
   }
+  std::shared_ptr<renderer::Page> previous_page;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     tab.content_type = ContentType::kHtml;
+    previous_page = std::move(tab.page);
     tab.page = page;
     tab.frame_dirty = true;
     tab.title = std::move(title);
@@ -231,6 +233,8 @@ void BrowserController::PublishFirstPaint(Tab& tab,
     tab.frame_animations_active = false;
     tab.scroll_event_pending = false;
   }
+  // Destruction and allocator trimming must not block GUI snapshot reads.
+  previous_page.reset();
   RepaintNow(tab.id);
   if (first_paint_callback_ && tab.frame != nullptr) {
     first_paint_callback_(tab.id);

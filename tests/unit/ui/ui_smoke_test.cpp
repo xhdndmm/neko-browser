@@ -1534,6 +1534,10 @@ TEST(UiSmokeTest, ClosingTabsReturnsMemory)
   const long rss_loaded = CurrentRssKb();
   ASSERT_GT(rss_loaded, 0);
 
+  // A snapshot or a subresource job can outlive both the tab and its view.
+  // Keep the last reference here to reproduce that order deterministically.
+  auto retained_page = loaded_page.lock();
+  ASSERT_NE(retained_page, nullptr);
   SendKey(&window, Qt::Key_W, Qt::ControlModifier);
   // Closing the last tab replaces it with a blank one. The tab count
   // alone is already one before the close even reaches the worker.
@@ -1541,8 +1545,12 @@ TEST(UiSmokeTest, ClosingTabsReturnsMemory)
     const int active_id = worker.SnapshotActiveTab().id;
     const auto* view = window.ActiveView();
     return view != nullptr && view->tab_id() == active_id && active_id != loaded_id &&
-           window.TabBarWidget()->count() == 1 && loaded_page.expired();
+           window.TabBarWidget()->count() == 1 && retained_page.use_count() == 1;
   }));
+  // expired() alone can become true before a destructor on another thread
+  // finishes. Dropping the last owner here waits for destruction and trim.
+  retained_page.reset();
+  ASSERT_TRUE(loaded_page.expired());
   const long rss_closed = CurrentRssKb();
   ASSERT_GT(rss_closed, 0);
 
