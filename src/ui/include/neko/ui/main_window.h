@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QMetaObject>
 #include <QStringList>
 #include <QVector>
 #include <cstdint>
@@ -40,6 +41,7 @@ class MainWindow : public QMainWindow
   Q_OBJECT
 public:
   explicit MainWindow(BrowserWorker* worker, QWidget* parent = nullptr);
+  ~MainWindow() override;
 
   // Test/automation accessors.
   QTabBar* TabBarWidget() const
@@ -241,6 +243,7 @@ private:
     const dom::Element* element = nullptr;
     bool operator==(const DomRow&) const = default;
   };
+  QMetaObject::Connection devtools_visibility_connection_;
   bool devtools_visible_ = false;
   bool computed_dirty_ = false;
   std::weak_ptr<renderer::Page> inspected_page_;

@@ -151,6 +151,13 @@ MainWindow::MainWindow(BrowserWorker* worker, QWidget* parent)
   RefreshAll();
 }
 
+MainWindow::~MainWindow()
+{
+  // QWidget can hide its docks during base destruction, when the lambda
+  // can no longer access MainWindow but QObject has yet to disconnect it.
+  QObject::disconnect(devtools_visibility_connection_);
+}
+
 void MainWindow::BuildUi()
 {
   BuildToolbar();
@@ -518,11 +525,13 @@ void MainWindow::BuildDocks()
   auto* devtools_dock = new QDockWidget(tr("DevTools"), this);
   devtools_dock->setWidget(devtools);
   // A tabified dock can be behind another dock even when isVisible() is true.
-  connect(devtools_dock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
-    devtools_visible_ = visible;
-    if (visible)
-      RefreshDevTools();
-  });
+  devtools_visibility_connection_ =
+      connect(devtools_dock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        devtools_visible_ = visible;
+        if (visible) {
+          RefreshDevTools();
+        }
+      });
   connect(devtools, &QTabWidget::currentChanged, this, &MainWindow::RefreshDevTools);
   addDockWidget(Qt::RightDockWidgetArea, devtools_dock);
 

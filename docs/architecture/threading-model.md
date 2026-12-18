@@ -214,6 +214,7 @@ mutex，就是 use-after-free。`browser_controller.cpp` 中所有「取 DOM 锁
 | --- | --- |
 | 导航期间的 GUI 输入 | `UiSmokeTest.AddressBar*`、`NewTab*` 通过受控响应验证首帧、输入、切换、替换及关闭的先后顺序 |
 | 检查器非阻塞更新 | `UiSmokeTest.DevTools*` 验证持锁期间的输入、恢复更新与选中项 |
+| 检查器窗口析构 | `UiSmokeTest.DevToolsCanBeDestroyedWithTheWindowStillVisible` 在面板可见时直接销毁窗口，配合 UBSan 检查 `QWidget` 析构时的隐藏信号不会访问已销毁的 `MainWindow` |
 | 导航线程上的嵌套脚本调用 | `UiSmokeTest.NavigatesAfterNestedPageScriptCalls` 验证页面脚本遍历 65 个节点、更新标题后仍能在同一标签页继续导航 |
 | 并行带光栅化与串行逐像素一致 | `tests/unit/paint`（`RasterizerTest.ParallelRasterizationMatchesSerial`） |
 | 并行光栅化尊重可见带（带视图不外写） | `tests/unit/paint`（`RasterizerTest.ParallelRasterizationRespectsVisibleBand`） |

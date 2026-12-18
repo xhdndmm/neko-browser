@@ -30,6 +30,7 @@
 #include <QMouseEvent>
 #include <QPixmap>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSemaphore>
@@ -2995,6 +2996,23 @@ TEST(UiSmokeTest, RealClickScriptSubmitNavigatesWithQuery)
     return worker.SnapshotActiveTab().url.find("result.html?wd=open") != std::string::npos;
   })) << "url after submit: "
       << worker.SnapshotActiveTab().url;
+}
+
+TEST(UiSmokeTest, DevToolsCanBeDestroyedWithTheWindowStillVisible)
+{
+  TempProfile tp;
+  neko::ui::BrowserWorker worker(QString::fromStdString(tp.path()));
+  QPointer<QTabWidget> tools;
+  {
+    neko::ui::MainWindow window(&worker);
+    window.show();
+    tools = window.findChild<QTabWidget*>();
+    ASSERT_FALSE(tools.isNull());
+    ASSERT_TRUE(WaitFor([&] { return tools->isVisible(); }));
+    // Deliberately skip close(). QWidget can hide the dock after the
+    // MainWindow destructor has run. UBSan checks for late member access.
+  }
+  EXPECT_TRUE(tools.isNull());
 }
 
 TEST(UiSmokeTest, DevToolsKeepsSelectionWhenTheDomIsUnchanged)
