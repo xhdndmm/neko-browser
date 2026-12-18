@@ -46,7 +46,8 @@ public:
   TlsSocket& operator=(const TlsSocket&) = delete;
 
   // Resolves |host|, connects a TCP socket and performs a TLS handshake.
-  // |host| is also used for SNI and hostname verification.  Returns a Network
+  // DNS names are used for SNI and hostname verification. IP literals are
+  // checked against IP SANs without sending SNI. Returns a Network
   // error when the handshake or certificate verification fails.
   static base::Result<TlsSocket>
   Connect(std::string_view host, uint16_t port, const TlsOptions& options = {});

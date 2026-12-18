@@ -27,13 +27,19 @@
   持久连接。普通 HTTP 请求收到 100、103 等临时响应后继续读取最终响应，不合并
   临时响应头。单次交换最多允许 16 个临时响应，所有响应头合计不超过 256 KiB。
   普通客户端拒绝意外的 101，WebSocket 使用独立的升级握手。
-- **HTTPS/TLS**：`TlsSocket` 封装 OpenSSL（ADR 0010）——证书+主机名校验、
-  SNI、TLS≥1.2；`HttpGet` 对 https:// 自动启用
+- **HTTPS/TLS**：`TlsSocket` 封装 OpenSSL（ADR 0010），`HttpGet` 对 HTTPS
+  启用 TLS≥1.2 和证书验证。DNS 名称用于 [SNI](https://www.rfc-editor.org/rfc/rfc6066#section-3)
+  及证书主机名校验。IP 地址不发送 SNI，必须匹配证书中的
+  [iPAddress SAN](https://www.rfc-editor.org/rfc/rfc9525#section-6.4)。
+  在 OpenSSL 3 和 4 上都用 [X509_VERIFY_PARAM](https://docs.openssl.org/4.0/man3/X509_VERIFY_PARAM_set_flags/)
+  分别设置两种校验。空名称和包含 NUL 的名称在连接前即被拒绝。
 - **信任库发现**（`src/system_trust_store.{h,cpp}`）：按**运行主机**的 CA 布局
   定位信任锚——PEM 包（Debian/Ubuntu/Arch 的 `/etc/ssl/certs/ca-certificates.crt`、
   Fedora/RHEL 的 `/etc/pki/...`、openSUSE/Alpine/BSD 的 `/etc/ssl/*.pem`、
   macOS 的 `/etc/ssl/cert.pem`）、hashed 目录（仅在确实含 `c_rehash` 条目时
   计入）、平台 store（Windows `org.openssl.winstore://` 系统 ROOT 库）；
+  解析 PEM 时用 [X509_STORE_get1_all_certs](https://docs.openssl.org/3.0/man3/X509_STORE_get0_param/)
+  取得独立的证书列表，缓存中的锚点共享列表的生命周期。
   `SSL_CERT_FILE` / `SSL_CERT_DIR` 按 OpenSSL 语义**替换**平台默认。一个锚点
   都没有时**失败关闭**并给出可操作报错（安装 `ca-certificates` 或设置
   `SSL_CERT_FILE`），绝不拿空信任库去校验。**不用**

@@ -23,7 +23,7 @@ UTF-8 输入保存到本机。以下命令直接调用 HTML 文档、以 `div` �
 片段和 CSS 样式表解析器，不执行脚本或发起网络请求。
 
 ```bash
-cmake --preset release
+cmake --preset release -DNEKO_BUILD_TESTS=ON
 cmake --build --preset release --target neko_parse_bench
 build/release/bin/neko_parse_bench html tests/pages/forms.html 201
 build/release/bin/neko_parse_bench fragment tests/pages/forms.html 201
@@ -161,6 +161,8 @@ QT_QPA_PLATFORM=offscreen ./build/debug/bin/neko_gui_screenshot \
 ## GUI 稳态 harness（`neko_gui_perf`）
 
 ```bash
+cmake --preset release
+cmake --build --preset release --target neko_gui_perf
 ./build/release/bin/neko_gui_perf <url> [--seconds N] [--interval-ms N] \
     [--raf-per-turn N] [--profile <dir>] [--quiet]
 ```
@@ -455,13 +457,30 @@ build/relwithdebinfo/bin/neko_gui_perf <url> --seconds N --scroll-rounds N \
 
 ### 滚动分块复用
 
-`BrowserController::ProduceFrameBody` 用 `Rasterizer::SetPixels` + `ShiftRows` +
-`Page::RasterizeInto`：纯滚动的帧把上一帧像素搬过去，只光栅化新露出的那条带。复用受
-`layout_version`、帧尺寸、以及是否有正在运行的动画（`frame_animations_active`，GIF 会在
-带外改像素）守卫，任一不成立就走 `RasterizeFull`。正确性由
-`PageTest.ScrollBlitMatchesFullRasterize` 与
-`BrowserControllerTest.ScrolledFrameMatchesAFullRasterization` 钉住：blit 出来的帧必须与整帧
-重绘逐字节一致。
+`BrowserController::ProduceFrameBody` 在尺寸一致、没有活动动画且滚动距离小于一屏时，
+用 `Page::CanScrollBlit` 核对上一帧的布局版本与缓存的绘制列表。仅当内容能够整体平移时，
+才用 `Rasterizer::SetPixels`、`ShiftRows` 和 `Page::RasterizeInto` 重绘新露出的行。
+绘制列表在写入 `PushFixed` 时记录固定子树。按
+[CSS Positioned Layout](https://www.w3.org/TR/css-position-3/#valdef-position-fixed)，
+相对视口固定的内容在文档滚动时应留在原位。旧帧已把它和下面的内容混合，平移后两处都
+可能落在重绘带之外，因此这类帧走并行的 `RasterizeFull`。
+
+为控制重绘成本，阴影只在能影响当前带的区域计算，三个模糊步骤在各方向共保留
+`3r` 的采样范围，包括视口以外的像素。透明度分组在首次写入可见行时分配当前带的缓冲，
+完全落在带外的分组无需分配或合成。可见子树仍按
+[CSS Color 4](https://www.w3.org/TR/css-color-4/#transparency) 整组应用透明度。
+
+2026-12-18 在 macOS arm64 上用 Release 控制器加载 [nekosc.com](https://nekosc.com/)，
+等待资源加载后暂停脚本泵，依次滚到 80、160、240、320、290、200、120、80、0、8、
+16、24、32、16、8、0 CSS 像素。1280 × 800 视口、1 倍缩放下，原先 16 帧均与同位置
+完整重绘不同，首帧差 177,922 个像素。修复后这组操作的 `SetTabScrollOffset` 耗时中位数
+从 31.8 ms 降至 12.1 ms，2 倍分辨率下为 47.9 ms。另加 9 帧滚至正文中段再返回，
+两种分辨率共 50 帧均与串行完整重绘逐像素一致。以上为单次本机测量，未计入窗口呈现。
+
+离线回归覆盖普通滚动（`PageTest.ScrollBlitMatchesFullRasterize`）、固定子树双向滚动
+（`BrowserControllerTest.ScrollingWithFixedContentMatchesFullRasterization`）、跨带和屏外
+阴影（`RasterizerTest.BlurredBoxShadow*`）及嵌套透明度分组
+（`RasterizerTest.NestedGroupRepaintsOnlyTheVisibleRowsAfterScroll`）。
 
 ### 滚动事件延后一轮
 
@@ -517,3 +536,27 @@ bilibili 实测单轮里就有 1.0–1.9 s 的续体。加载/settle 路径
 页面自己的点击 handler 链加上随之而来的级联，在 bilibili 上仍可达 **~300 ms**；绘制仍是
 每轮单线程的（一帧在 worker 线程的一个轮次里做完），泵的一轮正在跑时其它动作排队。因此
 **落在长回合里的点击仍要等那一轮**——这一轮现在有预算上限，但它不是零。
+
+## GUI 地址栏导航与首绘（2026-12-18）
+
+macOS arm64，Release，Qt 6.12 offscreen，1280 × 800 窗口，默认进程内渲染。
+基线为 `167f3fa` 加本地导航深度修正。每次启动新临时配置，在 MainWindow
+地址栏提交 `google.com`。网页实验和新标签实验分开运行，均收到 HTTP 200。
+计时到 WebView 对网页帧的 `drawImage` 返回。以下均为毫秒。
+
+| 指标 | 修复前 | 修复后 |
+|---|---:|---:|
+| 回车至首次绘制 | 2293 / 2712 / 2445 | 1153 / 1300 / 1147 |
+| Worker 发布首帧至 Qt 绘制 | 1223 / 1423 / 1247 | 1.86 / 2.08 / 2.46 |
+| 每次 Qt 事件循环最长间隔 | 404 / 411 / 428 | 13.29 / 15.80 / 13.34 |
+| 回车约 100 ms 后请求新标签，从请求到标签出现 | 2419 / 2434 | 4.96 / 2.83 |
+
+单独延迟本地 HTTP 主文档、CSS 或外部脚本 650 ms，新建标签从分别等待
+565 / 558 / 560 ms 降至 4.65 / 3.36 / 4.75 ms。主文档延迟 300 ms、
+定时器异步 XHR 延迟 650 ms 时，Qt 最长间隔从 659 ms 降至 9.17 ms。
+首绘之后约 100 ms 投递的悬停事件在三次 Google 实验中均于 0.02 ms 内开始执行。
+
+网络波动会影响绝对时间，尤其是主文档和样式表阶段。这里的数字只用作本机对照。
+`UiSmokeTest.AddressBar*`、`NewTab*` 和 `DevTools*` 在可控响应下检查操作顺序。
+`FetchPolicyTest.AsyncXhrChecksRedirectsWithoutWaitingForAnOlderRequest` 检查乱序完成。
+调度边界见 [ADR 0024](../architecture/adr/0024-gui-navigation.md)。

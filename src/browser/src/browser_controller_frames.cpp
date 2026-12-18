@@ -24,17 +24,7 @@ base::Result<void> BrowserController::LoadDocument(int tab_id,
   if (tab == nullptr) {
     return base::Err(base::Error::InvalidArgument("no such tab"));
   }
-  // The tab now shows this document: its URL is the document's base (relative
-  // hrefs, window.location, form actions) and the old focus/hover state is
-  // stale.  Mirrors the bookkeeping NavigateToUrl does for the fetch path.
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    tab->url = final_url;
-  }
-  tab->focused_element = nullptr;
-  tab->autofocus_processed.clear();
-  tab->hovered_element = nullptr;
-  tab->pending_form_submission = {};
+  BeginDocument(*tab, final_url);
   LoadBytes(*tab, bytes, content_type, final_url);
   if (tab->content_type == ContentType::kError && tab->error != nullptr) {
     return base::Err(base::Error::Unknown(*tab->error));
@@ -42,9 +32,9 @@ base::Result<void> BrowserController::LoadDocument(int tab_id,
   return base::Ok();
 }
 
-void BrowserController::Back()
+void BrowserController::Back(std::optional<int> tab_id)
 {
-  Tab* tab = ActiveTab();
+  Tab* tab = tab_id ? FindTab(*tab_id) : ActiveTab();
   if (tab == nullptr || !tab->CanGoBack())
     return;
   --tab->history_index;
@@ -52,9 +42,9 @@ void BrowserController::Back()
   NavigateToUrl(*tab, target);
 }
 
-void BrowserController::Forward()
+void BrowserController::Forward(std::optional<int> tab_id)
 {
-  Tab* tab = ActiveTab();
+  Tab* tab = tab_id ? FindTab(*tab_id) : ActiveTab();
   if (tab == nullptr || !tab->CanGoForward())
     return;
   ++tab->history_index;
@@ -62,9 +52,9 @@ void BrowserController::Forward()
   NavigateToUrl(*tab, target);
 }
 
-void BrowserController::Reload()
+void BrowserController::Reload(std::optional<int> tab_id)
 {
-  Tab* tab = ActiveTab();
+  Tab* tab = tab_id ? FindTab(*tab_id) : ActiveTab();
   if (tab == nullptr || tab->url.empty())
     return;
   NavigateToUrl(*tab, tab->url);
@@ -217,13 +207,19 @@ void BrowserController::PublishFirstPaint(Tab& tab,
   if (page == nullptr) {
     return;
   }
+  // Drop the old binder only when a new document is actually published.
+  // A failed fetch leaves the previous document in place. A successful load
+  // must never dispatch events for the new frame to the previous runtime.
+  tab.script_runtime.reset();
   std::string title = page->document() != nullptr ? page->document()->Title() : std::string();
   if (title.empty()) {
     title = url;
   }
+  std::shared_ptr<renderer::Page> previous_page;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     tab.content_type = ContentType::kHtml;
+    previous_page = std::move(tab.page);
     tab.page = page;
     tab.frame_dirty = true;
     tab.title = std::move(title);
@@ -237,7 +233,12 @@ void BrowserController::PublishFirstPaint(Tab& tab,
     tab.frame_animations_active = false;
     tab.scroll_event_pending = false;
   }
+  // Destruction and allocator trimming must not block GUI snapshot reads.
+  previous_page.reset();
   RepaintNow(tab.id);
+  if (first_paint_callback_ && tab.frame != nullptr) {
+    first_paint_callback_(tab.id);
+  }
 }
 
 void BrowserController::RepaintNow(int tab_id)
@@ -308,13 +309,9 @@ void BrowserController::ProduceFrameBody(Tab& tab)
   const float content_height = tab.page->ContentHeight();
   const int scroll_rows = static_cast<int>(std::lround(tab.scroll_offset_y));
   paint::Rasterizer raster(width, height);
-  // Scroll-only change: the previous frame is still valid except for the rows
-  // the viewport moved over.  Blitting it and rasterizing just the exposed band
-  // is what the GUI's scroll path needs to feel immediate (a full viewport
-  // raster costs ~23 ms on bilibili.com, the band a few).  Correctness rests on
-  // the incremental path being pixel-identical to a full render, which
-  // PageTest.ScrollBlitMatchesFullRasterize/ScrollUpBlitBandMatchesFullRasterization
-  // already pin down; this only decides when it may be used.
+  // Only shift a frame when every pixel scrolls with the document. Otherwise
+  // the shifted copy of a fixed element and the content it used to cover can
+  // both lie outside the newly exposed band. Repaint those frames in full.
   std::shared_ptr<const RemoteFrame> previous_frame;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -323,9 +320,9 @@ void BrowserController::ProduceFrameBody(Tab& tab)
   const int delta_rows = tab.frame_scroll_rows - scroll_rows;
   const bool can_blit = previous_frame != nullptr && !tab.frame_animations_active &&
                         previous_frame->width == width && previous_frame->height == height &&
-                        delta_rows != 0 && tab.frame_layout_version == tab.page->layout_version() &&
+                        delta_rows != 0 && delta_rows > -height && delta_rows < height &&
                         static_cast<int>(previous_frame->rgba.size()) == width * height * 4 &&
-                        delta_rows > -height && delta_rows < height;
+                        tab.page->CanScrollBlit(tab.frame_layout_version);
   if (can_blit) {
     raster.SetPixels(previous_frame->rgba);
     raster.ShiftRows(delta_rows);
@@ -666,6 +663,12 @@ void BrowserController::PumpScriptTimers()
       tab->image = std::move(next);
       ++tab->image_frame;
     }
+  }
+  // A departing page's timers must not replace a user navigation that
+  // already owns the pending document request.
+  if (!tab->pending_url.empty()) {
+    tab->pending_script_navigation = {};
+    tab->pending_form_submission = {};
   }
   // A timer or event handler may have called form.submit()/requestSubmit():
   // run the newest request.  Do this before window.location handling so a

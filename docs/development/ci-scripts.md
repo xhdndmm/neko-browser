@@ -28,6 +28,17 @@ scripts/
 | 注释 | 解释“为什么”的背景（历史事故、平台差异、ADR 链接）随脚本走，workflow 中只留一句指引 |
 | 路径 | 脚本自行解析仓库根（`ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"`），在任意工作目录运行结果一致 |
 
+## Windows 的 AVIF 依赖
+
+vcpkg 的 [libavif 补丁](https://github.com/microsoft/vcpkg/blob/bb3e70af7137ae518be7b21d12635ed1735342df/ports/libavif/dependencies.diff)
+为启用 libyuv 的构建声明了对 `libjpeg.pc` 的依赖。
+从 [libyuv 1989](https://github.com/microsoft/vcpkg/commit/d9cb252b8055a355445b666ea93ead8bfffe3b65)
+开始，JPEG 成为可选特性。仅在同一条安装命令中列出 `libjpeg-turbo`
+无法保证它先于 libavif 安装。CI 和发布脚本均请求 `libyuv[jpeg]`，
+使用包含该特性的端口版本，并保留 AV1 解码所需的 `libavif[dav1d]`。
+可用 `vcpkg depend-info --triplet=x64-windows --format=dot libyuv[jpeg] libavif[dav1d]`
+检查 `libavif → libyuv → libjpeg-turbo` 的依赖路径。
+
 ## 本地运行与校验
 
 改动 `scripts/` 或 workflow 后，提交前运行：

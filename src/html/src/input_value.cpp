@@ -4,13 +4,17 @@
 #include "neko/css/color.h"
 #include "neko/dom/element.h"
 
+#include "input_number.h"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
+#include <limits>
+#include <locale>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -54,13 +58,20 @@ std::string RawAttr(const dom::Element& element, std::string_view name)
   return std::string(element.GetAttribute(name).value_or(""));
 }
 
-// Is |text| a valid floating-point number per HTML §2.3.4?  This is stricter
-// than std::strtod: no leading "+", no surrounding whitespace, at least one
-// digit in the mantissa, and a complete exponent when one is present.
-bool IsValidFloatingPointSyntax(std::string_view text)
+enum class NumberSyntax
+{
+  kValue,
+  kConstraint,
+};
+
+// HTML §2.3.4 distinguishes valid floating-point numbers (value sanitization)
+// from parsing numbers (constraints). Both paths require a complete decimal
+// token here, without whitespace, hexadecimal notation or partial exponents.
+bool IsValidFloatingPointSyntax(std::string_view text, NumberSyntax syntax)
 {
   std::size_t i = 0;
-  if (i < text.size() && text[i] == '-') {
+  if (i < text.size() &&
+      (text[i] == '-' || (syntax == NumberSyntax::kConstraint && text[i] == '+'))) {
     ++i;
   }
   std::size_t integer_digits = 0;
@@ -75,7 +86,7 @@ bool IsValidFloatingPointSyntax(std::string_view text)
       ++i;
       ++fraction_digits;
     }
-    if (fraction_digits == 0) {
+    if (fraction_digits == 0 && syntax == NumberSyntax::kValue) {
       return false; // "1." is not a valid floating-point number
     }
   }
@@ -101,15 +112,23 @@ bool IsValidFloatingPointSyntax(std::string_view text)
 
 // The numeric value of a valid floating-point number.  Overflow (a non-finite
 // result) is an error; underflow is not, and yields (a representation of) 0.
-std::optional<double> ParseFloatingPoint(std::string_view text)
+std::optional<double> ParseFloatingPoint(std::string_view text,
+                                         NumberSyntax syntax = NumberSyntax::kValue)
 {
-  if (!IsValidFloatingPointSyntax(text)) {
+  if (!IsValidFloatingPointSyntax(text, syntax)) {
     return std::nullopt;
   }
-  const std::string copy(text);
-  char* end = nullptr;
-  const double value = std::strtod(copy.c_str(), &end);
-  if (end != copy.c_str() + copy.size() || !std::isfinite(value)) {
+  // Floating-point from_chars is unavailable on the macOS 13.3 baseline.
+  // Use the classic decimal point without changing the process locale.
+  std::istringstream stream{std::string(text)};
+  stream.imbue(std::locale::classic());
+  double value = 0;
+  stream >> value;
+  // libc++ also sets failbit on decimal underflow to a subnormal or zero.
+  // Syntax is already checked, so keep that result, but reject overflow even
+  // on libraries that saturate at the largest finite value.
+  if (!stream.eof() || stream.bad() || !std::isfinite(value) ||
+      (stream.fail() && std::abs(value) >= std::numeric_limits<double>::min())) {
     return std::nullopt;
   }
   return value;
@@ -548,6 +567,11 @@ std::string SanitizeEmailList(std::string_view value)
 }
 
 } // namespace
+
+std::optional<double> ParseNumberConstraint(std::string_view text)
+{
+  return ParseFloatingPoint(text, NumberSyntax::kConstraint);
+}
 
 std::string InputTypeKeyword(const dom::Element& input)
 {

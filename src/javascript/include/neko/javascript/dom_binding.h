@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <optional>
@@ -108,6 +109,14 @@ struct PageApis
 
   // Preferred transport. Return raw response fields, even on HTTP errors.
   std::function<base::Result<FetchResponse>(const FetchRequest&)> request;
+
+  // Optional executor for asynchronous XHR. With this set, copies of |request|
+  // may run concurrently and outlive the binder. The host must keep their
+  // dependencies alive. Return a pool-backed future whose destruction never
+  // waits for the task (abort, reopen and page teardown discard the future).
+  std::function<std::future<base::Result<FetchResponse>>(
+      std::function<base::Result<FetchResponse>()>)>
+      submit_xhr;
 
   // Legacy standalone embedder hooks. These hosts own their cookie policy.
   // window.fetch: performs the request for the (absolute) URL string; an Err

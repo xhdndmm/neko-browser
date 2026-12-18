@@ -398,7 +398,6 @@ void Page::LoadHtmlImpl(std::string_view bytes, base::encoding::Charset charset)
   styles_.ApplyStyles(*document_);
   styles_current_ = true;
   root_.reset();
-  InvalidateLayout();
   // The old DOM is gone; image entries keyed by element address are stale.
   images_.clear();
   claimed_image_sources_.clear();
@@ -478,9 +477,11 @@ bool Page::TryGetComputedStyle(const dom::Element* element,
   while (!stack.empty()) {
     const dom::Node* node = stack.back();
     stack.pop_back();
-    if (node == element) {
-      style = styles_.StyleFor(*element);
-      tag_name = std::string(element->tag_name());
+    // A removed node's old address might now belong to a different node type.
+    if (node == element && node->node_type() == dom::NodeType::kElement) {
+      const auto* live = static_cast<const dom::Element*>(node);
+      style = styles_.StyleFor(*live);
+      tag_name = std::string(live->tag_name());
       return true;
     }
     for (const dom::Node* child : node->ChildNodes()) {
@@ -607,8 +608,6 @@ void Page::ReapplyStylesLocked()
   }
   styles_.ApplyStyles(*document_);
   styles_current_ = true;
-  // The cascade just changed the computed styles the tree was built from.
-  InvalidateLayout();
   // Rebuild the layout tree right away so the document/root stays consistent
   // for hit-testing and geometry queries even before the UI repaints (which
   // would otherwise see a null root and defer everything to its own pass).
@@ -632,7 +631,6 @@ bool Page::ReapplyStylesFor(const std::vector<const dom::Element*>& roots)
     return false; // no computed style changed: layout and display list stay
   }
   styles_current_ = true;
-  InvalidateLayout(); // computed styles changed under the tree
   LayoutLocked(viewport_width_, viewport_height_, false);
   display_list_.reset();
   BumpVersion();
@@ -804,6 +802,11 @@ base::Result<void> Page::LoadFile(std::string_view path)
 std::unique_lock<std::recursive_mutex> Page::AcquireDomLock()
 {
   return std::unique_lock<std::recursive_mutex>(mutex_);
+}
+
+std::unique_lock<std::recursive_mutex> Page::TryAcquireDomLock() const
+{
+  return std::unique_lock<std::recursive_mutex>(mutex_, std::try_to_lock);
 }
 
 void Page::Layout(float viewport_width, float viewport_height)
@@ -1135,7 +1138,6 @@ void Page::SetElementImage(const dom::Element* element,
   const image::Image* stored = &images_.find(element)->second;
   if (LayoutSizeDependsOnImage(*element, styles_)) {
     root_.reset(); // the replaced box's intrinsic size may have changed
-    InvalidateLayout();
   } else if (root_ != nullptr) {
     UpdateAttachedImageInTree(*root_, *element, stored, IsReplacedMediaElement(*element));
   }
@@ -1212,7 +1214,6 @@ void Page::SetElementImagesMoving(std::vector<const dom::Element*> elements,
   }
   if (layout_affected) {
     root_.reset(); // an intrinsic-sized replaced box may have a new size
-    InvalidateLayout();
   } else if (root_ != nullptr) {
     for (const auto& [element, replaced] : in_place) {
       UpdateAttachedImageInTree(*root_, *element, &images_.find(element)->second, replaced);
@@ -1288,7 +1289,6 @@ void Page::FillCanvasRect(const dom::Element& element,
     canvas.height = 150;
     canvas.rgba.assign(300U * 150U * 4U, 0);
     root_.reset();
-    InvalidateLayout();
   }
 
   const int left = std::clamp(static_cast<int>(std::floor(x)), 0, canvas.width);
@@ -1359,7 +1359,6 @@ bool Page::LoadWebFont(const std::string& family,
     return false;
   }
   root_.reset(); // text metrics may change everywhere
-  InvalidateLayout();
   display_list_.reset();
   BumpVersion();
   return true;
@@ -1400,7 +1399,6 @@ void Page::SetElementVideo(const dom::Element* element,
   state.autoplay = autoplay;
   video_states_[element] = std::move(state);
   root_.reset();
-  InvalidateLayout();
   display_list_.reset();
   BumpVersion();
 }
@@ -1628,6 +1626,13 @@ void Page::RasterizeFull(paint::Rasterizer& raster, float y_offset, base::Thread
   } else {
     raster.Rasterize(list);
   }
+}
+
+bool Page::CanScrollBlit(std::uint64_t frame_layout_version) const
+{
+  std::scoped_lock lock(mutex_);
+  return frame_layout_version == version_ && display_list_.has_value() &&
+         display_list_version_ == version_ && !display_list_->has_fixed_content();
 }
 
 void Page::RasterizeInto(paint::Rasterizer& raster,

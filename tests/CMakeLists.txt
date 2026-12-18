@@ -37,7 +37,8 @@ find_program(NEKO_CLANG_FORMAT NAMES clang-format clang-format-18)
 if(Python3_Interpreter_FOUND AND NEKO_CLANG_FORMAT)
   add_test(
     NAME webidl.generated_sources_up_to_date
-    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/webidl/gen.py --check)
+    COMMAND "${CMAKE_COMMAND}" -E env "CLANG_FORMAT=${NEKO_CLANG_FORMAT}"
+            "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/webidl/gen.py" --check)
 endif()
 
 # -----------------------------------------------------------------------------

@@ -3490,6 +3490,40 @@ TEST(BrowserControllerTest, PageScriptLocationHrefNavigates)
   EXPECT_EQ(fetch.RequestCount(), 2u);
 }
 
+TEST(BrowserControllerTest, NavigationLoopStopsAndTheNextNavigationStartsFresh)
+{
+  TempProfile tp;
+  FakeFetcher fetch;
+  fetch.Add("http://example.com/a",
+            FakeFetcher::Route{200,
+                               {{"content-type", "text/html"}},
+                               "<script>location.href='http://example.com/b'</script>"});
+  fetch.Add("http://example.com/b",
+            FakeFetcher::Route{200,
+                               {{"content-type", "text/html"}},
+                               "<script>location.href='http://example.com/a'</script>"});
+  fetch.Add("http://example.com/done",
+            FakeFetcher::Route{200, {{"content-type", "text/html"}}, "<title>Done</title>"});
+
+  BrowserController controller(tp.path(), std::ref(fetch));
+  controller.NewTab();
+  // A single successful fetch wouldn't catch a depth counter left at one
+  // after the rejected hop. Each new chain must get the full 20 requests.
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const auto before = fetch.RequestCount();
+    ASSERT_TRUE(controller.NavigateActive("http://example.com/a").has_value());
+    EXPECT_EQ(fetch.RequestCount() - before, 20u);
+    const auto snapshot = controller.SnapshotActiveTab();
+    EXPECT_EQ(snapshot.content_type, ContentType::kError);
+    ASSERT_NE(snapshot.error, nullptr);
+    EXPECT_EQ(*snapshot.error, "navigation loop detected");
+  }
+
+  ASSERT_TRUE(controller.NavigateActive("http://example.com/done").has_value());
+  EXPECT_EQ(fetch.RequestCount(), 41u);
+  EXPECT_EQ(controller.SnapshotActiveTab().title, "Done");
+}
+
 // location.reload() from a script reloads the current page.
 TEST(BrowserControllerTest, PageScriptLocationReloadRefetches)
 {
@@ -3919,6 +3953,46 @@ TEST(BrowserControllerTest, ScrolledFrameMatchesAFullRasterization)
     }
   }
   EXPECT_EQ(diff, 0u) << "the scroll blit differs from a full rasterization";
+}
+
+// The fixed bar and its old, shifted pixels both lie outside the newly exposed
+// rows. Repainting only those rows would leave a trail in either direction.
+TEST(BrowserControllerTest, ScrollingWithFixedContentMatchesFullRasterization)
+{
+  TempProfile tp;
+  FakeFetcher fetch;
+  fetch.Add("http://example.com/",
+            FakeFetcher::Route{200,
+                               {{"content-type", "text/html"}},
+                               R"HTML(<body style="margin:0">
+                                 <div style="height:100px;background:#00ff00"></div>
+                                 <div style="height:1000px;background:#0000ff"></div>
+                                 <div style="position:fixed;top:56px;left:0;width:80px;
+                                             height:16px;background:#ff0000"></div>
+                               </body>)HTML"});
+  BrowserController controller(tp.path(), std::ref(fetch));
+  const int id = controller.NewTab();
+  ASSERT_GE(id, 0);
+  ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
+  controller.SetTabViewport(id, 200, 150);
+  controller.PumpScriptTimers();
+  const TabSnapshot initial = controller.SnapshotActiveTab();
+  ASSERT_NE(initial.frame, nullptr);
+  ASSERT_NE(initial.page, nullptr);
+
+  for (const float offset : {32.0F, 8.0F}) {
+    SCOPED_TRACE(offset);
+    controller.SetTabScrollOffset(id, offset);
+    const auto frame = controller.SnapshotActiveTab().frame;
+    ASSERT_NE(frame, nullptr);
+    ASSERT_EQ(frame->width, 200);
+    ASSERT_EQ(frame->height, 150);
+    const auto dom_lock = initial.page->AcquireDomLock();
+    paint::Rasterizer reference(frame->width, frame->height);
+    initial.page->RasterizeFull(reference, offset, nullptr);
+    ASSERT_EQ(reference.pixels()[(64 * 200 + 40) * 4], 255u) << "fixed red bar missing";
+    EXPECT_EQ(frame->rgba, reference.pixels());
+  }
 }
 
 // A click must repaint within the interaction itself, not at the next pump: the

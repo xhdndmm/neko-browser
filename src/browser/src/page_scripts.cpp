@@ -1,7 +1,7 @@
 // neko::browser::RunPageScripts — executes a page's <script> elements
 // (inline text or external src=) with DOM bindings (Phase 8 M2 + external
 // script loading).  Called on the worker thread right after HTML parsing,
-// before the page is published to the UI.
+// after the GUI can display the first frame.
 //
 // Loading model (see page_scripts.h): classic scripts fetch+run in document
 // order (blocking), defer scripts run after all classics in document order,
@@ -33,6 +33,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -183,6 +184,123 @@ bool HasEventHandlerContentAttributes(const dom::Node& root)
   return false;
 }
 
+// Resolve and deduplicate script URLs on the document owner. Execute only
+// the network calls in parallel. Evaluation stays in the passes below.
+using ScriptPrefetch =
+    std::unordered_map<std::string, std::shared_future<base::Result<network::HttpResponse>>>;
+
+using ScriptResponse = base::Result<network::HttpResponse>;
+
+std::shared_future<ScriptResponse> RequestScript(base::ThreadPool& pool,
+                                                 const ScriptFetcher& fetch,
+                                                 const std::string& absolute,
+                                                 const std::string& page_site,
+                                                 const std::function<void()>& ready)
+{
+  auto request = [fetch, absolute, page_site]() -> ScriptResponse {
+    const auto target = url::Url::Parse(absolute);
+    if (!target)
+      return base::Err(target.error());
+    RequestContext context;
+    context.initiator_site = page_site;
+    return fetch(target.value(), context);
+  };
+  if (!ready)
+    return pool.Submit(std::move(request)).share();
+  // Wake the owner only after publishing a value (or exception). No pool
+  // worker waits for a second job, even on a single core.
+  auto task = std::make_shared<std::packaged_task<ScriptResponse()>>(std::move(request));
+  auto result = task->get_future().share();
+  pool.Post([task, ready] {
+    (*task)();
+    ready();
+  });
+  return result;
+}
+
+ScriptPrefetch StartScriptFetches(const std::vector<dom::Element*>& scripts,
+                                  const base::Result<url::Url>& base,
+                                  const std::string& page_site,
+                                  const ScriptFetcher& fetch,
+                                  base::ThreadPool& pool,
+                                  const std::function<void()>& ready)
+{
+  ScriptPrefetch prefetched;
+  std::vector<std::string> urls; // unique, in document order
+  for (dom::Element* script : scripts) {
+    if (IsModuleScript(*script) || !script->HasAttribute("src")) {
+      continue; // module bodies load through the ES module loader
+    }
+    const std::optional<std::string_view> src = script->GetAttribute("src");
+    if (!src.has_value()) {
+      continue;
+    }
+    const base::Result<url::Url> target =
+        base.has_value() ? url::Url::Parse(*src, base.value()) : url::Url::Parse(*src);
+    if (!target.has_value()) {
+      continue; // reported with the same message at execution time
+    }
+    const std::string absolute = target.value().Serialize();
+    if (prefetched.contains(absolute)) {
+      continue; // two tags naming one resource fetch it once
+    }
+    prefetched.emplace(absolute, std::shared_future<base::Result<network::HttpResponse>>());
+    urls.push_back(absolute);
+  }
+
+  for (const auto& absolute : urls)
+    prefetched[absolute] = RequestScript(pool, fetch, absolute, page_site, ready);
+  return prefetched;
+}
+
+void EvaluateDynamicClassic(javascript::DomBinder& binder,
+                            dom::Element& script,
+                            std::string_view source,
+                            const std::string& filename,
+                            const javascript::ScriptEngine::ConsoleSink& error_sink)
+{
+  const bool external = script.HasAttribute("src");
+  auto* previous = binder.CurrentScript();
+  binder.SetCurrentScript(&script);
+  const auto result = binder.Evaluate(source, filename);
+  binder.SetCurrentScript(nullptr);
+  if (!result) {
+    NEKO_LOG_WARNING("dynamic script error [" + filename + "]: " + result.error().message());
+    if (error_sink)
+      error_sink("error", "Uncaught [" + filename + "] " + result.error().message());
+  }
+  if (external)
+    binder.QueueScriptCompletion(script, result.has_value());
+  else
+    binder.DispatchNonBubblingEvent(script, result ? "load" : "error");
+  binder.SetCurrentScript(previous);
+}
+
+void CompleteDynamicFetch(javascript::DomBinder& binder,
+                          dom::Element& script,
+                          const ScriptResponse& response,
+                          const std::string& absolute,
+                          base::encoding::Charset charset,
+                          const javascript::ScriptEngine::ConsoleSink& error_sink)
+{
+  if (!response || response.value().status_code >= 400) {
+    const auto message =
+        !response
+            ? "script: fetch failed for " + absolute + ": " + response.error().message()
+            : "script: HTTP " + std::to_string(response.value().status_code) + " for " + absolute;
+    NEKO_LOG_WARNING(message);
+    if (error_sink)
+      error_sink("error", message);
+    binder.QueueScriptCompletion(script, false);
+    return;
+  }
+  EvaluateDynamicClassic(binder,
+                         script,
+                         DecodeExternalScript(script, response.value().body, charset),
+                         absolute,
+                         error_sink);
+}
+
 } // namespace
 
 std::shared_ptr<javascript::DomBinder>
@@ -194,7 +312,8 @@ RunPageScripts(renderer::Page& page,
                const PageScriptServices& services,
                std::shared_ptr<ScriptRequestedNavigation> out_navigation,
                ScriptTimings* timings,
-               ScriptRequestedFormSubmission* out_form_submission)
+               ScriptRequestedFormSubmission* out_form_submission,
+               ScriptContinuation* continuation)
 {
   dom::Document* document = page.document();
   if (document == nullptr) {
@@ -261,10 +380,9 @@ RunPageScripts(renderer::Page& page,
   // The page's own fetch()/XHR calls reach apis.request *after* RunPageScripts
   // returns (the binder outlives it), so anything that lambda touches must be
   // shared-owned: capturing a stack local by reference left a dangling reference,
-  // and post-load fetches wrote into a dead frame (undefined behaviour).  |acc|
-  // keeps its name and usage; the lambda holds |acc_owner|.
+  // and post-load fetches wrote into a dead frame. Both the synchronous
+  // instrumentation and a suspended evaluation retain the counter owner.
   auto acc_owner = std::make_shared<ScriptAccumulator>();
-  ScriptAccumulator& acc = *acc_owner;
   const auto elapsed_ns = [](std::chrono::steady_clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
                                                                 start)
@@ -409,8 +527,11 @@ RunPageScripts(renderer::Page& page,
   // The binding owns request policy. Each call corresponds to one exchange
   // so that redirects cannot reuse cookies or authorization from a prior hop.
   if (fetch) {
+    // The GUI transport is copied to the pool for async XHR. It must
+    // contain only request data and a thread-safe transport. In particular
+    // the worker's script timing counters must never be touched there.
     apis.request =
-        [fetch, page_site, elapsed_ns, acc_owner](
+        [fetch, page_site](
             const javascript::FetchRequest& request) -> base::Result<javascript::FetchResponse> {
       const auto parsed = url::Url::Parse(request.url);
       if (!parsed)
@@ -428,10 +549,7 @@ RunPageScripts(renderer::Page& page,
         if (base::AsciiEqualsIgnoreCase(name, "content-type"))
           context.content_type = value;
       }
-      ++acc_owner->sync_fetch_calls;
-      const auto fetch_start = std::chrono::steady_clock::now();
       auto response = fetch(parsed.value(), context);
-      acc_owner->sync_fetch_ns += elapsed_ns(fetch_start);
       if (!response)
         return base::Err(response.error());
       auto& incoming = response.value();
@@ -445,6 +563,18 @@ RunPageScripts(renderer::Page& page,
       out.body = std::move(incoming.body);
       return base::Ok(std::move(out));
     };
+    if (continuation && continuation->notify && !timings) {
+      apis.submit_xhr = [&pool](auto task) { return pool.Submit(std::move(task)); };
+    } else if (timings) {
+      apis.request = [request = std::move(apis.request), acc_owner, elapsed_ns](
+                         const javascript::FetchRequest& input) {
+        ++acc_owner->sync_fetch_calls;
+        const auto start = std::chrono::steady_clock::now();
+        auto response = request(input);
+        acc_owner->sync_fetch_ns += elapsed_ns(start);
+        return response;
+      };
+    }
   }
   // window.location: expose the current document URL and record script
   // navigation requests (last one wins) for the caller to act on after the
@@ -492,18 +622,16 @@ RunPageScripts(renderer::Page& page,
   // rule and never calls this for parser-created scripts or for scripts
   // produced by innerHTML/insertAdjacentHTML fragment parsing.
   //
-  // Execution is synchronous, during the insertion call: the engine's network
-  // fetch is synchronous anyway, and running the body before appendChild
-  // returns keeps document.currentScript correct and preserves insertion order
-  // for the classic "async=false loader appends scripts sequentially" pattern.
-  // The spec's async-by-default rule for dynamically inserted classic scripts
-  // is therefore approximated (documented deviation, see page_scripts.h).
-  //
-  // The callbacks outlive RunPageScripts (scripts inserted by timers/event
-  // handlers run after it returns), so capture copies only -- never the local
-  // lambdas or |services|.
-  apis.execute_script_element = [base_url, page_site, fetch, error_sink, document_charset](
-                                    javascript::DomBinder& binder, dom::Element& script) {
+  // In a GUI document the tab owns the continuation until the binder
+  // is destroyed. Only the owner thread touches it. Grab the wake-up
+  // callback by value for each network request.
+  apis.execute_script_element = [base_url,
+                                 page_site,
+                                 fetch,
+                                 error_sink,
+                                 document_charset,
+                                 continuation,
+                                 &pool](javascript::DomBinder& binder, dom::Element& script) {
     // Data blocks (application/json, ...) and import maps are configuration,
     // not code.  Import maps added after load are deferred (see docs).
     if (!IsExecutableScriptType(script) || IsImportMapScript(script)) {
@@ -551,19 +679,30 @@ RunPageScripts(renderer::Page& page,
         source = std::move(response.value().body);
         filename = std::move(response.value().final_url);
       } else {
-        RequestContext internal_context;
-        internal_context.initiator_site = page_site;
-        const auto response = fetch(target.value(), internal_context);
-        if (!response) {
-          fail("script: fetch failed for " + absolute + ": " + response.error().message());
-          return;
+        if (continuation && continuation->notify) {
+          auto result = RequestScript(pool, fetch, absolute, page_site, continuation->notify);
+          continuation->dynamic.emplace_back([result = std::move(result),
+                                              absolute,
+                                              document_charset,
+                                              error_sink,
+                                              element = &script](javascript::DomBinder& runtime) {
+            if (result.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+              return false;
+            CompleteDynamicFetch(
+                runtime, *element, result.get(), absolute, document_charset, error_sink);
+            return true;
+          });
+        } else {
+          RequestContext internal_context;
+          internal_context.initiator_site = page_site;
+          CompleteDynamicFetch(binder,
+                               script,
+                               fetch(target.value(), internal_context),
+                               absolute,
+                               document_charset,
+                               error_sink);
         }
-        if (response.value().status_code >= 400) {
-          fail("script: HTTP " + std::to_string(response.value().status_code) + " for " + absolute);
-          return;
-        }
-        source = DecodeExternalScript(script, response.value().body, document_charset);
-        filename = absolute;
+        return;
       }
     } else {
       source = script.TextContent();
@@ -591,26 +730,7 @@ RunPageScripts(renderer::Page& page,
       return;
     }
 
-    // Classic script: set document.currentScript for the duration of the body
-    // and restore the previous value, because a dynamically inserted script
-    // can run re-entrantly inside another classic script.  The load/error
-    // events fire with currentScript null (no classic script body is running
-    // then), as in a browser where they are separate tasks.
-    dom::Element* previous = binder.CurrentScript();
-    binder.SetCurrentScript(&script);
-    const base::Result<javascript::ScriptValue> result = binder.Evaluate(source, filename);
-    binder.SetCurrentScript(nullptr);
-    if (!result.has_value()) {
-      NEKO_LOG_WARNING("dynamic script error [" + filename + "]: " + result.error().message());
-      if (error_sink) {
-        error_sink("error", "Uncaught [" + filename + "] " + result.error().message());
-      }
-      complete(false);
-      binder.SetCurrentScript(previous);
-      return;
-    }
-    complete(true);
-    binder.SetCurrentScript(previous);
+    EvaluateDynamicClassic(binder, script, source, filename, error_sink);
   };
 
   // window.history: script-visible session history.  The controller passes
@@ -825,7 +945,7 @@ RunPageScripts(renderer::Page& page,
   // is only non-null during the script's synchronous execution.  Classic
   // bodies evaluate under the document URL: dynamic import() inside them
   // resolves relative specifiers against the page, like a browser.
-  auto report_error = [&](const std::string& message) {
+  auto report_error = [error_sink](const std::string& message) {
     NEKO_LOG_WARNING("page script error: " + message);
     if (error_sink) {
       error_sink("error", message);
@@ -868,296 +988,285 @@ RunPageScripts(renderer::Page& page,
                                scripts.end(),
                                [](dom::Element* script) { return IsImportMapScript(*script); }),
                 scripts.end());
-  auto run_source = [&](dom::Element* script, std::string_view source, std::string_view filename) {
-    binder->SetCurrentScript(script);
-    const auto exec_start = std::chrono::steady_clock::now();
-    const auto result = binder->Evaluate(source, filename);
-    ++acc.evaluations;
-    acc.exec_ns += elapsed_ns(exec_start);
-    binder->SetCurrentScript(nullptr);
-    if (!result.has_value()) {
-      const std::string message = result.error().message();
-      report_error("Uncaught [" + std::string(filename) + "] " + message);
+  // Submit in document order, then preserve the existing three execution
+  // passes (classic, defer/modules, async). A slow later script must not
+  // delay earlier inline handlers. Resume at the first unfinished body.
+  const auto notify = continuation && !timings ? continuation->notify : std::function<void()>{};
+  auto prefetched = StartScriptFetches(scripts, base, page_site, fetch, pool, notify);
+  const auto async_begin =
+      std::stable_partition(scripts.begin(), scripts.end(), [](const auto* script) {
+        return !script->HasAttribute("async");
+      });
+  std::stable_partition(scripts.begin(), async_begin, [](const auto* script) {
+    return !script->HasAttribute("defer") && !IsModuleScript(*script);
+  });
+  // Only this worker-owned closure retains the runtime and script nodes.
+  // All captures except the owning Page are values, including the counters
+  // shared with the binder's request callback. Pool jobs only know notify.
+  auto advance = [&page,
+                  version = page.DocumentVersion(),
+                  base,
+                  base_url,
+                  page_site,
+                  document_charset,
+                  binder,
+                  acc_owner,
+                  elapsed_ns,
+                  fetch,
+                  report_error,
+                  error_sink,
+                  timings,
+                  continuation,
+                  pausable = static_cast<bool>(notify),
+                  scripts = std::move(scripts),
+                  prefetched = std::move(prefetched),
+                  next = std::size_t{0},
+                  loaded_module_urls = std::set<std::string>{},
+                  resumed = false]() mutable {
+    if (page.DocumentVersion() != version)
+      return true;
+    ScriptAccumulator& acc = *acc_owner;
+    bool waiting = false;
+    auto run_source =
+        [&](dom::Element* script, std::string_view source, std::string_view filename) {
+          binder->SetCurrentScript(script);
+          const auto exec_start = std::chrono::steady_clock::now();
+          const auto result = binder->Evaluate(source, filename);
+          ++acc.evaluations;
+          acc.exec_ns += elapsed_ns(exec_start);
+          binder->SetCurrentScript(nullptr);
+          if (!result.has_value()) {
+            const std::string message = result.error().message();
+            report_error("Uncaught [" + std::string(filename) + "] " + message);
 
-      const std::string marker = "(" + std::string(filename) + ":";
-      const std::size_t marker_start = message.rfind(marker);
-      if (marker_start != std::string::npos) {
-        const std::size_t line_start = marker_start + marker.size();
-        const std::size_t line_end = message.find(':', line_start);
-        if (line_end != std::string::npos) {
-          try {
-            const std::size_t line_number =
-                std::stoul(message.substr(line_start, line_end - line_start));
-            std::size_t current_line = 1;
-            std::size_t source_start = 0;
-            while (current_line < line_number && source_start < source.size()) {
-              const std::size_t newline = source.find('\n', source_start);
-              if (newline == std::string_view::npos)
-                break;
-              source_start = newline + 1;
-              ++current_line;
+            const std::string marker = "(" + std::string(filename) + ":";
+            const std::size_t marker_start = message.rfind(marker);
+            if (marker_start != std::string::npos) {
+              const std::size_t line_start = marker_start + marker.size();
+              const std::size_t line_end = message.find(':', line_start);
+              if (line_end != std::string::npos) {
+                try {
+                  const std::size_t line_number =
+                      std::stoul(message.substr(line_start, line_end - line_start));
+                  std::size_t current_line = 1;
+                  std::size_t source_start = 0;
+                  while (current_line < line_number && source_start < source.size()) {
+                    const std::size_t newline = source.find('\n', source_start);
+                    if (newline == std::string_view::npos)
+                      break;
+                    source_start = newline + 1;
+                    ++current_line;
+                  }
+                  if (current_line == line_number) {
+                    const std::size_t source_end = source.find('\n', source_start);
+                    const std::string source_line(source.substr(source_start,
+                                                                source_end == std::string_view::npos
+                                                                    ? source.size() - source_start
+                                                                    : source_end - source_start));
+                    NEKO_LOG_WARNING("page script source [" + std::string(filename) + ":" +
+                                     std::to_string(line_number) + "]: " + source_line);
+                  }
+                } catch (const std::exception&) {
+                }
+              }
             }
-            if (current_line == line_number) {
-              const std::size_t source_end = source.find('\n', source_start);
-              const std::string source_line(source.substr(source_start,
-                                                          source_end == std::string_view::npos
-                                                              ? source.size() - source_start
-                                                              : source_end - source_start));
-              NEKO_LOG_WARNING("page script source [" + std::string(filename) + ":" +
-                               std::to_string(line_number) + "]: " + source_line);
-            }
-          } catch (const std::exception&) {
           }
-        }
-      }
-    }
-  };
+        };
 
-  // ---- Parallel prefetch of external script bodies ----------------------
-  // A browser's preload scanner fetches every script resource while the
-  // parser is still running, and only *execution* stays in document order.
-  // Fetching each body at execution time instead serialised the whole page's
-  // scripts: on bilibili.com that was seven full round trips back to back
-  // (~4 s of the load), the second-largest cost after connection setup
-  // (ADR 0022).  URL resolution and inline bodies are read here, on the
-  // calling thread, because the DOM is worker-confined (ADR 0020); only the
-  // network work goes to |pool|.
-  std::unordered_map<std::string, std::shared_future<base::Result<network::HttpResponse>>>
-      prefetched;
-  {
-    std::vector<std::string> urls; // unique, in document order
-    for (dom::Element* script : scripts) {
-      if (IsModuleScript(*script) || !script->HasAttribute("src")) {
-        continue; // module bodies load through the ES module loader
+    // Returns the executable source of one <script>, or nullopt when the
+    // element must be skipped (empty, or its external fetch failed).
+    auto script_source = [&](dom::Element* script) -> std::optional<std::string> {
+      if (script->HasAttribute("src")) {
+        const std::optional<std::string_view> src = script->GetAttribute("src");
+        base::Result<url::Url> target =
+            base.has_value() ? url::Url::Parse(*src, base.value()) : url::Url::Parse(*src);
+        if (!target.has_value()) {
+          const std::string message = "script: cannot resolve src \"" + std::string(*src) + "\"";
+          NEKO_LOG_WARNING(message);
+          if (error_sink) {
+            error_sink("error", message);
+          }
+          return std::nullopt;
+        }
+        const std::string absolute = target.value().Serialize();
+        const auto prefetched_entry = prefetched.find(absolute);
+        const bool prefetched_ready =
+            prefetched_entry != prefetched.end() && prefetched_entry->second.valid();
+        if (pausable && prefetched_ready &&
+            prefetched_entry->second.wait_for(std::chrono::seconds(0)) !=
+                std::future_status::ready) {
+          waiting = true;
+          return std::nullopt;
+        }
+        const auto fetch_start = std::chrono::steady_clock::now();
+        RequestContext context;
+        context.initiator_site = page_site;
+        const base::Result<network::HttpResponse> response =
+            prefetched_ready ? prefetched_entry->second.get() : fetch(target.value(), context);
+        ++acc.fetches;
+        acc.fetch_ns += elapsed_ns(fetch_start);
+        if (!response) {
+          const std::string message =
+              "script: fetch failed for " + absolute + ": " + response.error().message();
+          NEKO_LOG_WARNING(message);
+          if (error_sink) {
+            error_sink("error", message);
+          }
+          return std::nullopt;
+        }
+        return DecodeExternalScript(*script, response.value().body, document_charset);
+      }
+      const std::string source = script->TextContent();
+      return source.empty() ? std::nullopt : std::optional<std::string>(source);
+    };
+
+    auto script_filename = [&](dom::Element* script) {
+      if (!script->HasAttribute("src")) {
+        return base_url;
       }
       const std::optional<std::string_view> src = script->GetAttribute("src");
       if (!src.has_value()) {
+        return base_url;
+      }
+      const base::Result<url::Url> target =
+          base.has_value() ? url::Url::Parse(*src, base.value()) : url::Url::Parse(*src);
+      return target.has_value() ? target.value().Serialize() : base_url;
+    };
+
+    // Module scripts (<script type="module">).  The module is evaluated under
+    // its absolute URL so relative import specifiers resolve correctly:
+    // inline modules use the document URL, external modules their own src.
+    // document.currentScript stays null during module evaluation (spec).
+    // Entry-module dedup: two elements with the same src evaluate once (the
+    // module map caches it; a second JS_Eval under the same name would be a
+    // recompile, not the spec's single evaluation).
+    auto run_module_source = [&](std::string_view source, const std::string& url) {
+      const auto module_start = std::chrono::steady_clock::now();
+      const auto result = binder->EvaluateModule(source, url);
+      ++acc.modules;
+      acc.modules_ns += elapsed_ns(module_start);
+      if (!result.has_value()) {
+        report_error("Uncaught [" + url + "] " + result.error().message());
+      }
+    };
+    auto run_module_script = [&](dom::Element* script) {
+      if (script->HasAttribute("src")) {
+        const std::optional<std::string_view> src = script->GetAttribute("src");
+        const base::Result<url::Url> target =
+            base.has_value() ? url::Url::Parse(*src, base.value()) : url::Url::Parse(*src);
+        if (!target.has_value()) {
+          report_error("module script: cannot resolve src \"" + std::string(*src) + "\"");
+          return;
+        }
+        const std::string module_url = target.value().Serialize(/*include_fragment=*/true);
+        if (!loaded_module_urls.insert(module_url).second) {
+          return; // same-URL entry already evaluated
+        }
+        // The transport already records the synchronous wait for each hop.
+        const auto start = std::chrono::steady_clock::now();
+        const auto response = binder->FetchModuleScript(module_url, UsesCredentials(*script));
+        acc.modules_ns += elapsed_ns(start);
+        if (!response) {
+          report_error("module script: fetch failed for " + module_url + ": " +
+                       response.error().message());
+          binder->DispatchNonBubblingEvent(*script, "error");
+          return;
+        }
+        run_module_source(response.value().body, response.value().final_url);
+        return;
+      }
+      const std::string source = script->TextContent();
+      if (!source.empty()) {
+        run_module_source(source, base_url);
+      }
+    };
+
+    // Nodes removed by the binder are retained for its lifetime. Skip
+    // scripts disconnected by an event or timer while we were suspended.
+    std::unordered_set<dom::Element*> live;
+    if (resumed) {
+      std::vector<dom::Element*> connected;
+      CollectScripts(*page.document(), connected);
+      live.insert(connected.begin(), connected.end());
+    }
+    const std::size_t first = next;
+    for (; next < scripts.size(); ++next) {
+      auto* script = scripts[next];
+      if (resumed && !live.contains(script))
+        continue;
+      if (IsModuleScript(*script)) {
+        run_module_script(script);
         continue;
       }
-      const base::Result<url::Url> target =
-          base.has_value() ? url::Url::Parse(*src, base.value()) : url::Url::Parse(*src);
-      if (!target.has_value()) {
-        continue; // reported with the same message at execution time
+      const auto source = script_source(script);
+      if (waiting) {
+        if (first != next)
+          page.ReapplyStyles();
+        resumed = true;
+        return false;
       }
-      const std::string absolute = target.value().Serialize();
-      if (prefetched.count(absolute) != 0) {
-        continue; // two tags naming one resource fetch it once
-      }
-      prefetched.emplace(absolute, std::shared_future<base::Result<network::HttpResponse>>());
-      urls.push_back(absolute);
+      if (source)
+        run_source(script, *source, script_filename(script));
     }
-    for (const std::string& absolute : urls) {
-      // The parser resolves relative specifiers against the same base at
-      // execution time, so the absolute URL is a stable key.
-      prefetched[absolute] =
-          pool.Submit([&fetch, absolute, page_site]() -> base::Result<network::HttpResponse> {
-                const base::Result<url::Url> target = url::Url::Parse(absolute);
-                if (!target.has_value()) {
-                  return base::Err(target.error());
-                }
-                RequestContext internal_context;
-                internal_context.initiator_site = page_site;
-                return fetch(target.value(), internal_context);
-              })
-              .share();
-    }
-  }
 
-  // Returns the executable source of one <script>, or nullopt when the
-  // element must be skipped (empty, or its external fetch failed).
-  auto script_source = [&](dom::Element* script) -> std::optional<std::string> {
-    if (script->HasAttribute("src")) {
-      const std::optional<std::string_view> src = script->GetAttribute("src");
-      base::Result<url::Url> target =
-          base.has_value() ? url::Url::Parse(*src, base.value()) : url::Url::Parse(*src);
-      if (!target.has_value()) {
-        const std::string message = "script: cannot resolve src \"" + std::string(*src) + "\"";
-        NEKO_LOG_WARNING(message);
-        if (error_sink) {
-          error_sink("error", message);
-        }
-        return std::nullopt;
-      }
-      const std::string absolute = target.value().Serialize();
-      const auto prefetched_entry = prefetched.find(absolute);
-      const bool prefetched_ready =
-          prefetched_entry != prefetched.end() && prefetched_entry->second.valid();
-      const auto fetch_start = std::chrono::steady_clock::now();
-      RequestContext context;
-      context.initiator_site = page_site;
-      const base::Result<network::HttpResponse> response =
-          prefetched_ready ? prefetched_entry->second.get() : fetch(target.value(), context);
-      ++acc.fetches;
-      acc.fetch_ns += elapsed_ns(fetch_start);
-      if (!response) {
-        const std::string message =
-            "script: fetch failed for " + absolute + ": " + response.error().message();
-        NEKO_LOG_WARNING(message);
-        if (error_sink) {
-          error_sink("error", message);
-        }
-        return std::nullopt;
-      }
-      return DecodeExternalScript(*script, response.value().body, document_charset);
+    // A dynamic body inserted during parsing still owes its evaluation.
+    // Let events run on this same binder while the transport is pending.
+    if (pausable && !continuation->dynamic.empty()) {
+      if (next != first)
+        page.ReapplyStyles();
+      resumed = true;
+      return false;
     }
-    const std::string source = script->TextContent();
-    return source.empty() ? std::nullopt : std::optional<std::string>(source);
+
+    // Fire the document lifecycle events now that every script has run:
+    // parsing is complete, so DOMContentLoaded then load fire on the document
+    // (window-level listeners were registered on the document, so they run
+    // too).  Approximation: real browsers fire load only after all subresources
+    // finish, which this synchronous model has no signal for.
+    {
+      // Page handlers run here too, and a framework's hydration is typically
+      // attached to one of these two events -- it is script work, not layout.
+      const auto events_start = std::chrono::steady_clock::now();
+      binder->DispatchDocumentEvent("DOMContentLoaded");
+      // Counted per dispatch (two per load), because that is what the number means:
+      // a page with no listeners still dispatches both.
+      ++acc.event_dispatches;
+      binder->DispatchDocumentEvent("load");
+      ++acc.event_dispatches;
+      acc.events_ns += elapsed_ns(events_start);
+    }
+
+    // Scripts may have mutated the DOM; re-run the cascade so layout reflects
+    // the new state.  On a large document this is not cheap, and it is part of the
+    // script phase's wall time.
+    {
+      const auto restyle_start = std::chrono::steady_clock::now();
+      page.ReapplyStyles();
+      ++acc.restyles;
+      acc.restyle_ns += elapsed_ns(restyle_start);
+    }
+    if (timings != nullptr) {
+      timings->fetch_ms = ScriptAccumulator::ToMs(acc.fetch_ns);
+      timings->exec_ms = ScriptAccumulator::ToMs(acc.exec_ns);
+      timings->modules_ms = ScriptAccumulator::ToMs(acc.modules_ns);
+      timings->modules_wait_ms = ScriptAccumulator::ToMs(acc.sync_fetch_ns);
+      // The rest of the module segment is compile + run; clamped because the
+      // fetch timer starts inside the segment it is subtracted from.
+      timings->modules_eval_ms =
+          std::max<long long>(0, timings->modules_ms - timings->modules_wait_ms);
+      timings->events_ms = ScriptAccumulator::ToMs(acc.events_ns);
+      timings->restyle_ms = ScriptAccumulator::ToMs(acc.restyle_ns);
+      timings->fetches = acc.fetches;
+      timings->evaluations = acc.evaluations;
+      timings->modules = acc.modules;
+      timings->sync_fetch_calls = acc.sync_fetch_calls;
+      timings->event_dispatches = acc.event_dispatches;
+      timings->restyles = acc.restyles;
+    }
+    return true;
   };
-
-  auto script_filename = [&](dom::Element* script) {
-    if (!script->HasAttribute("src")) {
-      return base_url;
-    }
-    const std::optional<std::string_view> src = script->GetAttribute("src");
-    if (!src.has_value()) {
-      return base_url;
-    }
-    const base::Result<url::Url> target =
-        base.has_value() ? url::Url::Parse(*src, base.value()) : url::Url::Parse(*src);
-    return target.has_value() ? target.value().Serialize() : base_url;
-  };
-
-  // Module scripts (<script type="module">).  The module is evaluated under
-  // its absolute URL so relative import specifiers resolve correctly:
-  // inline modules use the document URL, external modules their own src.
-  // document.currentScript stays null during module evaluation (spec).
-  // Entry-module dedup: two elements with the same src evaluate once (the
-  // module map caches it; a second JS_Eval under the same name would be a
-  // recompile, not the spec's single evaluation).
-  std::set<std::string> loaded_module_urls;
-  auto run_module_source = [&](std::string_view source, const std::string& url) {
-    const auto module_start = std::chrono::steady_clock::now();
-    const auto result = binder->EvaluateModule(source, url);
-    ++acc.modules;
-    acc.modules_ns += elapsed_ns(module_start);
-    if (!result.has_value()) {
-      report_error("Uncaught [" + url + "] " + result.error().message());
-    }
-  };
-  auto run_module_script = [&](dom::Element* script) {
-    if (script->HasAttribute("src")) {
-      const std::optional<std::string_view> src = script->GetAttribute("src");
-      const base::Result<url::Url> target =
-          base.has_value() ? url::Url::Parse(*src, base.value()) : url::Url::Parse(*src);
-      if (!target.has_value()) {
-        report_error("module script: cannot resolve src \"" + std::string(*src) + "\"");
-        return;
-      }
-      const std::string module_url = target.value().Serialize(/*include_fragment=*/true);
-      if (!loaded_module_urls.insert(module_url).second) {
-        return; // same-URL entry already evaluated
-      }
-      // The transport already records the synchronous wait for each hop.
-      const auto start = std::chrono::steady_clock::now();
-      const auto response = binder->FetchModuleScript(module_url, UsesCredentials(*script));
-      acc.modules_ns += elapsed_ns(start);
-      if (!response) {
-        report_error("module script: fetch failed for " + module_url + ": " +
-                     response.error().message());
-        binder->DispatchNonBubblingEvent(*script, "error");
-        return;
-      }
-      run_module_source(response.value().body, response.value().final_url);
-      return;
-    }
-    const std::string source = script->TextContent();
-    if (!source.empty()) {
-      run_module_source(source, base_url);
-    }
-  };
-
-  // Pass 1: classic scripts (no async, no defer) in document order.  Module
-  // scripts never run here — they are deferred by default (see passes 2/3).
-  for (dom::Element* script : scripts) {
-    if (script->HasAttribute("async") || script->HasAttribute("defer") || IsModuleScript(*script)) {
-      continue;
-    }
-    const std::optional<std::string> source = script_source(script);
-    if (source.has_value()) {
-      run_source(script, source.value(), script_filename(script));
-    }
-  }
-  // Pass 2: defer scripts and non-async module scripts in document order
-  // (they run after parsing, which has already completed — same observable
-  // phase as classic here, but after every classic script regardless of
-  // source position).
-  for (dom::Element* script : scripts) {
-    const bool deferred_classic =
-        script->HasAttribute("defer") && !script->HasAttribute("async") && !IsModuleScript(*script);
-    const bool module_deferred = IsModuleScript(*script) && !script->HasAttribute("async");
-    if (!deferred_classic && !module_deferred) {
-      continue;
-    }
-    if (IsModuleScript(*script)) {
-      run_module_script(script);
-    } else {
-      const std::optional<std::string> source = script_source(script);
-      if (source.has_value()) {
-        run_source(script, source.value(), script_filename(script));
-      }
-    }
-  }
-  // Pass 3: async scripts (classic and module) in document order
-  // (approximation of the spec's run-when-ready model).
-  for (dom::Element* script : scripts) {
-    if (!script->HasAttribute("async")) {
-      continue;
-    }
-    if (IsModuleScript(*script)) {
-      run_module_script(script);
-    } else {
-      const std::optional<std::string> source = script_source(script);
-      if (source.has_value()) {
-        run_source(script, source.value(), script_filename(script));
-      }
-    }
-  }
-
-  // Fire the document lifecycle events now that every script has run:
-  // parsing is complete, so DOMContentLoaded then load fire on the document
-  // (window-level listeners were registered on the document, so they run
-  // too).  Approximation: real browsers fire load only after all subresources
-  // finish, which this synchronous model has no signal for.
-  {
-    // Page handlers run here too, and a framework's hydration is typically
-    // attached to one of these two events -- it is script work, not layout.
-    const auto events_start = std::chrono::steady_clock::now();
-    binder->DispatchDocumentEvent("DOMContentLoaded");
-    // Counted per dispatch (two per load), because that is what the number means:
-    // a page with no listeners still dispatches both.
-    ++acc.event_dispatches;
-    binder->DispatchDocumentEvent("load");
-    ++acc.event_dispatches;
-    acc.events_ns += elapsed_ns(events_start);
-  }
-
-  // Scripts may have mutated the DOM; re-run the cascade so layout reflects
-  // the new state.  On a large document this is not cheap, and it is part of the
-  // script phase's wall time.
-  {
-    const auto restyle_start = std::chrono::steady_clock::now();
-    page.ReapplyStyles();
-    ++acc.restyles;
-    acc.restyle_ns += elapsed_ns(restyle_start);
-  }
-  if (timings != nullptr) {
-    timings->fetch_ms = ScriptAccumulator::ToMs(acc.fetch_ns);
-    timings->exec_ms = ScriptAccumulator::ToMs(acc.exec_ns);
-    timings->modules_ms = ScriptAccumulator::ToMs(acc.modules_ns);
-    timings->modules_wait_ms = ScriptAccumulator::ToMs(acc.sync_fetch_ns);
-    // The rest of the module segment is compile + run; clamped because the
-    // fetch timer starts inside the segment it is subtracted from.
-    timings->modules_eval_ms =
-        std::max<long long>(0, timings->modules_ms - timings->modules_wait_ms);
-    timings->events_ms = ScriptAccumulator::ToMs(acc.events_ns);
-    timings->restyle_ms = ScriptAccumulator::ToMs(acc.restyle_ns);
-    timings->fetches = acc.fetches;
-    timings->evaluations = acc.evaluations;
-    timings->modules = acc.modules;
-    timings->sync_fetch_calls = acc.sync_fetch_calls;
-    timings->event_dispatches = acc.event_dispatches;
-    timings->restyles = acc.restyles;
-  }
+  if (!advance() && continuation)
+    continuation->resume = std::move(advance);
   return binder;
 }
 

@@ -2,6 +2,23 @@
 #include "browser_controller_internal.h"
 
 namespace neko::browser {
+namespace {
+
+std::shared_ptr<renderer::Page> MakeBrowserPage()
+{
+  // A resource job or a GUI snapshot can release the last reference after
+  // both tab and view teardown have already trimmed their heaps. Keep the
+  // trim guard in the same allocation, destroyed after the Page's members.
+  struct PageStorage
+  {
+    HeapTrimOnExit trim;
+    renderer::Page page;
+  };
+  auto storage = std::make_shared<PageStorage>();
+  return {storage, &storage->page};
+}
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // Renderer-process mode (ADR 0016 M2)
@@ -34,7 +51,11 @@ void BrowserController::LoadHtmlInRenderer(Tab& tab,
   } else {
     // Shut the old child down before starting the new one (outside the lock:
     // the destructor reaps the process).
-    std::shared_ptr<RendererSession> retired = std::move(tab.session);
+    std::shared_ptr<RendererSession> retired;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      retired = std::move(tab.session);
+    }
     auto spawned = RendererSession::Spawn(renderer_executable_, origin);
     retired.reset();
     if (!spawned.has_value()) {
@@ -176,38 +197,16 @@ void BrowserController::MarkSessionFailed(Tab& tab, std::string_view message)
 // Fetch + content routing
 // ---------------------------------------------------------------------------
 
-void BrowserController::FetchAndLoad(Tab& tab,
-                                     const url::Url& url,
-                                     const std::string& initiator_site,
-                                     std::string method,
-                                     std::string body,
-                                     std::string content_type)
+BrowserController::DocumentFetch BrowserController::FetchDocument(const url::Url& url,
+                                                                  const RequestContext& context)
 {
-  NavigationDepthGuard guard(20);
-  if (guard.Exceeded()) {
-    NEKO_LOG_WARNING("navigation chain too deep; stopped at " + url.Serialize());
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      tab.content_type = ContentType::kError;
-      tab.error = std::make_shared<std::string>("navigation loop detected");
-      tab.title = "Navigation loop";
-    }
-    return;
-  }
+  // Pool-safe. Only request data crosses the thread boundary, never a Tab.
   const auto start = std::chrono::steady_clock::now();
-  const int64_t now = NowUnix();
-  // A top-level navigation: Lax cookies ride it, Strict ones do not when the
-  // initiator is cross-site.
-  RequestContext context;
-  context.initiator_site = initiator_site;
-  context.top_level_navigation = true;
-  context.method = std::move(method);
-  context.body = std::move(body);
-  context.content_type = std::move(content_type);
+  const auto& initiator_site = context.initiator_site;
   const storage::CookieSameSiteContext same_site{
       /*cross_site=*/!initiator_site.empty() && security::SiteForCookies(url) != initiator_site,
       /*top_level_navigation=*/true};
-  const std::string cookie = CookieHeader(url, now, same_site);
+  const std::string cookie = CookieHeader(url, NowUnix(), same_site);
   auto response = fetch_(url, cookie, context);
   const auto end = std::chrono::steady_clock::now();
   const double elapsed_ms = std::chrono::duration<double, std::milli>(end - start).count();
@@ -219,34 +218,42 @@ void BrowserController::FetchAndLoad(Tab& tab,
   entry.timestamp = NowUnix();
   if (!response) {
     entry.error = response.error().message();
+  } else {
+    entry.status = response.value().status_code;
+    entry.bytes = static_cast<int64_t>(response.value().body.size());
+  }
+  return {std::move(entry), std::move(response)};
+}
+
+void BrowserController::LoadResponse(Tab& tab, DocumentFetch fetched, PostToWorker post)
+{
+  const auto& requested = fetched.entry.url;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    network_log_.push_back(fetched.entry);
+  }
+  auto& response = fetched.response;
+  if (!response) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      network_log_.push_back(entry);
       tab.content_type = ContentType::kError;
       tab.error = std::make_shared<std::string>("network error: " + response.error().message());
       tab.title = "Network error";
     }
-    LogConsole("error", "failed to fetch " + url.Serialize() + ": " + response.error().message());
+    LogConsole("error", "failed to fetch " + requested + ": " + response.error().message());
     return;
-  }
-
-  entry.status = response.value().status_code;
-  entry.bytes = static_cast<int64_t>(response.value().body.size());
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    network_log_.push_back(entry);
   }
 
   // The transport returns the last hop's headers. Its URL owns both the
   // cookie domain check and the default path (RFC 6265, sections 5.1.4, 5.3).
   const std::string& final_url =
-      response.value().final_url.empty() ? url.Serialize() : response.value().final_url;
+      response.value().final_url.empty() ? requested : response.value().final_url;
   const auto destination = url::Url::Parse(final_url);
   if (destination &&
       (destination.value().scheme() == "http" || destination.value().scheme() == "https")) {
     // A transport redirect belongs to this navigation. Publish its address
     // before first paint, and keep Back/Forward and relative links in sync.
-    if (final_url != url.Serialize()) {
+    if (final_url != requested) {
       std::lock_guard<std::mutex> lock(mutex_);
       if (tab.history_index >= 0) {
         const auto index = static_cast<std::size_t>(tab.history_index);
@@ -276,13 +283,14 @@ void BrowserController::FetchAndLoad(Tab& tab,
   }
 
   const std::string response_content_type = response.value().GetHeader("content-type");
-  LoadBytes(tab, response.value().body, response_content_type, final_url);
+  LoadBytes(tab, response.value().body, response_content_type, final_url, std::move(post));
 }
 
 void BrowserController::LoadBytes(Tab& tab,
                                   std::string_view bytes,
                                   std::string_view content_type,
-                                  const std::string& final_url)
+                                  const std::string& final_url,
+                                  PostToWorker post)
 {
   const std::string ct = base::ToLower(content_type);
 
@@ -318,11 +326,8 @@ void BrowserController::LoadBytes(Tab& tab,
       LoadHtmlInRenderer(tab, bytes, content_type, final_url, origin);
       return;
     }
-    // Build the new page entirely on the worker thread and publish it in one
-    // atomic step: a published Page (and its payload) is never mutated by the
-    // worker afterwards, so the GUI can safely hold a shared handle and
-    // Layout/Rasterize/hit-test it at any time.
-    auto new_page = std::make_shared<renderer::Page>();
+    // The worker owns the live page, including after first paint.
+    auto new_page = MakeBrowserPage();
     // The HTTP Content-Type charset (if any) is the sniffing algorithm's
     // transport-layer hint; the BOM and <meta charset> still take precedence
     // inside Page::LoadHtml.
@@ -336,68 +341,6 @@ void BrowserController::LoadBytes(Tab& tab,
       tab.title = "Parse error";
       return;
     }
-    // Phase 8 M2: execute the page's <script> elements (inline text and
-    // external src=) with DOM bindings, fetching external scripts through the
-    // same fetch path (with cookies).  Scripts may mutate the DOM;
-    // RunPageScripts re-applies styles inside.  Console output from scripts
-    // goes to DevTools' console log.  Phase 8 M3: the page's JS also gets
-    // localStorage (scoped to the page origin) and fetch.
-    browser::PageScriptServices services;
-    services.local_storage = &local_storage_;
-    // window.sessionStorage is tab-scoped: values survive navigation within
-    // this tab and vanish when it is closed (WHATWG HTML 7.1).
-    services.session_storage = &tab.session_storage;
-    services.indexed_db = &indexed_db_;
-    services.cookies = &cookies_;
-    services.origin = origin;
-    // Seed the script-visible session history (window.history) with the loaded
-    // URL; the page's pushState/replaceState extend it.  Worker-thread only.
-    tab.script_history = {final_url};
-    tab.script_history_index = 0;
-    services.script_history = &tab.script_history;
-    services.script_history_index = &tab.script_history_index;
-    // Scroll bridging: the tab's offset is read live (window.scrollY) and a
-    // script-requested scroll bumps the GUI-visible latch for the WebView to
-    // apply to its scroll bar.  [this] and &tab are worker-thread only.
-    services.scroll_offset_y = &tab.scroll_offset_y;
-    services.set_scroll_request = [this, &tab](int, float y) { SetTabScrollRequest(tab.id, y); };
-    // Focus control (WHATWG HTML §6.6): Element.focus()/blur(),
-    // document.activeElement and document.hasFocus() go through the browser's
-    // focus state -- the same machinery clicks, Tab and autofocus use.  The
-    // page is not published on the tab yet, so these callbacks target
-    // |new_page| explicitly; a script may focus during the load, and
-    // ApplyAutofocus below then leaves that focus alone.  They never dispatch
-    // the focus events themselves: the binder that called focus() runs the UI
-    // Events sequence, so handlers fire in the calling realm.  [&tab] and
-    // |new_page| are worker-thread only, like the binder they outlive.
-    services.focus_element = [&tab, new_page](dom::Element& element) {
-      if (!CanFocus(element, new_page.get())) {
-        return false;
-      }
-      if (tab.focused_element != &element) {
-        SetFocusState(&tab, &element, new_page.get());
-        // Script focus behaves like keyboard focus: a text control's contents
-        // are selected (browsers' focus()/select() behavior).
-        FocusTextControlSelection(element, /*select_contents=*/true);
-      }
-      return true;
-    };
-    services.blur_element = [&tab, new_page](dom::Element& element) {
-      if (tab.focused_element != &element) {
-        return false;
-      }
-      SetFocusState(&tab, nullptr, new_page.get());
-      return true;
-    };
-    services.active_element = [&tab, new_page]() -> dom::Element* {
-      const dom::Document* document = new_page->document();
-      if (tab.focused_element == nullptr || document == nullptr ||
-          !IsInDocument(*tab.focused_element, *document)) {
-        return nullptr;
-      }
-      return tab.focused_element;
-    };
-    services.has_focus = [this, &tab]() { return ActiveTab() == &tab; };
     // The page's own site: these are subresource requests initiated by it.
     RequestContext subresource_context;
     if (const base::Result<url::Url> page_url = url::Url::Parse(final_url); page_url.has_value()) {
@@ -416,6 +359,9 @@ void BrowserController::LoadBytes(Tab& tab,
     // Fetch and apply the page's external <link rel=stylesheet> sheets before
     // scripts run, so scripts see the fully styled cascade.
     FetchExternalStylesheets(*new_page, final_url, fetch_subresource, *pool_);
+    if (!FindTab(tab.id)) {
+      return; // closed while waiting for resources
+    }
     // Everything the first frame must already show, applied before it is
     // painted: the tab's zoom (a zoomed tab keeps it across navigations), a saved
     // login filled into the form (so the user does not see empty fields fill in
@@ -446,137 +392,25 @@ void BrowserController::LoadBytes(Tab& tab,
     // add -- and if a script navigates instead (baidu.com's anti-bot redirect),
     // the frame is replaced like any other intermediate paint.
     PublishFirstPaint(tab, new_page, final_url);
-    // The navigation request lives in the tab (stable address): the runtime's
-    // callback keeps writing into it when a timer navigates later.
-    tab.pending_script_navigation = {};
-    tab.pending_form_submission = {};
-    // The runtime's location callbacks keep this handle alive; alias the tab's
-    // storage (owned by the tab, which outlives the runtime) instead of
-    // handing out a bare pointer.
-    std::shared_ptr<ScriptRequestedNavigation> nav_recorder(&tab.pending_script_navigation,
-                                                            [](ScriptRequestedNavigation*) {});
-    tab.script_runtime = RunPageScripts(
-        *new_page,
-        final_url,
-        [this](const url::Url& script_url, const RequestContext& context) {
-          storage::CookieSameSiteContext same_site;
-          same_site.cross_site = !context.initiator_site.empty() &&
-                                 security::SiteForCookies(script_url) != context.initiator_site;
-          const auto cookie = context.send_credentials
-                                  ? CookieHeader(script_url, NowUnix(), same_site)
-                                  : std::string();
-          auto result = fetch_(script_url, cookie, context);
-          if (result && context.single_hop && context.send_credentials &&
-              (result.value().final_url.empty() ||
-               result.value().final_url == script_url.Serialize())) {
-            for (const auto& header : result.value().headers) {
-              if (base::AsciiEqualsIgnoreCase(header.name, "set-cookie"))
-                cookies_.SetCookieFromHeader(script_url, header.value, NowUnix());
-            }
-          }
-          return result;
-        },
-        [this](std::string_view level, std::string_view text) { LogConsole(level, text); },
-        pool(),
-        services,
-        std::move(nav_recorder),
-        /*timings=*/nullptr,
-        &tab.pending_form_submission);
-
-    // A script may have called form.submit()/requestSubmit() while the
-    // document was loading (auto-submitting redirect pages).  Run the
-    // submission against the not-yet-published document: if it navigates, it
-    // replaces this document before it is ever shown.
-    if (tab.pending_form_submission.form != nullptr) {
-      const ScriptRequestedFormSubmission request = tab.pending_form_submission;
-      tab.pending_form_submission = {};
-      const bool navigated = RunFormSubmission(tab, *new_page, final_url, request);
-      if (navigated) {
-        return;
+    const ScriptFetcher fetch_script = [this](const url::Url& script_url,
+                                              const RequestContext& context) {
+      storage::CookieSameSiteContext same_site;
+      same_site.cross_site = !context.initiator_site.empty() &&
+                             security::SiteForCookies(script_url) != context.initiator_site;
+      const auto cookie =
+          context.send_credentials ? CookieHeader(script_url, NowUnix(), same_site) : std::string();
+      auto result = fetch_(script_url, cookie, context);
+      if (result && context.single_hop && context.send_credentials &&
+          (result.value().final_url.empty() ||
+           result.value().final_url == script_url.Serialize())) {
+        for (const auto& header : result.value().headers) {
+          if (base::AsciiEqualsIgnoreCase(header.name, "set-cookie"))
+            cookies_.SetCookieFromHeader(script_url, header.value, NowUnix());
+        }
       }
-    }
-
-    // A script may have requested a navigation (window.location.href=,
-    // assign()/replace(), or reload()) — e.g. Baidu's anti-bot page replaces
-    // the URL.  Act on it instead of publishing the script's own document;
-    // the requested navigation is already resolved to an absolute URL.
-    const std::string requested_url = tab.pending_script_navigation.url;
-    const bool requested_reload = tab.pending_script_navigation.is_reload;
-    tab.pending_script_navigation = {};
-    if (!requested_url.empty()) {
-      NavigateToUrl(tab, requested_url);
-      return;
-    }
-    if (requested_reload && !tab.url.empty()) {
-      NavigateToUrl(tab, tab.url);
-      return;
-    }
-
-    // Autofocus processing (HTML §6.6.1) runs once the document has loaded and
-    // after every navigation decision was taken; a script that focused another
-    // element during the load wins (ApplyAutofocus checks the tab state).
-    ApplyAutofocus(tab, *new_page);
-
-    // Publish first so the UI paints text immediately; <img>/<video>
-    // subresources load on the pool afterwards and pop in through the
-    // page-version invalidation + periodic refresh (a single failing CDN
-    // request used to block first paint for its whole connect timeout).
-    std::string title = new_page->document()->Title();
-    if (title.empty())
-      title = final_url;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      tab.content_type = ContentType::kHtml;
-      tab.page = new_page; // shared: the background task keeps it alive
-      // A fresh document must produce a fresh viewport frame (ADR 0020).
-      tab.frame_dirty = true;
-      tab.title = std::move(title);
-      // Reflect a script history.pushState/replaceState in the address bar.
-      // Only when the page actually pushed/replaced (the ended-on entry differs
-      // from the loaded URL): otherwise leave the controller's own tab.url
-      // (e.g. a bare file path) untouched.
-      if (!tab.script_history.empty() && tab.script_history_index < tab.script_history.size() &&
-          tab.script_history[tab.script_history_index] != final_url) {
-        tab.url = tab.script_history[tab.script_history_index];
-      }
-    }
-    RecordVisit(final_url, tab.title);
-
-    // Web fonts are allowed to arrive after first paint. The page is shared
-    // with this task, and Page synchronizes font registration and layout
-    // invalidation for the UI thread.
-    // Worker-thread actions run serially, so no navigation can replace
-    // tab.page behind our back while this task runs.
-    if (pool_->thread_count() >= 4) {
-      // Each loader uses the remaining workers for per-URL futures. With the
-      // normal hardware-sized pool there are enough workers for all three
-      // outer tasks and their nested URL work to make progress together.
-      pool_->Post(
-          [page = std::shared_ptr(new_page), final_url, fetch_subresource, &pool = *pool_]() {
-            FetchWebFonts(*page, final_url, fetch_subresource, pool);
-          });
-      pool_->Post(
-          [page = std::shared_ptr(new_page), final_url, fetch_subresource, &pool = *pool_]() {
-            FetchPageImages(*page, final_url, fetch_subresource, pool);
-          });
-      pool_->Post(
-          [page = std::shared_ptr(new_page), final_url, fetch_subresource, &pool = *pool_]() {
-            FetchPageVideos(*page, final_url, fetch_subresource, pool);
-          });
-    } else if (pool_->thread_count() >= 2) {
-      // With fewer workers, one outer task avoids nested-future starvation.
-      pool_->Post(
-          [page = std::shared_ptr(new_page), final_url, fetch_subresource, &pool = *pool_]() {
-            FetchWebFonts(*page, final_url, fetch_subresource, pool);
-            FetchPageImages(*page, final_url, fetch_subresource, pool);
-            FetchPageVideos(*page, final_url, fetch_subresource, pool);
-          });
-    } else {
-      // Single-worker pool: decoding inside a pool task would deadlock on
-      // its own futures — keep the old inline path.
-      FetchPageImages(*new_page, final_url, fetch_subresource, *pool_);
-      FetchPageVideos(*new_page, final_url, fetch_subresource, *pool_);
-    }
+      return result;
+    };
+    FinishHtml(tab, new_page, final_url, fetch_subresource, fetch_script, std::move(post));
     return;
   }
 
@@ -698,6 +532,244 @@ void BrowserController::LoadBytes(Tab& tab,
 void BrowserController::RecordVisit(const std::string& url, const std::string& title)
 {
   history_.RecordVisit(url, title, NowUnix());
+}
+
+void BrowserController::FinishHtml(Tab& tab,
+                                   std::shared_ptr<renderer::Page> new_page,
+                                   const std::string& final_url,
+                                   const FetchFn& fetch_subresource,
+                                   const ScriptFetcher& fetch_script,
+                                   PostToWorker post)
+{
+  // Keep the page alive through any synchronous script navigation.
+  auto document_lock = new_page->AcquireDomLock();
+  const bool after_load = !tab.loading && !tab.pending_scripts.dynamic.empty();
+  if (tab.pending_scripts.resume || after_load) {
+    // A body can insert another script. A deque keeps the current element
+    // stable, and each inserted body has its own wake-up.
+    auto& dynamic = tab.pending_scripts.dynamic;
+    const auto count = dynamic.size();
+    for (std::size_t i = 0; i < count; ++i) {
+      if (!dynamic.front()(*tab.script_runtime))
+        break;
+      dynamic.pop_front();
+    }
+    if (tab.pending_scripts.resume && tab.pending_scripts.resume())
+      tab.pending_scripts.resume = {};
+  } else {
+    if (post) {
+      // Each completed resource wakes the owner. Never pass page pointers,
+      // runtime state, or a suspended script loop to a pool thread.
+      tab.pending_scripts.notify = [this,
+                                    id = tab.id,
+                                    generation = tab.navigation_generation,
+                                    final_url,
+                                    post = std::move(post),
+                                    fetch_subresource,
+                                    fetch_script] {
+        post([this, id, generation, final_url, fetch_subresource, fetch_script] {
+          Tab* current = FindTab(id);
+          if (!current || current->navigation_generation != generation ||
+              (!current->pending_scripts.resume && current->pending_scripts.dynamic.empty()))
+            return;
+          NavigationDepthGuard guard(20);
+          FinishHtml(*current, current->page, final_url, fetch_subresource, fetch_script, {});
+          std::lock_guard<std::mutex> lock(mutex_);
+          current->loading = static_cast<bool>(current->pending_scripts.resume);
+        });
+      };
+    }
+    // Phase 8 M2: execute the page's <script> elements (inline text and
+    // external src=) with DOM bindings, fetching external scripts through the
+    // same fetch path (with cookies).  Scripts may mutate the DOM;
+    // RunPageScripts re-applies styles inside.  Console output from scripts
+    // goes to DevTools' console log.  Phase 8 M3: the page's JS also gets
+    // localStorage (scoped to the page origin) and fetch.
+    browser::PageScriptServices services;
+    services.local_storage = &local_storage_;
+    // window.sessionStorage is tab-scoped: values survive navigation within
+    // this tab and vanish when it is closed (WHATWG HTML 7.1).
+    services.session_storage = &tab.session_storage;
+    services.indexed_db = &indexed_db_;
+    services.cookies = &cookies_;
+    services.origin = tab.origin;
+    // Seed the script-visible session history (window.history) with the loaded
+    // URL; the page's pushState/replaceState extend it.  Worker-thread only.
+    tab.script_history = {final_url};
+    tab.script_history_index = 0;
+    services.script_history = &tab.script_history;
+    services.script_history_index = &tab.script_history_index;
+    // Scroll bridging: the tab's offset is read live (window.scrollY) and a
+    // script-requested scroll bumps the GUI-visible latch for the WebView to
+    // apply to its scroll bar.  [this] and &tab are worker-thread only.
+    services.scroll_offset_y = &tab.scroll_offset_y;
+    services.set_scroll_request = [this, &tab](int, float y) { SetTabScrollRequest(tab.id, y); };
+    // Focus control (WHATWG HTML §6.6): Element.focus()/blur(),
+    // document.activeElement and document.hasFocus() go through the browser's
+    // focus state -- the same machinery clicks, Tab and autofocus use.  The
+    // page may be replaced by a navigation, so these callbacks target
+    // |new_page| explicitly; a script may focus during the load, and
+    // ApplyAutofocus below then leaves that focus alone.  They never dispatch
+    // the focus events themselves: the binder that called focus() runs the UI
+    // Events sequence, so handlers fire in the calling realm.  [&tab] and
+    // |new_page| are worker-thread only, like the binder they outlive.
+    services.focus_element = [&tab, new_page](dom::Element& element) {
+      if (!CanFocus(element, new_page.get())) {
+        return false;
+      }
+      if (tab.focused_element != &element) {
+        SetFocusState(&tab, &element, new_page.get());
+        // Script focus behaves like keyboard focus: a text control's contents
+        // are selected (browsers' focus()/select() behavior).
+        FocusTextControlSelection(element, /*select_contents=*/true);
+      }
+      return true;
+    };
+    services.blur_element = [&tab, new_page](dom::Element& element) {
+      if (tab.focused_element != &element) {
+        return false;
+      }
+      SetFocusState(&tab, nullptr, new_page.get());
+      return true;
+    };
+    services.active_element = [&tab, new_page]() -> dom::Element* {
+      const dom::Document* document = new_page->document();
+      if (tab.focused_element == nullptr || document == nullptr ||
+          !IsInDocument(*tab.focused_element, *document)) {
+        return nullptr;
+      }
+      return tab.focused_element;
+    };
+    services.has_focus = [this, &tab]() { return ActiveTab() == &tab; };
+    // The navigation request lives in the tab (stable address): the runtime's
+    // callback keeps writing into it when a timer navigates later.
+    tab.pending_script_navigation = {};
+    tab.pending_form_submission = {};
+    // The runtime's location callbacks keep this handle alive; alias the tab's
+    // storage (owned by the tab, which outlives the runtime) instead of
+    // handing out a bare pointer.
+    std::shared_ptr<ScriptRequestedNavigation> nav_recorder(&tab.pending_script_navigation,
+                                                            [](ScriptRequestedNavigation*) {});
+    tab.script_runtime = RunPageScripts(
+        *new_page,
+        final_url,
+        fetch_script,
+        [this](std::string_view level, std::string_view text) { LogConsole(level, text); },
+        pool(),
+        services,
+        std::move(nav_recorder),
+        /*timings=*/nullptr,
+        &tab.pending_form_submission,
+        &tab.pending_scripts);
+  }
+
+  if (!FindTab(tab.id)) {
+    return; // closed while waiting for resources
+  }
+  // A script can submit a form before the load completes. Handle it
+  // before resuming parser scripts or committing the final document.
+  if (tab.pending_form_submission.form != nullptr) {
+    const ScriptRequestedFormSubmission request = tab.pending_form_submission;
+    tab.pending_form_submission = {};
+    const bool navigated = RunFormSubmission(tab, *new_page, final_url, request);
+    if (navigated) {
+      return;
+    }
+  }
+
+  // A script may have requested a navigation (window.location.href=,
+  // assign()/replace(), or reload()) — e.g. Baidu's anti-bot page replaces
+  // the URL.  Act on it instead of publishing the script's own document;
+  // the requested navigation is already resolved to an absolute URL.
+  const std::string requested_url = tab.pending_script_navigation.url;
+  const bool requested_reload = tab.pending_script_navigation.is_reload;
+  tab.pending_script_navigation = {};
+  if (!requested_url.empty()) {
+    document_lock.unlock();
+    NavigateToUrl(tab, requested_url);
+    return;
+  }
+  if (requested_reload && !tab.url.empty()) {
+    document_lock.unlock();
+    NavigateToUrl(tab, tab.url);
+    return;
+  }
+
+  if (after_load) {
+    RefreshTabTitle(tab);
+    const bool style_changed = ReflectScriptStyleMutations(tab);
+    const bool dom_changed = tab.script_runtime->TakeDomDirty();
+    if (style_changed || dom_changed)
+      SchedulePendingImageFetch(tab);
+    tab.frame_dirty = true;
+    RepaintNow(tab.id);
+    return;
+  }
+  if (tab.pending_scripts.resume) {
+    RefreshTabTitle(tab);
+    tab.frame_dirty = true;
+    return;
+  }
+
+  // Autofocus processing (HTML §6.6.1) runs once the document has loaded and
+  // after every navigation decision was taken; a script that focused another
+  // element during the load wins (ApplyAutofocus checks the tab state).
+  ApplyAutofocus(tab, *new_page);
+
+  // Publish first so the UI paints text immediately; <img>/<video>
+  // subresources load on the pool afterwards and pop in through the
+  // page-version invalidation + periodic refresh (a single failing CDN
+  // request used to block first paint for its whole connect timeout).
+  std::string title = new_page->document()->Title();
+  if (title.empty())
+    title = final_url;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    tab.content_type = ContentType::kHtml;
+    tab.page = new_page; // shared: the background task keeps it alive
+    // A fresh document must produce a fresh viewport frame (ADR 0020).
+    tab.frame_dirty = true;
+    tab.title = std::move(title);
+    // Reflect a script history.pushState/replaceState in the address bar.
+    // Only when the page actually pushed/replaced (the ended-on entry differs
+    // from the loaded URL): otherwise leave the controller's own tab.url
+    // (e.g. a bare file path) untouched.
+    if (!tab.script_history.empty() && tab.script_history_index < tab.script_history.size() &&
+        tab.script_history[tab.script_history_index] != final_url) {
+      tab.url = tab.script_history[tab.script_history_index];
+    }
+  }
+  document_lock.unlock();
+  RecordVisit(final_url, tab.title);
+
+  // The three independent loaders can outlive the tab and each other.
+  // Share one immutable copy of the request context across their jobs.
+  if (pool_->thread_count() >= 2) {
+    const auto fetch = std::make_shared<const FetchFn>(fetch_subresource);
+    if (pool_->thread_count() >= 4) {
+      pool_->Post([page = new_page, final_url, fetch, &pool = *pool_] {
+        FetchWebFonts(*page, final_url, *fetch, pool);
+      });
+      pool_->Post([page = new_page, final_url, fetch, &pool = *pool_] {
+        FetchPageImages(*page, final_url, *fetch, pool);
+      });
+      pool_->Post([page = std::move(new_page), final_url, fetch, &pool = *pool_] {
+        FetchPageVideos(*page, final_url, *fetch, pool);
+      });
+    } else {
+      // Leave room for the loaders' per-URL requests in a small pool.
+      pool_->Post([page = std::move(new_page), final_url, fetch, &pool = *pool_] {
+        FetchWebFonts(*page, final_url, *fetch, pool);
+        FetchPageImages(*page, final_url, *fetch, pool);
+        FetchPageVideos(*page, final_url, *fetch, pool);
+      });
+    }
+  } else {
+    // Single-worker pool: decoding inside a pool task would deadlock on
+    // its own futures — keep the old inline path.
+    FetchPageImages(*new_page, final_url, fetch_subresource, *pool_);
+    FetchPageVideos(*new_page, final_url, fetch_subresource, *pool_);
+  }
 }
 
 } // namespace neko::browser

@@ -773,6 +773,49 @@ TEST(LayoutTest, ConsecutiveBrProduceEmptyLines)
   EXPECT_GT(p->height, p->lines[0].height + p->lines[1].height);
 }
 
+TEST(LayoutTest, LeadingBrEndsAnEmptyLine)
+{
+  Page page = Build("<body><div style='line-height:24px'><br>text</div></body>");
+  const auto* box = FindBox(*page.root, "div", *page.doc);
+  ASSERT_NE(box, nullptr);
+  ASSERT_EQ(box->lines.size(), 2u);
+  EXPECT_TRUE(box->lines.front().runs.empty());
+  EXPECT_FLOAT_EQ(box->lines.front().height, 24.0f);
+  ASSERT_EQ(box->lines.back().runs.size(), 1u);
+  EXPECT_GE(box->lines.back().runs.front().y, box->y + 24.0f);
+}
+
+TEST(LayoutTest, TrailingBrEndsTheCurrentLineWithoutAddingAnother)
+{
+  Page page = Build("<body><div><img width=48 height=32><br><br></div><p>text<br></p></body>");
+  const auto* box = FindBox(*page.root, "div", *page.doc);
+  ASSERT_NE(box, nullptr);
+  ASSERT_EQ(box->lines.size(), 2u);
+  EXPECT_EQ(box->lines.front().boxes.size(), 1u);
+  EXPECT_TRUE(box->lines.back().boxes.empty());
+  EXPECT_FLOAT_EQ(box->height, box->lines.front().height + box->lines.back().height);
+  const auto* text = FindBox(*page.root, "p", *page.doc);
+  ASSERT_NE(text, nullptr);
+  EXPECT_EQ(text->lines.size(), 1u);
+}
+
+TEST(LayoutTest, PreservedNewlinesKeepBlankLinesAndEndAtTheLastBreak)
+{
+  for (const std::string mode : {"pre", "pre-wrap", "pre-line"}) {
+    SCOPED_TRACE(mode);
+    Page page =
+        Build("<body><div style='white-space:" + mode + "'>\nfirst\n\nlast\r\n</div></body>");
+    const auto* box = FindBox(*page.root, "div", *page.doc);
+    ASSERT_NE(box, nullptr);
+    ASSERT_EQ(box->lines.size(), 4u);
+    EXPECT_TRUE(box->lines[0].runs.empty());
+    EXPECT_TRUE(box->lines[2].runs.empty());
+    EXPECT_GT(box->lines[2].height, 0.0f);
+    ASSERT_EQ(box->lines[3].runs.size(), 1u);
+    EXPECT_EQ(box->lines[3].runs.front().text, "last");
+  }
+}
+
 TEST(LayoutTest, BrInsideInlineElement)
 {
   // <br> nested in an inline element still breaks the line.
@@ -1364,12 +1407,12 @@ TEST(LayoutTest, AutoTableReservesPercentageColumnsAroundAnIntrinsicControl)
     ASSERT_EQ(table->children.size(), 1u);
     const auto& cells = table->children.front()->children;
     ASSERT_EQ(cells.size(), 3u);
-    EXPECT_FLOAT_EQ(table->width, viewport == 800 ? 480 : 320);
+    EXPECT_FLOAT_EQ(table->width, viewport == 800.0f ? 480.0f : 320.0f);
     EXPECT_FLOAT_EQ(table->x + table->width / 2, viewport / 2);
     EXPECT_FLOAT_EQ(cells[1]->width, 240);
     EXPECT_FLOAT_EQ(cells[2]->x, cells[1]->x + field->width);
     EXPECT_FLOAT_EQ(cells[2]->x + cells[2]->width, table->x + table->width);
-    if (viewport == 800) {
+    if (viewport == 800.0f) {
       EXPECT_FLOAT_EQ(cells[0]->width, 120);
       EXPECT_FLOAT_EQ(cells[2]->width, 120);
       EXPECT_FLOAT_EQ(field->x + field->width / 2, viewport / 2);

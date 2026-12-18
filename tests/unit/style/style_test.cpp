@@ -32,10 +32,12 @@ TEST(StyleTest, CssomPreservesEveryEightBitAlphaAndReducesBoxShorthands)
     const auto parsed = css::ParseColor(value);
     ASSERT_TRUE(parsed.has_value()) << value;
     EXPECT_EQ(*parsed, *style.color) << value;
-    if (alpha == 128)
+    if (alpha == 128) {
       EXPECT_EQ(value, "rgba(10, 20, 30, 0.5)");
-    if (alpha == 255)
+    }
+    if (alpha == 255) {
       EXPECT_EQ(value, "rgb(10, 20, 30)");
+    }
   }
   style.margin_left_auto = style.margin_right_auto = true;
   style.padding_left.value = 1.5F;

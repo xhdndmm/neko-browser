@@ -183,6 +183,9 @@ public:
   // Recursive: a script callback may re-enter a Page method on the same
   // thread.
   std::unique_lock<std::recursive_mutex> AcquireDomLock();
+  // GUI callers must skip live DOM reads if the worker is busy. As with
+  // AcquireDomLock, the Page must outlive the returned lock.
+  [[nodiscard]] std::unique_lock<std::recursive_mutex> TryAcquireDomLock() const;
 
   // The layout viewport in CSS pixels: the window's viewport divided by the
   // page zoom, i.e. exactly what window.innerWidth/innerHeight must report.
@@ -219,6 +222,10 @@ public:
   // enables parallel band rasterization.  Used by the UI's cached repaint.
   void
   RasterizeFull(paint::Rasterizer& raster, float y_offset, base::ThreadPool* pool = nullptr) const;
+
+  // Whether the cached display list still matches the frame and all its pixels
+  // scroll together. The caller also checks frame dimensions and animations.
+  [[nodiscard]] bool CanScrollBlit(std::uint64_t frame_layout_version) const;
 
   // Rasterizes only screen rows [band_y0, band_y1) of an existing rasterizer
   // (same buffer size), used by the UI's scroll blit and by the banded
@@ -532,20 +539,6 @@ private:
   // Bumped on every content mutation (load, style, layout, image).
   std::uint64_t version_ = 0;
   std::uint64_t document_version_ = 0;
-
-  // Whether the layout tree is current for |layout_version_|.  Geometry
-  // queries (ElementBoxGeometry and friends) used to run a whole layout pass
-  // each time they found a stale tree; a page that reads offsetWidth in a loop
-  // over many elements then laid the document out once per read.  The layout
-  // runs once per version and every query in between reads the same tree.
-  // Dropping the tree or re-running the cascade goes through InvalidateLayout()
-  // so this flag can never outlive the tree it describes.
-  bool layout_current_ = false;
-  std::uint64_t layout_version_ = 0;
-  void InvalidateLayout()
-  {
-    layout_current_ = false;
-  }
 
   // Whether styles_ reflects the current document (LoadHtml and every
   // ReapplyStyles variant set it; DOM mutations that bypass them do not).

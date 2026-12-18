@@ -1,4 +1,4 @@
-# release.yml（test-windows-arm64 任务，runs-on: windows-11-vs2026-arm）：
+# 可选的 Windows ARM64 交叉测试工具，发布流程不调用。
 # 在原生 ARM64 runner 上运行 windows-arm64 交叉编译产物的测试套件。
 #
 # 测试载荷由 stage-tests-windows-arm64.ps1 在 x64 构建任务里打包（artifact
@@ -164,8 +164,6 @@ $env:PATH = [IO.Path]::Combine($StageDir, 'runtime/bin') + [IO.Path]::PathSepara
 $env:QT_QPA_PLATFORM_PLUGIN_PATH = [IO.Path]::Combine($StageDir, 'runtime/plugins/platforms')
 
 # --- 4. ctest ----------------------------------------------------------------
-# 与其它平台相同的套件与语义；--output-on-failure / --no-tests=error 对应
-# CMakePresets 里 release testPreset 的 output/execution 设置。
 & ctest --test-dir "$StageDir/tests" -C Release --output-on-failure --no-tests=error
 if ($LASTEXITCODE -ne 0) { throw "ctest 失败（exit $LASTEXITCODE）" }
 Write-Host "test-windows-arm64: OK"

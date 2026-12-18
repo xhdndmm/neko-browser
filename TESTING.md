@@ -70,10 +70,16 @@ python3 tools/measure_rss.py --json -- <command>   # 机器可读输出
 
 - `UiSmokeTest.ClosingTabReleasesThePage` / `ClosingTabInWindowReleasesThePage`
   用 `weak_ptr` 断言关闭标签页后 `Page` 被销毁（跨平台、确定性）；
-- `UiSmokeTest.ClosingTabsReturnsMemory`（Linux + glibc）断言关闭后 RSS 确实下降：
+- `UiSmokeTest.ClosingTabsReturnsMemory`（Linux + glibc）等待长页面首帧、历史记录提交
+  和提交后的重绘完成，再采集 RSS。
+  关闭最后一个标签后，等待新的空白标签激活且原页面的弱引用失效，再采集 RSS。
+  这样能避免在布局尚未完成时取样，也能区分关闭前后同为一个标签的状态。
   glibc 会把已释放的块留在 per-thread arena 中，必须由 `base::ReleaseFreeMemory()`
   （`malloc_trim`）显式归还给 OS，否则对象已释放而 RSS 不动。断言很宽松
   （仅在载入增量 > 20 MiB 时要求释放 ≥ 1/4），sanitizer 构建只打印不断言。
+
+WebIDL 一致性测试使用 CMake 配置时找到的 `NEKO_CLANG_FORMAT`。
+仅安装 `clang-format-18` 的环境无需另建 `clang-format` 符号链接。
 
 ## Sanitizer 测试
 

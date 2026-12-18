@@ -7,6 +7,7 @@
 #include "neko/dom/query.h"
 #include "neko/html/input_value.h"
 #include "neko/layout/layout_tree.h"
+#include "neko/network/http.h"
 #include "neko/storage/file_util.h"
 #include "neko/storage/password_store.h"
 #include "neko/ui/browser_worker.h"
@@ -29,12 +30,17 @@
 #include <QMouseEvent>
 #include <QPixmap>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSemaphore>
+#include <QSemaphoreReleaser>
 #include <QTabBar>
+#include <QTabWidget>
 #include <QToolBar>
 #include <QToolButton>
 #include <QTranslator>
+#include <QTreeWidget>
 #include <QWheelEvent>
 #include <QWidget>
 #include <QtTest>
@@ -43,9 +49,11 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <gtest/gtest.h>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 
 // True in ASan/TSan builds: their allocators replace malloc and do not
@@ -131,6 +139,17 @@ template <typename Predicate> bool WaitFor(Predicate predicate, int timeout_ms =
   return predicate();
 }
 
+// The worker can publish a title or layout before its queued StateChanged
+// reaches MainWindow::SyncTabs. Wait for the GUI to own this tab's view too.
+neko::ui::WebView* WaitForActiveView(neko::ui::MainWindow& window, neko::ui::BrowserWorker& worker)
+{
+  const bool ready = WaitFor([&] {
+    const auto* view = window.ActiveView();
+    return view != nullptr && view->tab_id() == worker.SnapshotActiveTab().id;
+  });
+  return ready ? window.ActiveView() : nullptr;
+}
+
 // Holds a Page's DOM lock for as long as it is in scope.
 //
 // The worker thread replaces the layout tree and the style cache under that lock
@@ -196,6 +215,382 @@ TEST(UiSmokeTest, SteadyStateDrivesTheGuiCadence)
   EXPECT_GE(stats.pump.breakdown.raf, 1u);
 }
 
+// The test controls when each response arrives. QSemaphoreReleaser unblocks
+// the fetch even on a fatal assertion, before the worker joins its threads.
+// The bounded wait is a deadlock backstop if Qt itself blocks inside an event.
+struct NavigationResponses
+{
+  std::atomic<bool> document_pending{false};
+  std::atomic<bool> script_pending{false};
+  std::string before_script;
+  std::string script_tag = "<script async src='/late.js'></script>";
+  std::atomic<int> unexpected_requests{0};
+  QSemaphore send_document;
+  QSemaphore send_script;
+
+  neko::base::Result<neko::network::HttpResponse>
+  operator()(const neko::url::Url& url, std::string_view, const neko::browser::RequestContext&)
+  {
+    neko::network::HttpResponse response;
+    response.status_code = 200;
+    if (url.path() == "/") {
+      document_pending = true;
+      const bool released = send_document.tryAcquire(1, 15000);
+      document_pending = false;
+      if (!released)
+        return neko::base::Error::Network("document was never released");
+      response.headers = {{"content-type", "text/html"}, {"set-cookie", "loaded=yes; Path=/"}};
+      response.body = "<title>Early</title><body><div style='height:4000px'>first frame</div>" +
+                      before_script + script_tag + "</body>";
+    } else if (url.path() == "/late.js") {
+      script_pending = true;
+      const bool released = send_script.tryAcquire(1, 15000);
+      script_pending = false;
+      if (!released)
+        return neko::base::Error::Network("script was never released");
+      response.headers = {{"content-type", "text/javascript"}};
+      response.body = "document.cookie='script=ran'; document.title='Finished';";
+    } else {
+      ++unexpected_requests;
+      return neko::base::Error::Network("unexpected request");
+    }
+    return response;
+  }
+};
+
+TEST(UiSmokeTest, AddressBarShowsFirstFrameWhileScriptIsPending)
+{
+  TempProfile tp;
+  NavigationResponses responses;
+  neko::ui::BrowserWorker worker(
+      QString::fromStdString(tp.path()), nullptr, {}, {}, std::ref(responses));
+  neko::ui::MainWindow window(&worker);
+  window.resize(800, 600);
+  window.show();
+  ASSERT_NE(WaitForActiveView(window, worker), nullptr);
+  {
+    QSemaphoreReleaser send_script(responses.send_script);
+    {
+      QSemaphoreReleaser send_document(responses.send_document);
+      window.AddressBar()->setText(QStringLiteral("http://example.test/"));
+      SendKey(window.AddressBar(), Qt::Key_Return);
+      ASSERT_TRUE(WaitFor([&] { return responses.document_pending.load(); }));
+      // A queued refresh from opening the blank tab must not deliver the frame.
+      QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
+    }
+    // The scrollbar is driven by the frame the WebView has actually received.
+    // A worker-only snapshot would also pass when Qt never gets notified.
+    ASSERT_TRUE(WaitFor([&] {
+      auto* view = window.ActiveView();
+      return responses.script_pending.load() && view != nullptr &&
+             view->verticalScrollBar()->maximum() > 0;
+    }));
+    EXPECT_EQ(worker.SnapshotActiveTab().title, "Early");
+  }
+  EXPECT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "Finished"; }));
+}
+
+TEST(UiSmokeTest, AddressBarRunsEarlierInlineHandlersBeforeSlowExternalScript)
+{
+  TempProfile tp;
+  NavigationResponses responses;
+  responses.send_document.release();
+  responses.before_script =
+      "<script type='importmap' src='/ignored.json'>{}</script>"
+      "<script>document.addEventListener('keydown', function() {"
+      "document.cookie='input=received'; }); document.cookie='inline=ran';</script>";
+  neko::ui::BrowserWorker worker(
+      QString::fromStdString(tp.path()), nullptr, {}, {}, std::ref(responses));
+  neko::ui::MainWindow window(&worker);
+  window.show();
+  ASSERT_NE(WaitForActiveView(window, worker), nullptr);
+  {
+    QSemaphoreReleaser send_script(responses.send_script);
+    worker.NavigateActive("http://example.test/");
+    ASSERT_TRUE(WaitFor(
+        [&] { return responses.script_pending.load() && worker.SnapshotCookieCount() == 2; }));
+    worker.DispatchKeyboard(worker.SnapshotActiveTab().id, "keydown", "a", "KeyA");
+    EXPECT_TRUE(WaitFor(
+        [&] { return responses.script_pending.load() && worker.SnapshotCookieCount() == 3; }));
+  }
+  ASSERT_TRUE(WaitFor([&] { return !worker.SnapshotActiveTab().loading; }));
+  EXPECT_EQ(worker.SnapshotActiveTab().title, "Finished");
+  EXPECT_EQ(responses.unexpected_requests.load(), 0);
+}
+
+TEST(UiSmokeTest, AddressBarAllowsInputDuringDynamicallyInsertedScriptDownload)
+{
+  TempProfile tp;
+  NavigationResponses responses;
+  responses.send_document.release();
+  responses.script_tag = R"HTML(<script>
+    document.addEventListener("keydown", () => { document.cookie="input=received"; });
+    const script = document.createElement("script");
+    script.src = "/late.js";
+    document.body.appendChild(script);
+    script.onload = () => { document.title += " and loaded"; };
+  </script>)HTML";
+  neko::ui::BrowserWorker worker(
+      QString::fromStdString(tp.path()), nullptr, {}, {}, std::ref(responses));
+  neko::ui::MainWindow window(&worker);
+  window.show();
+  ASSERT_NE(WaitForActiveView(window, worker), nullptr);
+  {
+    QSemaphoreReleaser send_script(responses.send_script);
+    worker.NavigateActive("http://example.test/");
+    ASSERT_TRUE(WaitFor([&] { return responses.script_pending.load(); }));
+    worker.DispatchKeyboard(worker.SnapshotActiveTab().id, "keydown", "a", "KeyA");
+    EXPECT_TRUE(WaitFor(
+        [&] { return responses.script_pending.load() && worker.SnapshotCookieCount() == 2; }));
+  }
+  ASSERT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "Finished and loaded"; }));
+  EXPECT_EQ(worker.SnapshotCookieCount(), 3u);
+}
+
+TEST(UiSmokeTest, AddressBarAllowsInputWhileTimerXhrIsPending)
+{
+  TempProfile tp;
+  NavigationResponses responses;
+  responses.send_document.release();
+  responses.script_tag = R"HTML(<script>
+    document.addEventListener("keydown", () => { document.cookie="input=received"; });
+    setTimeout(() => {
+      const x = new XMLHttpRequest();
+      x.open("GET", "/late.js", true);
+      x.send();
+      x.onload = () => { document.title = "Done " + x.status; };
+    }, 0);
+  </script>)HTML";
+  neko::ui::BrowserWorker worker(
+      QString::fromStdString(tp.path()), nullptr, {}, {}, std::ref(responses));
+  neko::ui::MainWindow window(&worker);
+  window.show();
+  ASSERT_NE(WaitForActiveView(window, worker), nullptr);
+  {
+    QSemaphoreReleaser send_script(responses.send_script);
+    worker.NavigateActive("http://example.test/");
+    ASSERT_TRUE(WaitFor([&] { return responses.script_pending.load(); }));
+    worker.DispatchKeyboard(worker.SnapshotActiveTab().id, "keydown", "a", "KeyA");
+    EXPECT_TRUE(WaitFor(
+        [&] { return responses.script_pending.load() && worker.SnapshotCookieCount() == 2; }));
+  }
+  EXPECT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "Done 200"; }));
+}
+
+TEST(UiSmokeTest, AddressBarCancelsTimerScriptOnReplacement)
+{
+  TempProfile tp;
+  const std::string path = tp.path() + "/replacement.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(path, "<title>Replaced</title>").has_value());
+  NavigationResponses responses;
+  responses.send_document.release();
+  responses.script_tag = R"HTML(<script>
+    setTimeout(() => {
+      const script = document.createElement("script");
+      script.src = "/late.js";
+      document.body.appendChild(script);
+    }, 0);
+  </script>)HTML";
+  {
+    neko::ui::BrowserWorker worker(
+        QString::fromStdString(tp.path()), nullptr, {}, {}, std::ref(responses));
+    neko::ui::MainWindow window(&worker);
+    window.show();
+    ASSERT_NE(WaitForActiveView(window, worker), nullptr);
+    QSemaphoreReleaser send_script(responses.send_script);
+    worker.NavigateActive("http://example.test/");
+    ASSERT_TRUE(WaitFor([&] { return responses.script_pending.load(); }));
+    worker.NavigateActive(QString::fromStdString(path));
+    ASSERT_TRUE(WaitFor([&] {
+      return responses.script_pending.load() && worker.SnapshotActiveTab().title == "Replaced";
+    }));
+  }
+  EXPECT_FALSE(responses.script_pending.load());
+}
+
+TEST(UiSmokeTest, AddressBarReplacesPendingDocument)
+{
+  TempProfile tp;
+  const std::string path = tp.path() + "/replacement.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(path, "<title>Replacement</title>").has_value());
+  NavigationResponses responses;
+  responses.send_script.release();
+  neko::ui::BrowserWorker worker(
+      QString::fromStdString(tp.path()), nullptr, {}, {}, std::ref(responses));
+  neko::ui::MainWindow window(&worker);
+  window.show();
+  ASSERT_NE(WaitForActiveView(window, worker), nullptr);
+  const int original = window.ActiveView()->tab_id();
+  {
+    QSemaphoreReleaser send_document(responses.send_document);
+    window.AddressBar()->setText(QStringLiteral("http://example.test/"));
+    SendKey(window.AddressBar(), Qt::Key_Return);
+    ASSERT_TRUE(WaitFor([&] { return responses.document_pending.load(); }));
+
+    // Submitting a replacement URL must not queue behind the first download.
+    window.AddressBar()->setText(QString::fromStdString(path));
+    SendKey(window.AddressBar(), Qt::Key_Return);
+    ASSERT_TRUE(WaitFor([&] {
+      const auto tab = worker.SnapshotActiveTab();
+      return responses.document_pending.load() && tab.id == original && !tab.loading &&
+             tab.title == "Replacement" &&
+             window.TabBarWidget()->tabText(0).contains("Replacement") &&
+             worker.SnapshotHistory().size() == 1;
+    }));
+  }
+  // Seeing the completed request in the log means the worker received it.
+  // Wait for the next worker notification too, so the assertions cannot
+  // race the decision to commit or discard the superseded response.
+  ASSERT_TRUE(WaitFor([&] {
+    const auto log = worker.SnapshotNetworkLog();
+    return log.size() == 1 && log.front().url == "http://example.test/" &&
+           log.front().status == 200;
+  }));
+  bool refreshed = false;
+  QObject listener;
+  QObject::connect(
+      &worker,
+      &neko::ui::BrowserWorker::StateChanged,
+      &listener,
+      [&] { refreshed = true; },
+      Qt::QueuedConnection);
+  worker.PumpScriptTimers();
+  ASSERT_TRUE(WaitFor([&] { return refreshed; }));
+  EXPECT_EQ(worker.SnapshotTab(original).title, "Replacement");
+  EXPECT_EQ(worker.SnapshotCookieCount(), 0u);
+  const auto history = worker.SnapshotHistory();
+  ASSERT_EQ(history.size(), 1u);
+  EXPECT_EQ(history.front().title, "Replacement");
+}
+
+TEST(UiSmokeTest, AddressBarTargetsNewTabBeforeQueuedRefresh)
+{
+  TempProfile tp;
+  const std::string path = tp.path() + "/new.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(path, "<title>New target</title>").has_value());
+  neko::ui::BrowserWorker worker(QString::fromStdString(tp.path()));
+  neko::ui::MainWindow window(&worker);
+  window.show();
+  ASSERT_NE(WaitForActiveView(window, worker), nullptr);
+  const int original = worker.SnapshotActiveTab().id;
+  // No Qt event processing between the keystrokes. The tab bar can still
+  // display the old index when the second action runs.
+  SendKey(&window, Qt::Key_T, Qt::ControlModifier);
+  window.AddressBar()->setText(QString::fromStdString(path));
+  SendKey(window.AddressBar(), Qt::Key_Return);
+  ASSERT_TRUE(WaitFor([&] { return worker.SnapshotHistory().size() == 1; }));
+  EXPECT_TRUE(worker.SnapshotTab(original).url.empty());
+  EXPECT_EQ(worker.SnapshotActiveTab().title, "New target");
+}
+
+TEST(UiSmokeTest, AddressBarReplacesPageWhileScriptIsPending)
+{
+  TempProfile tp;
+  const std::string path = tp.path() + "/new.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(path, "<title>New target</title>").has_value());
+  NavigationResponses responses;
+  responses.send_document.release();
+  neko::ui::BrowserWorker worker(
+      QString::fromStdString(tp.path()), nullptr, {}, {}, std::ref(responses));
+  neko::ui::MainWindow window(&worker);
+  window.show();
+  ASSERT_NE(WaitForActiveView(window, worker), nullptr);
+  {
+    QSemaphoreReleaser send_script(responses.send_script);
+    window.AddressBar()->setText(QStringLiteral("http://example.test/"));
+    SendKey(window.AddressBar(), Qt::Key_Return);
+    ASSERT_TRUE(WaitFor([&] { return responses.script_pending.load(); }));
+    window.AddressBar()->setText(QString::fromStdString(path));
+    SendKey(window.AddressBar(), Qt::Key_Return);
+    ASSERT_TRUE(WaitFor([&] {
+      return responses.script_pending.load() && worker.SnapshotActiveTab().title == "New target";
+    }));
+  }
+  ASSERT_TRUE(WaitFor([&] { return !responses.script_pending.load(); }));
+  EXPECT_EQ(worker.SnapshotActiveTab().title, "New target");
+  EXPECT_EQ(worker.SnapshotCookieCount(), 1u);
+}
+
+TEST(UiSmokeTest, NewTabWhileDocumentIsPending)
+{
+  TempProfile tp;
+  NavigationResponses responses;
+  responses.send_script.release();
+  neko::ui::BrowserWorker worker(
+      QString::fromStdString(tp.path()), nullptr, {}, {}, std::ref(responses));
+  neko::ui::MainWindow window(&worker);
+  window.show();
+  ASSERT_NE(WaitForActiveView(window, worker), nullptr);
+  const int original = window.ActiveView()->tab_id();
+  {
+    QSemaphoreReleaser send_document(responses.send_document);
+    window.AddressBar()->setText(QStringLiteral("http://example.test/"));
+    SendKey(window.AddressBar(), Qt::Key_Return);
+    ASSERT_TRUE(WaitFor([&] { return responses.document_pending.load(); }));
+    SendKey(&window, Qt::Key_T, Qt::ControlModifier);
+    ASSERT_TRUE(WaitFor([&] {
+      return responses.document_pending.load() && window.TabBarWidget()->count() == 2 &&
+             window.TabBarWidget()->currentIndex() == 1 &&
+             worker.SnapshotActiveTab().id != original;
+    }));
+  }
+  // A background completion must target the original tab without taking focus.
+  ASSERT_TRUE(WaitFor([&] {
+    const auto loaded = worker.SnapshotTab(original);
+    return !loaded.loading && loaded.title == "Finished" &&
+           window.TabBarWidget()->tabText(0).contains("Finished");
+  }));
+  EXPECT_EQ(window.TabBarWidget()->currentIndex(), 1);
+  EXPECT_TRUE(window.AddressBar()->text().isEmpty());
+  window.TabBarWidget()->setCurrentIndex(0);
+  EXPECT_TRUE(WaitFor([&] {
+    return worker.SnapshotActiveTab().id == original &&
+           window.AddressBar()->text() == QStringLiteral("http://example.test/");
+  }));
+}
+
+TEST(UiSmokeTest, NewTabAndCloseOriginalWhileScriptIsPending)
+{
+  TempProfile tp;
+  NavigationResponses responses;
+  responses.send_document.release();
+  neko::ui::BrowserWorker worker(
+      QString::fromStdString(tp.path()), nullptr, {}, {}, std::ref(responses));
+  neko::ui::MainWindow window(&worker);
+  window.show();
+  ASSERT_NE(WaitForActiveView(window, worker), nullptr);
+  const int original = window.ActiveView()->tab_id();
+  std::weak_ptr<neko::renderer::Page> old_page;
+  int replacement = -1;
+  {
+    QSemaphoreReleaser send_script(responses.send_script);
+    window.AddressBar()->setText(QStringLiteral("http://example.test/"));
+    SendKey(window.AddressBar(), Qt::Key_Return);
+    ASSERT_TRUE(WaitFor([&] { return responses.script_pending.load(); }));
+    old_page = worker.SnapshotTab(original).page;
+    ASSERT_FALSE(old_page.expired());
+    SendKey(&window, Qt::Key_T, Qt::ControlModifier);
+    ASSERT_TRUE(WaitFor([&] {
+      return window.TabBarWidget()->count() == 2 && window.TabBarWidget()->currentIndex() == 1;
+    }));
+    replacement = worker.SnapshotActiveTab().id;
+    ASSERT_NE(replacement, original);
+    window.TabBarWidget()->tabCloseRequested(0);
+    ASSERT_TRUE(WaitFor([&] {
+      return responses.script_pending.load() && window.TabBarWidget()->count() == 1 &&
+             worker.SnapshotTab(original).id == -1;
+    }));
+  }
+  // The late response must neither resurrect the closed tab nor commit a
+  // history entry or replace the new tab's blank document.
+  ASSERT_TRUE(WaitFor([&] { return !responses.script_pending.load() && old_page.expired(); }));
+  EXPECT_EQ(worker.SnapshotTabs().size(), 1u);
+  EXPECT_EQ(worker.SnapshotActiveTab().id, replacement);
+  EXPECT_TRUE(worker.SnapshotActiveTab().url.empty());
+  EXPECT_TRUE(worker.SnapshotHistory().empty());
+  EXPECT_EQ(worker.SnapshotCookieCount(), 1u); // document only, no late script cookie
+}
+
 // Page scripts run on the navigation thread. With the default macOS worker
 // stack, even a finite tree walk could exhaust the native stack in Debug
 // before QuickJS reached its own stack limit.
@@ -228,6 +623,29 @@ TEST(UiSmokeTest, NavigatesAfterNestedPageScriptCalls)
   EXPECT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "Next page"; }));
 }
 
+TEST(UiSmokeTest, NavigatesAfterScriptStackOverflow)
+{
+  TempProfile tp;
+  const std::string script = tp.path() + "/overflow.html";
+  const std::string next = tp.path() + "/next.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(script, R"HTML(
+    <!doctype html><title>Loading</title><body><script>
+      function recurse() { return 1 + recurse(); }
+      try { recurse(); } catch (error) { document.title = error.name; }
+    </script></body>
+  )HTML")
+                  .has_value());
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(next, "<title>Recovered</title>").has_value());
+
+  // A runaway script must hit the interpreter limit before the native
+  // worker stack is exhausted. The same worker must accept a new document.
+  neko::ui::BrowserWorker worker(QString::fromStdString(tp.path()));
+  worker.NewTab(QString::fromStdString(script), /*activate=*/true);
+  ASSERT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "RangeError"; }));
+  worker.NavigateActive(QString::fromStdString(next));
+  EXPECT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "Recovered"; }));
+}
+
 TEST(UiSmokeTest, RendersLocalHtmlPage)
 {
   TempProfile tp;
@@ -248,8 +666,7 @@ TEST(UiSmokeTest, RendersLocalHtmlPage)
   // Exercise navigation with focus outside the address bar.
   window.AddressBar()->clearFocus();
 
-  // Wait until the GUI has refreshed and shows the page title in the tab
-  // bar (which implies the controller finished routing/parsing it).
+  // The tab can show the title as soon as the first frame is published.
   ASSERT_TRUE(WaitFor([&] {
     for (int i = 0; i < window.TabBarWidget()->count(); ++i) {
       if (window.TabBarWidget()->tabText(i).contains("UI Test"))
@@ -263,10 +680,15 @@ TEST(UiSmokeTest, RendersLocalHtmlPage)
   EXPECT_EQ(worker.SnapshotActiveTab().title, "UI Test");
   EXPECT_EQ(worker.SnapshotActiveTab().content_type, neko::browser::ContentType::kHtml);
 
-  // The address bar shows the file path and history has one entry.
+  // First paint precedes RecordVisit. Wait for the GUI to consume the
+  // committed history before checking the address bar and the store.
+  ASSERT_TRUE(WaitFor([&] { return window.HistoryListWidget()->count() == 1; }));
   EXPECT_GE(window.TabBarWidget()->count(), 1);
-  EXPECT_FALSE(window.AddressBar()->text().isEmpty());
-  EXPECT_EQ(worker.SnapshotHistory().size(), 1u);
+  EXPECT_TRUE(window.AddressBar()->text().contains("page.html"));
+  const auto history = worker.SnapshotHistory();
+  ASSERT_EQ(history.size(), 1u);
+  EXPECT_EQ(history.front().title, "UI Test");
+  EXPECT_EQ(history.front().visit_count, 1);
 
   // Render the view to an image and verify it is non-blank.
   const QPixmap shot = window.grab();
@@ -409,7 +831,7 @@ TEST(UiSmokeTest, ImeCommitEditsTheFocusedTextInput)
   worker.NavigateActive(QString::fromStdString(html_file));
   ASSERT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "ime"; }));
 
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   const int viewport_width = view->viewport()->width();
   ASSERT_TRUE(WaitFor([&] {
@@ -469,7 +891,7 @@ TEST(UiSmokeTest, ImeCommitEditsAnEmptyTextInput)
   worker.NavigateActive(QString::fromStdString(html_file));
   ASSERT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "ime-empty"; }));
 
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   ASSERT_TRUE(WaitFor([&] {
     const neko::browser::TabSnapshot snapshot = worker.SnapshotActiveTab();
@@ -525,7 +947,7 @@ TEST(UiSmokeTest, ImeCommitEditsAnEmptyTextarea)
   worker.NavigateActive(QString::fromStdString(html_file));
   ASSERT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "ime-textarea"; }));
 
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   ASSERT_TRUE(WaitFor([&] {
     const neko::browser::TabSnapshot snapshot = worker.SnapshotActiveTab();
@@ -578,7 +1000,7 @@ TEST(UiSmokeTest, BackspaceKeyDeletesInFocusedTextInput)
   worker.NavigateActive(QString::fromStdString(html_file));
   ASSERT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "backspace"; }));
 
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   ASSERT_TRUE(WaitFor([&] {
     const neko::browser::TabSnapshot snapshot = worker.SnapshotActiveTab();
@@ -722,7 +1144,7 @@ TEST(UiSmokeTest, KeyboardShortcutOpensAndClosesTabs)
   neko::ui::MainWindow window(&worker);
   window.show();
 
-  // The initial tab is created asynchronously.
+  // Wait for the tab bar to reflect the initial tab.
   ASSERT_TRUE(WaitFor([&] { return window.TabBarWidget()->count() >= 1; }));
   const int initial = window.TabBarWidget()->count();
 
@@ -925,7 +1347,7 @@ TEST(UiSmokeTest, ContextMenuOffersLinkActions)
   // until the worker has laid the page out for the real viewport width (1:1
   // with device pixels at the default zoom); the probe below then measures at
   // the same width the hit test uses.
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   const int viewport_width = view->viewport()->width();
   ASSERT_TRUE(WaitFor([&] {
@@ -1114,27 +1536,51 @@ TEST(UiSmokeTest, ClosingTabsReturnsMemory)
   ASSERT_TRUE(neko::storage::WriteFileAtomic(page.string(), html).has_value());
 
   const long rss_before = CurrentRssKb();
+  ASSERT_GT(rss_before, 0);
   window.TabBarWidget()->setCurrentIndex(0);
+  const int loaded_id = worker.SnapshotActiveTab().id;
+  ASSERT_GE(loaded_id, 0);
+  std::weak_ptr<neko::renderer::Page> loaded_page;
+  const auto initial_frames = worker.SnapshotRuntimeStats().frames.frames;
   worker.NavigateActive(QString::fromStdString(page.string()));
+  // PublishFirstPaint paints before the history commit. Wait for the
+  // committed document's repaint too, including for a script-free page.
   ASSERT_TRUE(WaitFor(
       [&] {
         const neko::browser::TabSnapshot snapshot = worker.SnapshotActiveTab();
-        return snapshot.page != nullptr && !snapshot.loading;
+        if (snapshot.id != loaded_id || snapshot.loading || snapshot.title != "Memory probe" ||
+            snapshot.page == nullptr || snapshot.frame == nullptr ||
+            worker.SnapshotHistory().empty() ||
+            worker.SnapshotRuntimeStats().frames.frames < initial_frames + 2 ||
+            snapshot.frame_content_height <= static_cast<float>(snapshot.frame->height)) {
+          return false;
+        }
+        loaded_page = snapshot.page;
+        return true;
       },
       15000));
-  for (int i = 0; i < 10; ++i) {
-    QCoreApplication::processEvents();
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  }
   const long rss_loaded = CurrentRssKb();
+  ASSERT_GT(rss_loaded, 0);
 
+  // A snapshot or a subresource job can outlive both the tab and its view.
+  // Keep the last reference here to reproduce that order deterministically.
+  auto retained_page = loaded_page.lock();
+  ASSERT_NE(retained_page, nullptr);
   SendKey(&window, Qt::Key_W, Qt::ControlModifier);
-  ASSERT_TRUE(WaitFor([&] { return window.TabBarWidget()->count() == 1; }));
-  for (int i = 0; i < 25; ++i) {
-    QCoreApplication::processEvents();
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  }
+  // Closing the last tab replaces it with a blank one. The tab count
+  // alone is already one before the close even reaches the worker.
+  ASSERT_TRUE(WaitFor([&] {
+    const int active_id = worker.SnapshotActiveTab().id;
+    const auto* view = window.ActiveView();
+    return view != nullptr && view->tab_id() == active_id && active_id != loaded_id &&
+           window.TabBarWidget()->count() == 1 && retained_page.use_count() == 1;
+  }));
+  // expired() alone can become true before a destructor on another thread
+  // finishes. Dropping the last owner here waits for destruction and trim.
+  retained_page.reset();
+  ASSERT_TRUE(loaded_page.expired());
   const long rss_closed = CurrentRssKb();
+  ASSERT_GT(rss_closed, 0);
 
   const long gained = rss_loaded - rss_before;
   const long released = rss_loaded - rss_closed;
@@ -1292,7 +1738,7 @@ TEST(UiSmokeTest, HoverDoesNotResetScroll)
            snap.page->layout_root() != nullptr;
   }));
 
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   // The viewport frame (and therefore the scroll range) is produced by the
   // worker's pump (ADR 0020), so wait for it instead of asserting immediately
@@ -1342,7 +1788,7 @@ TEST(UiSmokeTest, ClickRunsPageClickListener)
     const PageDomReadLock page_guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
 
   // Click the button's center: body margin 0, button margin 10 + 200x40 →
@@ -1435,7 +1881,7 @@ TEST(UiSmokeTest, ClickInputAndTypeUpdatesValue)
     float y = 0;
     return FindElementRunPoint(*snap.page->layout_root(), input, x, y);
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   // The WebView's cached snapshot only refreshes on the main window's timer;
   // sync it so click/key handling sees the loaded page.
@@ -1512,7 +1958,7 @@ TEST(UiSmokeTest, TextInputPreservesPrintableUnicodeCharacters)
            neko::dom::QuerySelector(*snap.page->document(), "#q") != nullptr;
   }));
 
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   view->Refresh();
   const auto snap = worker.SnapshotActiveTab();
@@ -1611,7 +2057,7 @@ TEST(UiSmokeTest, FocusedInputDrawsCaret)
     float h = 0;
     return FindCaretPoint(*snap.page->layout_root(), input, x, y, h);
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   view->Refresh();
 
@@ -1755,7 +2201,7 @@ TEST(UiSmokeTest, WheelFiresPageWheelEvent)
     const PageDomReadLock page_guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   view->Refresh();
 
@@ -1809,7 +2255,7 @@ TEST(UiSmokeTest, HoverOverElementFiresPageMouseOver)
     const PageDomReadLock page_guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   view->Refresh();
 
@@ -1871,7 +2317,7 @@ TEST(UiSmokeTest, ClickLinkNavigates)
     const PageDomReadLock page_guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
 
   const auto snap = worker.SnapshotActiveTab();
@@ -1918,7 +2364,7 @@ TEST(UiSmokeTest, HoverLinkShowsPointingHand)
     const PageDomReadLock page_guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   // Sync the view's copy of the snapshot: HandleHover hit-tests against it and
   // bails out while it is still empty (the periodic refresh is not guaranteed
@@ -2051,7 +2497,7 @@ TEST(UiSmokeTest, RendererProcessModePaintsChildFrames)
   }));
 
   // The frame is painted: the heading's dark text must appear in the viewport.
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   EXPECT_TRUE(WaitFor([&] { return ViewportHasDarkPixel(view); }, 10000));
 
@@ -2135,7 +2581,7 @@ TEST(UiSmokeTest, RendererProcessModeClickAndHoverReachTheChild)
     return false;
   }));
 
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   // Click/hover coordinates from the same engine (the frame is 1:1 with
   // document pixels at scroll offset 0).
@@ -2362,7 +2808,7 @@ TEST(UiSmokeTest, ClickReachesTargetCaptureDocumentWindowAndOnclick)
     const PageDomReadLock page_guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(100, 30));
 
@@ -2422,7 +2868,7 @@ TEST(UiSmokeTest, ClickAfterMousedownReplacesTargetReachesListeners)
     const PageDomReadLock guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(50, 25));
   const auto status = [&] {
@@ -2477,7 +2923,7 @@ TEST(UiSmokeTest, MousedownRunsBeforeFocusDefaultAction)
            snap.page->document() != nullptr &&
            neko::dom::QuerySelector(*snap.page->document(), "#k") != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   view->Refresh();
   const auto log_text = [&] {
@@ -2562,7 +3008,7 @@ TEST(UiSmokeTest, RealClickScriptSubmitNavigatesWithQuery)
     return QPoint(static_cast<int>(g->x + g->width / 2), static_cast<int>(g->y + g->height / 2));
   };
   ASSERT_TRUE(WaitFor([&] { return point_of("#ta") != QPoint(-1, -1); }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   view->Refresh();
   QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, point_of("#ta"));
@@ -2577,6 +3023,115 @@ TEST(UiSmokeTest, RealClickScriptSubmitNavigatesWithQuery)
     return worker.SnapshotActiveTab().url.find("result.html?wd=open") != std::string::npos;
   })) << "url after submit: "
       << worker.SnapshotActiveTab().url;
+}
+
+TEST(UiSmokeTest, DevToolsCanBeDestroyedWithTheWindowStillVisible)
+{
+  TempProfile tp;
+  neko::ui::BrowserWorker worker(QString::fromStdString(tp.path()));
+  QPointer<QTabWidget> tools;
+  {
+    neko::ui::MainWindow window(&worker);
+    window.show();
+    tools = window.findChild<QTabWidget*>();
+    ASSERT_FALSE(tools.isNull());
+    ASSERT_TRUE(WaitFor([&] {
+      const auto* panel = tools.data();
+      return panel != nullptr && panel->isVisible();
+    }));
+    // Deliberately skip close(). QWidget can hide the dock after the
+    // MainWindow destructor has run. UBSan checks for late member access.
+  }
+  EXPECT_TRUE(tools.isNull());
+}
+
+TEST(UiSmokeTest, DevToolsKeepsSelectionWhenTheDomIsUnchanged)
+{
+  TempProfile tp;
+  const std::string file = tp.path() + "/inspect.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(file, "<body><div>inspect</div></body>").has_value());
+  neko::ui::BrowserWorker worker(QString::fromStdString(tp.path()));
+  neko::ui::MainWindow window(&worker);
+  window.show();
+  worker.NavigateActive(QString::fromStdString(file));
+  auto* tools = window.findChild<QTabWidget*>();
+  ASSERT_NE(tools, nullptr);
+  auto* tree = qobject_cast<QTreeWidget*>(tools->widget(0));
+  auto* computed = qobject_cast<QTreeWidget*>(tools->widget(1));
+  ASSERT_NE(tree, nullptr);
+  ASSERT_NE(computed, nullptr);
+  auto divs = [&] { return tree->findItems("<div>", Qt::MatchExactly | Qt::MatchRecursive); };
+  ASSERT_TRUE(WaitFor([&] { return divs().size() == 1; }));
+  const auto page = worker.SnapshotActiveTab().page;
+  ASSERT_NE(page, nullptr);
+
+  // The GUI must finish changing panels before the owner releases the DOM.
+  // The timeout only breaks a deadlock if the regression returns.
+  QSemaphore locked;
+  QSemaphore changed;
+  bool released_by_gui = false;
+  std::thread holder([&] {
+    const auto guard = page->AcquireDomLock();
+    locked.release();
+    released_by_gui = changed.tryAcquire(1, 5000);
+  });
+  locked.acquire();
+  tree->setCurrentItem(divs().front());
+  tools->setCurrentWidget(computed);
+  changed.release();
+  holder.join();
+  EXPECT_TRUE(released_by_gui);
+  ASSERT_TRUE(WaitFor([&] { return computed->topLevelItemCount() > 0; }));
+  const QPersistentModelIndex selected(tree->currentIndex());
+  // Wait for an actual worker refresh after selecting the element.
+  bool refreshed = false;
+  QObject receiver;
+  QObject::connect(
+      &worker,
+      &neko::ui::BrowserWorker::StateChanged,
+      &receiver,
+      [&] { refreshed = true; },
+      Qt::QueuedConnection);
+  worker.PumpScriptTimers();
+  ASSERT_TRUE(WaitFor([&] { return refreshed; }));
+  EXPECT_TRUE(selected.isValid());
+  ASSERT_GT(computed->topLevelItemCount(), 0);
+  EXPECT_EQ(computed->topLevelItem(0)->text(1), QStringLiteral("div"));
+}
+
+TEST(UiSmokeTest, DevToolsCatchesUpOnAttributeEditsWhenShown)
+{
+  TempProfile tp;
+  const std::string file = tp.path() + "/attribute.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(file, R"HTML(
+    <body data-wheel="before"><script>
+      document.body.onwheel = function() { document.body.setAttribute('data-wheel', 'after'); };
+    </script></body>)HTML")
+                  .has_value());
+  neko::ui::BrowserWorker worker(QString::fromStdString(tp.path()));
+  neko::ui::MainWindow window(&worker);
+  window.show();
+  worker.NavigateActive(QString::fromStdString(file));
+  auto* tools = window.findChild<QTabWidget*>();
+  ASSERT_NE(tools, nullptr);
+  auto* tree = qobject_cast<QTreeWidget*>(tools->widget(0));
+  ASSERT_NE(tree, nullptr);
+  const auto body_has = [&](const char* text) {
+    const auto bodies = tree->findItems("<body>", Qt::MatchExactly | Qt::MatchRecursive);
+    return bodies.size() == 1 && bodies.front()->text(1).contains(text);
+  };
+  ASSERT_TRUE(
+      WaitFor([&] { return body_has("before") && window.HistoryListWidget()->count() == 1; }));
+  // The data attribute has no matching style rule, so layout need not change.
+  // Clearing the history serves as a visible marker that the wheel action
+  // and a subsequent window refresh have both run.
+  tools->setCurrentIndex(2);
+  worker.DispatchWheel(worker.SnapshotActiveTab().id, 120);
+  worker.ClearHistory();
+  ASSERT_TRUE(WaitFor([&] { return window.HistoryListWidget()->count() == 0; }));
+  EXPECT_TRUE(body_has("before"));
+  tools->setCurrentWidget(tree);
+  EXPECT_TRUE(WaitFor([&] { return body_has("after"); }));
 }
 
 } // namespace

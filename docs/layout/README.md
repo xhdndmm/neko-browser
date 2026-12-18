@@ -22,6 +22,10 @@
   `max-width:100%` 限制时，自动高度随宽度缩放，显式高度保持独立。
   见 `LayoutTest.ResponsiveImagesRespectSizeLimitsAndIntrinsicRatio`。
 - block layout（垂直堆叠、宽度填充/显式/百分比、内容高度/显式高度）
+- [强制换行](https://www.w3.org/TR/CSS22/visuren.html#inline-formatting)结束当前行。
+  行首的 `<br>` 和保留的连续换行符会产生空行，行尾的换行不会额外添加下一行。
+  见 `LayoutTest.LeadingBrEndsAnEmptyLine`、`TrailingBrEndsTheCurrentLineWithoutAddingAnother`
+  和 `PreservedNewlinesKeepBlankLinesAndEndAtTheLastBreak`。
 - **子元素 DOM 顺序 / 匿名块**（2026-10）：连续行内子节点构成匿名块并与
   块级兄弟**交错**排布（CSS 2.1 §9.2.1.1）；修复了“全部行内内容先行、
   全部块级子元素随后”把块间文本/media 提升到容器顶部的问题（`<p>x</p>

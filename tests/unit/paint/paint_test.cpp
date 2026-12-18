@@ -85,6 +85,59 @@ TEST(RasterizerTest, BoxShadowWithZeroOffsetRingsTheBox)
   EXPECT_EQ(Pixel(image, 11, 20).r, Pixel(image, 28, 20).r);
 }
 
+TEST(RasterizerTest, BlurredBoxShadowMatchesFullRasterAcrossNarrowBands)
+{
+  DisplayList list;
+  list.DrawBoxShadow(20, 20, 24, 24, 4, 0, 0, 10, 0, css::Color{0, 0, 0, 180});
+  Rasterizer full(64, 64);
+  full.Clear(css::Color{255, 255, 255, 255});
+  full.Rasterize(list);
+
+  // Each blur pass needs samples beyond the rows being repainted.
+  Rasterizer bands(64, 64);
+  bands.Clear(css::Color{255, 255, 255, 255});
+  for (int y = 0; y < bands.height(); y += 8) {
+    bands.SetVisibleBand(y, y + 8);
+    bands.Rasterize(list);
+  }
+  EXPECT_EQ(bands.pixels(), full.pixels());
+}
+
+TEST(RasterizerTest, BlurredBoxShadowReachesViewportFromOutside)
+{
+  DisplayList list;
+  // The nearest edge is more than one blur pass (5px) below the viewport.
+  list.DrawBoxShadow(20, 46, 24, 24, 0, 0, 0, 10, 0, css::Color{0, 0, 0, 255});
+  Rasterizer image(64, 40);
+  image.Clear(css::Color{255, 255, 255, 255});
+  image.Rasterize(list);
+  EXPECT_LT(Pixel(image, 32, 39).r, 255);
+  EXPECT_EQ(Pixel(image, 32, 30).r, 255);
+}
+
+TEST(RasterizerTest, BlurredBoxShadowMatchesAcrossOverlappingViewports)
+{
+  // The shadow source crosses the bottom of the first viewport and the top
+  // of the second. Offscreen samples still contribute to the shared rows.
+  DisplayList list;
+  list.DrawBoxShadow(20, 20, 24, 24, 4, 0, 0, 10, 0, css::Color{0, 0, 0, 180});
+  Rasterizer before(64, 40);
+  before.Clear(css::Color{255, 255, 255, 255});
+  before.Rasterize(list);
+  Rasterizer after(64, 40);
+  after.Clear(css::Color{255, 255, 255, 255});
+  constexpr int scroll = 24;
+  after.SetScrollOffset(scroll);
+  after.Rasterize(list);
+
+  for (int y = scroll; y < before.height(); ++y) {
+    for (int x = 0; x < before.width(); ++x) {
+      ASSERT_EQ(Pixel(before, x, y), Pixel(after, x, y - scroll))
+          << "document pixel (" << x << ", " << y << ")";
+    }
+  }
+}
+
 TEST(RasterizerTest, SetScrollOffset)
 {
   Rasterizer image(20, 20);
@@ -270,6 +323,29 @@ TEST(RasterizerTest, GroupOpacityMatchesAcrossSerialAndParallel)
   parallel.RasterizeParallel(list, pool, /*min_band_height=*/16);
 
   EXPECT_EQ(serial.pixels(), parallel.pixels());
+}
+
+// The only visible draw is a nested group. Its first write must reach both
+// offscreen buffers and then the correct rows in the destination band.
+TEST(RasterizerTest, NestedGroupRepaintsOnlyTheVisibleRowsAfterScroll)
+{
+  DisplayList list;
+  list.PushGroup(0.5f);
+  list.DrawText(0, 300, "offscreen", 16, css::Color{0, 0, 0, 255});
+  list.PushGroup(0.5f);
+  list.FillRect(0, 50, 16, 20, css::Color{0, 0, 0, 255});
+  list.PopGroup();
+  list.PopGroup();
+
+  Rasterizer image(16, 48);
+  image.Clear(css::Color{255, 255, 255, 255});
+  image.SetScrollOffset(30);
+  image.SetVisibleBand(22, 28);
+  base::ThreadPool pool(4);
+  image.RasterizeParallel(list, pool, /*min_band_height=*/4);
+  for (int y = 0; y < image.height(); ++y) {
+    EXPECT_EQ(Pixel(image, 5, y).r, y >= 22 && y < 28 ? 191 : 255) << y;
+  }
 }
 
 // A fixed subtree is viewport-pinned: between kPushFixed/kPopFixed the scroll

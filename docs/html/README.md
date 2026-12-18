@@ -4,6 +4,9 @@
 
 ## 已实现
 
+- 表单数字校验（部分支持）遵循 [HTML 浮点数语法](https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#floating-point-numbers)，
+  以句点作为小数点。数字输入值使用严格语法，约束校验中的 `min`、`max`、`step` 也接受单个前导正号和末尾小数点。
+  当前要求整个属性都是数字，不接受首尾空白或数字前缀后附带其他字符。测试见 `HtmlTest.*Number*`。
 - 真实 tokenizer（非正则）：标签/属性（各引号风格）/注释/doctype/字符引用
   （数值 + **完整 WHATWG 命名字符引用表 2125 项**，含双码点序列，二分查找；
   旧名无分号集合按 WHATWG entities.json 生成）/RAWTEXT(style,xmp,iframe,

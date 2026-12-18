@@ -1,8 +1,11 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QMetaObject>
 #include <QStringList>
 #include <QVector>
+#include <cstdint>
+#include <memory>
 
 class QCheckBox;
 class QComboBox;
@@ -13,11 +16,17 @@ class QStackedWidget;
 class QTabBar;
 class QToolBar;
 class QTreeWidget;
-class QTreeWidgetItem;
 class QPlainTextEdit;
 class QLabel;
 class QTimer;
 class QToolButton;
+
+namespace neko::renderer {
+class Page;
+}
+namespace neko::dom {
+class Element;
+}
 
 namespace neko::ui {
 
@@ -32,6 +41,7 @@ class MainWindow : public QMainWindow
   Q_OBJECT
 public:
   explicit MainWindow(BrowserWorker* worker, QWidget* parent = nullptr);
+  ~MainWindow() override;
 
   // Test/automation accessors.
   QTabBar* TabBarWidget() const
@@ -194,7 +204,8 @@ private:
 
   // DOM tree helpers.
   void PopulateDomTree(QTreeWidget* tree);
-  void PopulateComputedStyle(QTreeWidget* tree, QTreeWidgetItem* item);
+  void PopulateComputedStyle(QTreeWidget* tree);
+  const dom::Element* SelectedElement() const;
   void PopulateCookies(QListWidget* list);
 
   BrowserWorker* worker_;
@@ -223,6 +234,22 @@ private:
   bool syncing_find_ = false;
 
   // Docks.
+  struct DomRow
+  {
+    qsizetype parent;
+    QString label;
+    QString detail;
+    // Identity only. Page::TryGetComputedStyle validates it under the DOM lock.
+    const dom::Element* element = nullptr;
+    bool operator==(const DomRow&) const = default;
+  };
+  QMetaObject::Connection devtools_visibility_connection_;
+  bool devtools_visible_ = false;
+  bool computed_dirty_ = false;
+  std::weak_ptr<renderer::Page> inspected_page_;
+  std::uint64_t inspected_layout_version_ = 0;
+  std::uint64_t inspected_dom_version_ = 0;
+  QVector<DomRow> dom_rows_;
   QTreeWidget* dom_tree_ = nullptr;
   QTreeWidget* style_tree_ = nullptr; // computed style of the selected node
   QListWidget* network_list_ = nullptr;
