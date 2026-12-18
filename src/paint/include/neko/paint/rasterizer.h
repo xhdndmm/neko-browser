@@ -155,11 +155,8 @@ private:
   // and the kPushGroup recursion.
   void
   ExecuteCommands(const std::vector<DrawCommand>& commands, std::size_t begin, std::size_t end);
-  // Rasterizes a group range into a transparent offscreen mirror of this
-  // rasterizer and composites it back as ONE unit with |alpha| (group
-  // opacity).  The mirror copies every geometry field (band origin, visible
-  // band, scroll offset, clips), so draws land at the same byte index as they
-  // would here and the composite is index-aligned.
+  // Rasterizes a group into a transparent buffer covering the visible band
+  // and composites it back as ONE unit with |alpha| (group opacity).
   void RenderGroup(const std::vector<DrawCommand>& commands,
                    std::size_t begin,
                    std::size_t end,
@@ -176,9 +173,9 @@ private:
   // that only a different band can see, so parallel band views do not shape
   // and cache glyphs they could never draw.
   bool RowRangeVisible(int doc_y0, int doc_y1) const;
-  // Byte offset of pixel (x, y) in screen space, translated to the local
-  // buffer (band views subtract their origin).
-  std::size_t BandOffset(int x, int y) const;
+  // Translates an already-clipped screen row to local storage. Group buffers
+  // are allocated only when a draw reaches a visible row.
+  uint8_t* WritableRow(int y);
 
   bool owns_pixels_ = true;
   uint8_t* pixels_data_ = nullptr; // == pixels_.data() when owns_pixels_
@@ -187,7 +184,7 @@ private:
   int band_y0_ = 0;
   int band_y1_ = 0;
   // Absolute first row of the local buffer within the full viewport (0 for
-  // owning rasterizers; the band's first row for parallel band views).
+  // a full frame, the first stored row for a band view or opacity group).
   int band_origin_y_ = 0;
   float scroll_offset_ = 0;
   std::vector<uint8_t> pixels_;

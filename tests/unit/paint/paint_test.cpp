@@ -325,6 +325,29 @@ TEST(RasterizerTest, GroupOpacityMatchesAcrossSerialAndParallel)
   EXPECT_EQ(serial.pixels(), parallel.pixels());
 }
 
+// The only visible draw is a nested group. Its first write must reach both
+// offscreen buffers and then the correct rows in the destination band.
+TEST(RasterizerTest, NestedGroupRepaintsOnlyTheVisibleRowsAfterScroll)
+{
+  DisplayList list;
+  list.PushGroup(0.5f);
+  list.DrawText(0, 300, "offscreen", 16, css::Color{0, 0, 0, 255});
+  list.PushGroup(0.5f);
+  list.FillRect(0, 50, 16, 20, css::Color{0, 0, 0, 255});
+  list.PopGroup();
+  list.PopGroup();
+
+  Rasterizer image(16, 48);
+  image.Clear(css::Color{255, 255, 255, 255});
+  image.SetScrollOffset(30);
+  image.SetVisibleBand(22, 28);
+  base::ThreadPool pool(4);
+  image.RasterizeParallel(list, pool, /*min_band_height=*/4);
+  for (int y = 0; y < image.height(); ++y) {
+    EXPECT_EQ(Pixel(image, 5, y).r, y >= 22 && y < 28 ? 191 : 255) << y;
+  }
+}
+
 // A fixed subtree is viewport-pinned: between kPushFixed/kPopFixed the scroll
 // shift is suspended, so the content draws at its laid-out screen position
 // while ordinary content scrolls away.

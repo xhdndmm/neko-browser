@@ -457,13 +457,30 @@ build/relwithdebinfo/bin/neko_gui_perf <url> --seconds N --scroll-rounds N \
 
 ### 滚动分块复用
 
-`BrowserController::ProduceFrameBody` 用 `Rasterizer::SetPixels` + `ShiftRows` +
-`Page::RasterizeInto`：纯滚动的帧把上一帧像素搬过去，只光栅化新露出的那条带。复用受
-`layout_version`、帧尺寸、以及是否有正在运行的动画（`frame_animations_active`，GIF 会在
-带外改像素）守卫，任一不成立就走 `RasterizeFull`。正确性由
-`PageTest.ScrollBlitMatchesFullRasterize` 与
-`BrowserControllerTest.ScrolledFrameMatchesAFullRasterization` 钉住：blit 出来的帧必须与整帧
-重绘逐字节一致。
+`BrowserController::ProduceFrameBody` 在尺寸一致、没有活动动画且滚动距离小于一屏时，
+用 `Page::CanScrollBlit` 核对上一帧的布局版本与缓存的绘制列表。仅当内容能够整体平移时，
+才用 `Rasterizer::SetPixels`、`ShiftRows` 和 `Page::RasterizeInto` 重绘新露出的行。
+绘制列表在写入 `PushFixed` 时记录固定子树。按
+[CSS Positioned Layout](https://www.w3.org/TR/css-position-3/#valdef-position-fixed)，
+相对视口固定的内容在文档滚动时应留在原位。旧帧已把它和下面的内容混合，平移后两处都
+可能落在重绘带之外，因此这类帧走并行的 `RasterizeFull`。
+
+为控制重绘成本，阴影只在能影响当前带的区域计算，三个模糊步骤在各方向共保留
+`3r` 的采样范围，包括视口以外的像素。透明度分组在首次写入可见行时分配当前带的缓冲，
+完全落在带外的分组无需分配或合成。可见子树仍按
+[CSS Color 4](https://www.w3.org/TR/css-color-4/#transparency) 整组应用透明度。
+
+2026-12-18 在 macOS arm64 上用 Release 控制器加载 [nekosc.com](https://nekosc.com/)，
+等待资源加载后暂停脚本泵，依次滚到 80、160、240、320、290、200、120、80、0、8、
+16、24、32、16、8、0 CSS 像素。1280 × 800 视口、1 倍缩放下，原先 16 帧均与同位置
+完整重绘不同，首帧差 177,922 个像素。修复后这组操作的 `SetTabScrollOffset` 耗时中位数
+从 31.8 ms 降至 12.1 ms，2 倍分辨率下为 47.9 ms。另加 9 帧滚至正文中段再返回，
+两种分辨率共 50 帧均与串行完整重绘逐像素一致。以上为单次本机测量，未计入窗口呈现。
+
+离线回归覆盖普通滚动（`PageTest.ScrollBlitMatchesFullRasterize`）、固定子树双向滚动
+（`BrowserControllerTest.ScrollingWithFixedContentMatchesFullRasterization`）、跨带和屏外
+阴影（`RasterizerTest.BlurredBoxShadow*`）及嵌套透明度分组
+（`RasterizerTest.NestedGroupRepaintsOnlyTheVisibleRowsAfterScroll`）。
 
 ### 滚动事件延后一轮
 
