@@ -974,7 +974,10 @@ void Rasterizer::DrawImage(const DrawCommand& command)
 
 void Rasterizer::DrawBoxShadow(const DrawCommand& command)
 {
-  const float blur = std::max(0.0f, command.shadow_blur);
+  // The scratch mask extends outside the viewport. Bound the extra space
+  // independently of untrusted CSS lengths, including after device scaling.
+  constexpr float kMaxBlur = 512.0F;
+  const float blur = std::min(kMaxBlur, std::max(0.0F, command.shadow_blur));
   const float spread = command.shadow_spread;
   if (command.color.a == 0) {
     return;
@@ -998,35 +1001,39 @@ void Rasterizer::DrawBoxShadow(const DrawCommand& command)
   // O(blur) per pixel.
   const int r = blur > 0.0f ? std::max(1, static_cast<int>(std::lround(blur / 2.0f))) : 0;
 
-  // Visible region in buffer coordinates: buffer ∩ band ∩ active clip.
-  int vx0 = 0;
-  int vy0 = 0;
-  int vx1 = width_;
-  int vy1 = height_;
+  // Each pass extends the support by r in both axes. Intersect the output
+  // with that footprint before allocating a mask, so a shadow far outside
+  // this band costs no per-pixel work. Bound coordinates before narrowing.
+  constexpr int kPasses = 3;
+  const int padding = kPasses * r;
+  const auto bound = [](float coordinate, int extent, int offset = 0) {
+    const double edge = static_cast<double>(coordinate) + offset;
+    return static_cast<int>(std::min<double>(extent, std::max(0.0, edge)));
+  };
+  int vx0 = bound(std::floor(sx), width_, -padding);
+  int vy0 = bound(std::floor(sy), height_, -padding);
+  int vx1 = bound(std::ceil(sx + sw), width_, padding);
+  int vy1 = bound(std::ceil(sy + sh), height_, padding);
   if (!clips_.empty()) {
     const ClipRect& c = clips_.back();
-    vx0 = std::max(vx0, static_cast<int>(std::ceil(c.x)));
-    vx1 = std::min(vx1, static_cast<int>(std::ceil(c.x2)));
-    vy0 = std::max(vy0, static_cast<int>(std::ceil(c.y - scroll_offset_)));
-    vy1 = std::min(vy1, static_cast<int>(std::ceil(c.y2 - scroll_offset_)));
+    vx0 = std::max(vx0, bound(std::ceil(c.x), width_));
+    vx1 = std::min(vx1, bound(std::ceil(c.x2), width_));
+    vy0 = std::max(vy0, bound(std::ceil(c.y - scroll_offset_), height_));
+    vy1 = std::min(vy1, bound(std::ceil(c.y2 - scroll_offset_), height_));
   }
   ClampToBand(vy0, vy1);
   if (vx0 >= vx1 || vy0 >= vy1) {
     return;
   }
 
-  // Mask covering the visible region plus the blur radius on every side: a
-  // blurred pixel only depends on sources within that distance, so pixels
-  // outside this window cannot contribute to anything visible.
-  const int mx0 = std::max(0, vx0 - r);
-  const int my0 = std::max(0, vy0 - r);
-  const int mx1 = std::min(width_, vx1 + r);
-  const int my1 = std::min(height_, vy1 + r);
+  // Clip writes only. Sources outside the band and even the viewport still
+  // contribute to visible pixels through all three passes.
+  const int mx0 = vx0 - padding;
+  const int my0 = vy0 - padding;
+  const int mx1 = vx1 + padding;
+  const int my1 = vy1 + padding;
   const int mw = mx1 - mx0;
   const int mh = my1 - my0;
-  if (mw <= 0 || mh <= 0) {
-    return;
-  }
   std::vector<uint8_t> mask(static_cast<std::size_t>(mw) * static_cast<std::size_t>(mh), 0);
 
   // Binary coverage of the rounded rect at pixel centres.
@@ -1066,7 +1073,7 @@ void Rasterizer::DrawBoxShadow(const DrawCommand& command)
 
   if (r > 0) {
     std::vector<uint8_t> scratch(mask.size(), 0);
-    for (int pass = 0; pass < 3; ++pass) {
+    for (int pass = 0; pass < kPasses; ++pass) {
       BoxBlurPass(mask, scratch, mw, mh, r, /*horizontal=*/true);
       BoxBlurPass(scratch, mask, mw, mh, r, /*horizontal=*/false);
     }
