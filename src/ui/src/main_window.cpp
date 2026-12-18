@@ -36,6 +36,7 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <utility>
 
 namespace neko::ui {
 namespace {
@@ -51,7 +52,7 @@ MainWindow::MainWindow(BrowserWorker* worker, QWidget* parent)
     : QMainWindow(parent), worker_(worker)
 {
   BuildUi();
-  // Ensure at least one tab exists (created through the worker thread).
+  // Ensure at least one tab exists before the initial RefreshAll().
   if (worker_->SnapshotTabs().empty()) {
     worker_->NewTab("", true);
   }
@@ -60,6 +61,20 @@ MainWindow::MainWindow(BrowserWorker* worker, QWidget* parent)
           this,
           &MainWindow::OnStateChanged,
           Qt::QueuedConnection);
+  // Initial scripts can still be running. Only consume immutable frame data
+  // here, without waiting for a full browser/DevTools refresh.
+  connect(
+      worker_,
+      &BrowserWorker::FirstPaintReady,
+      this,
+      [this](int id) {
+        SyncTabs();
+        const auto index = view_ids_.indexOf(id);
+        if (index >= 0) {
+          views_[index]->Refresh();
+        }
+      },
+      Qt::QueuedConnection);
   connect(
       worker_,
       &BrowserWorker::DownloadFinished,
@@ -502,6 +517,13 @@ void MainWindow::BuildDocks()
 
   auto* devtools_dock = new QDockWidget(tr("DevTools"), this);
   devtools_dock->setWidget(devtools);
+  // A tabified dock can be behind another dock even when isVisible() is true.
+  connect(devtools_dock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+    devtools_visible_ = visible;
+    if (visible)
+      RefreshDevTools();
+  });
+  connect(devtools, &QTabWidget::currentChanged, this, &MainWindow::RefreshDevTools);
   addDockWidget(Qt::RightDockWidgetArea, devtools_dock);
 
   // --- History --- (search box + delete/clear)
@@ -663,37 +685,31 @@ void MainWindow::Navigate(const QString& input)
 {
   if (input.trimmed().isEmpty())
     return;
-  const int index = tab_bar_->currentIndex();
-  if (index < 0) {
+  // An immediately preceding Ctrl+T/Ctrl+W can have changed the active tab
+  // before Qt delivers the queued refresh that updates the tab bar.
+  const int id = worker_->SnapshotActiveTab().id;
+  if (id < 0) {
     worker_->NewTab(input, true);
     return;
   }
-  const auto tabs = worker_->SnapshotTabs();
-  if (index >= static_cast<int>(tabs.size()))
-    return;
-  worker_->Navigate(tabs[static_cast<size_t>(index)].id, input);
+  worker_->Navigate(id, input);
 }
 
 void MainWindow::OnTabBarChanged(int index)
 {
-  if (index < 0)
+  if (index < 0 || index >= view_ids_.size())
     return;
-  // Switching tabs abandons any in-progress address-bar edit.
+  // Clicks refer to the tabs actually displayed, even during a queued refresh.
   address_->setModified(false);
   pages_->setCurrentIndex(index);
-  const auto tabs = worker_->SnapshotTabs();
-  if (index >= static_cast<int>(tabs.size()))
-    return;
-  worker_->ActivateTab(tabs[static_cast<size_t>(index)].id);
+  worker_->ActivateTab(view_ids_[index]);
 }
 
 void MainWindow::OnTabCloseRequested(int index)
 {
-  const auto tabs = worker_->SnapshotTabs();
-  if (index < 0 || index >= static_cast<int>(tabs.size()))
+  if (index < 0 || index >= view_ids_.size())
     return;
-  worker_->CloseTab(tabs[static_cast<size_t>(index)].id);
-  // The worker will emit StateChanged and re-sync the tab bar.
+  worker_->CloseTab(view_ids_[index]);
 }
 
 void MainWindow::OnNewTab()
@@ -703,17 +719,13 @@ void MainWindow::OnNewTab()
 
 void MainWindow::CloseCurrentTab()
 {
-  const int index = tab_bar_->currentIndex();
-  const auto tabs = worker_->SnapshotTabs();
-  if (index < 0 || index >= static_cast<int>(tabs.size()))
+  const int id = worker_->SnapshotActiveTab().id;
+  if (id < 0)
     return;
+  worker_->CloseTab(id);
   // Closing the last tab leaves a fresh blank tab (browser convention).
-  if (tabs.size() == 1) {
-    worker_->CloseTab(tabs[static_cast<size_t>(index)].id);
+  if (worker_->SnapshotTabs().empty())
     worker_->NewTab("", true);
-    return;
-  }
-  worker_->CloseTab(tabs[static_cast<size_t>(index)].id);
 }
 
 void MainWindow::FocusAddressBar()
@@ -884,7 +896,7 @@ void MainWindow::RefreshAll()
     // A focus event can arrive after a navigation has started. Only an
     // actual edit owns the text. Avoid setting even an identical URL:
     // QLineEdit::setText clears the selection and moves the caret.
-    const QString url = FromUtf8(tab.url);
+    const QString url = FromUtf8(tab.url.empty() ? tab.pending_url : tab.url);
     if (!address_->isModified() && address_->text() != url) {
       address_->setText(url);
     }
@@ -915,6 +927,9 @@ void MainWindow::SyncTabs()
   ids.reserve(static_cast<int>(tab_count));
   for (const auto& tab : tabs)
     ids.push_back(tab.id);
+  if (ids.value(active, -1) != view_ids_.value(tab_bar_->currentIndex(), -1)) {
+    address_->setModified(false);
+  }
   if (ids != view_ids_) {
     for (WebView* view : views_) {
       pages_->removeWidget(view);
@@ -935,12 +950,18 @@ void MainWindow::SyncTabs()
     }
   }
 
+  // A snapshot can add/remove/select tabs. Do not feed those programmatic
+  // index changes back into the controller as new user selections.
+  const QSignalBlocker block_tab_signals(tab_bar_);
+  while (tab_bar_->count() < static_cast<int>(tab_count)) {
+    tab_bar_->addTab("");
+  }
   // Sync tab bar labels.
-  for (int i = 0; i < tab_bar_->count() && i < static_cast<int>(tab_count); ++i) {
+  for (int i = 0; i < static_cast<int>(tab_count); ++i) {
     const browser::TabSnapshot& tab = tabs[static_cast<size_t>(i)];
     QString label = FromUtf8(tab.title);
     if (label.isEmpty())
-      label = FromUtf8(tab.url);
+      label = FromUtf8(tab.url.empty() ? tab.pending_url : tab.url);
     if (label.isEmpty())
       label = tr("New Tab");
     if (label.size() > 24)
@@ -950,9 +971,6 @@ void MainWindow::SyncTabs()
     }
     if (tab_bar_->tabText(i) != label)
       tab_bar_->setTabText(i, label);
-  }
-  while (tab_bar_->count() < static_cast<int>(tab_count)) {
-    tab_bar_->addTab("");
   }
   while (tab_bar_->count() > static_cast<int>(tab_count)) {
     tab_bar_->removeTab(tab_bar_->count() - 1);
@@ -993,13 +1011,28 @@ WebView* MainWindow::ActiveView() const
 
 void MainWindow::RefreshDevTools()
 {
-  PopulateDomTree(dom_tree_);
-  PopulateCookies(cookie_list_);
-  // If a node is selected in the DOM tree, keep its computed style panel in
-  // sync. The selected element may have been removed by a page script even
-  // when the page itself has not navigated.
-  OnDomSelectionChanged();
-
+  if (!devtools_visible_)
+    return;
+  if (dom_tree_->isVisible() || style_tree_->isVisible()) {
+    PopulateDomTree(dom_tree_);
+    if (computed_dirty_ && style_tree_->isVisible())
+      PopulateComputedStyle(style_tree_);
+    return;
+  }
+  if (cookie_list_->isVisible()) {
+    PopulateCookies(cookie_list_);
+    return;
+  }
+  if (console_view_->isVisible()) {
+    console_view_->clear();
+    for (const auto& entry : worker_->SnapshotConsoleLog()) {
+      console_view_->appendPlainText(
+          QStringLiteral("[%1] %2").arg(FromUtf8(entry.level), FromUtf8(entry.message)));
+    }
+    return;
+  }
+  if (!network_list_->isVisible())
+    return;
   network_list_->clear();
   for (const auto& entry : worker_->SnapshotNetworkLog()) {
     QString line;
@@ -1013,27 +1046,20 @@ void MainWindow::RefreshDevTools()
     }
     network_list_->addItem(line);
   }
-
-  console_view_->clear();
-  for (const auto& entry : worker_->SnapshotConsoleLog()) {
-    console_view_->appendPlainText(
-        QStringLiteral("[%1] %2").arg(FromUtf8(entry.level), FromUtf8(entry.message)));
-  }
 }
 
 void MainWindow::OnDomSelectionChanged()
 {
-  if (style_tree_ == nullptr)
-    return;
-  style_tree_->clear();
-  QTreeWidgetItem* item = dom_tree_->currentItem();
+  computed_dirty_ = true;
+}
+
+const dom::Element* MainWindow::SelectedElement() const
+{
+  const auto* item = dom_tree_->currentItem();
   if (item == nullptr)
-    return;
-  const dom::Element* element =
-      static_cast<const dom::Element*>(item->data(0, Qt::UserRole).value<void*>());
-  if (element == nullptr)
-    return;
-  PopulateComputedStyle(style_tree_, item);
+    return nullptr;
+  const auto index = item->data(0, Qt::UserRole).value<qsizetype>();
+  return dom_rows_.at(index).element;
 }
 
 void MainWindow::PopulateCookies(QListWidget* list)
@@ -1189,85 +1215,109 @@ void MainWindow::RefreshLists()
 
 void MainWindow::PopulateDomTree(QTreeWidget* tree)
 {
-  tree->clear();
   const browser::TabSnapshot tab = worker_->SnapshotActiveTab();
-  if (tab.id < 0 || tab.content_type != browser::ContentType::kHtml || tab.page == nullptr) {
-    return;
+  const bool inspectable = tab.page != nullptr && tab.content_type == browser::ContentType::kHtml;
+  const bool new_page = !inspectable || inspected_page_.lock() != tab.page;
+  if (new_page && !dom_rows_.isEmpty()) {
+    // Do not display or select another document's nodes while this one is busy.
+    tree->clear();
+    style_tree_->clear();
+    dom_rows_.clear();
+    inspected_page_.reset();
   }
-  // ADR 0020: the DOM is owned by the worker thread, which mutates it while
-  // running page scripts under Page's DOM lock.  Take the same lock so the
-  // tree walk is serialized with those mutations (the snapshot alone does not
-  // pin the document).
-  std::unique_lock<std::recursive_mutex> dom_lock = tab.page->AcquireDomLock();
-  const dom::Node* root = tab.page->document();
-  if (root == nullptr)
+  if (!inspectable)
     return;
 
-  const std::function<void(const dom::Node*, QTreeWidgetItem*)> add = [&](const dom::Node* node,
-                                                                          QTreeWidgetItem* parent) {
+  // ADR 0020. An outstanding script or resource update may hold this lock
+  // across I/O. Keep the previous view and retry on the next worker update.
+  auto dom_lock = tab.page->TryAcquireDomLock();
+  if (!dom_lock.owns_lock())
+    return;
+  const auto layout_version = tab.page->layout_version();
+  // JS can change attributes without invalidating style or layout.
+  const auto dom_version = worker_->ActiveDomMutationVersion();
+  if (!new_page && inspected_layout_version_ == layout_version &&
+      inspected_dom_version_ == dom_version)
+    return;
+  inspected_page_ = tab.page;
+  inspected_layout_version_ = layout_version;
+  inspected_dom_version_ = dom_version;
+  computed_dirty_ = true;
+
+  // Copy only the inspector's display data under the lock. Qt model changes
+  // (including selection signals) must not keep the worker waiting.
+  QVector<DomRow> rows;
+  const auto add = [&](const auto& self, const dom::Node* node, qsizetype parent) -> void {
     if (node == nullptr)
       return;
-    QString label;
-    QString detail;
+    const qsizetype index = rows.size();
+    DomRow row{parent, {}, {}};
     if (node->node_type() == dom::NodeType::kElement) {
-      const auto* element = static_cast<const dom::Element*>(node);
-      label = QString("<%1>").arg(FromUtf8(element->tag_name()));
-      for (const auto& attr : element->attributes()) {
-        if (!detail.isEmpty())
-          detail += ' ';
-        detail += FromUtf8(attr.name) + "=\"" + FromUtf8(attr.value) + "\"";
+      row.element = static_cast<const dom::Element*>(node);
+      row.label = QString("<%1>").arg(FromUtf8(row.element->tag_name()));
+      for (const auto& attr : row.element->attributes()) {
+        if (!row.detail.isEmpty())
+          row.detail += ' ';
+        row.detail += FromUtf8(attr.name) + "=\"" + FromUtf8(attr.value) + "\"";
       }
     } else if (node->node_type() == dom::NodeType::kText) {
       const auto* text = static_cast<const dom::Text*>(node);
-      label = "#text";
-      detail = FromUtf8(text->data());
-      if (detail.size() > 60)
-        detail = detail.left(60) + "\u2026";
+      row.label = "#text";
+      row.detail = FromUtf8(text->data());
+      if (row.detail.size() > 60)
+        row.detail = row.detail.left(60) + "\u2026";
     } else {
-      label = QString::fromUtf8(node->node_name().data());
+      row.label = FromUtf8(node->node_name());
     }
-    QTreeWidgetItem* item = new QTreeWidgetItem({label, detail});
-    // Remember the element and the page it belongs to so the Computed panel
-    // can show its style.  The snapshot held by the caller keeps the DOM
-    // alive, but a later navigation replaces the page; store the page pointer
-    // so PopulateComputedStyle can detect a stale element instead of
-    // dereferencing freed memory.
-    if (node->node_type() == dom::NodeType::kElement) {
-      item->setData(0, Qt::UserRole, QVariant::fromValue(static_cast<const void*>(node)));
-      item->setData(
-          0, Qt::UserRole + 1, QVariant::fromValue(static_cast<const void*>(tab.page.get())));
-    }
-    if (parent == nullptr) {
-      tree->addTopLevelItem(item);
-    } else {
-      parent->addChild(item);
-    }
-    for (dom::Node* child : node->ChildNodes())
-      add(child, item);
+    rows.push_back(std::move(row));
+    for (const auto* child : node->ChildNodes())
+      self(self, child, index);
   };
-  add(root, nullptr);
+  add(add, tab.page->document(), -1);
+  dom_lock.unlock();
+
+  // Hover and animation can invalidate layout without changing a single row.
+  if (rows == dom_rows_)
+    return;
+  const auto* selected = SelectedElement();
+  tree->clear();
+  dom_rows_ = std::move(rows);
+  QVector<QTreeWidgetItem*> items;
+  items.reserve(dom_rows_.size());
+  for (const DomRow& row : std::as_const(dom_rows_)) {
+    auto* item = new QTreeWidgetItem({row.label, row.detail});
+    item->setData(0, Qt::UserRole, items.size());
+    if (row.parent < 0)
+      tree->addTopLevelItem(item);
+    else
+      items.at(row.parent)->addChild(item);
+    items.push_back(item);
+    if (selected && selected == row.element)
+      tree->setCurrentItem(item);
+  }
   tree->expandAll();
 }
 
-void MainWindow::PopulateComputedStyle(QTreeWidget* tree, QTreeWidgetItem* item)
+void MainWindow::PopulateComputedStyle(QTreeWidget* tree)
 {
-  const browser::TabSnapshot tab = worker_->SnapshotActiveTab();
-  if (tab.id < 0 || tab.page == nullptr)
-    return;
-  // The element pointer was captured when the DOM tree was built; navigation
-  // and same-page DOM mutation can both make it stale. The item stores the
-  // page it came from, then Page validates the element under its mutex.
-  const void* item_page = item->data(0, Qt::UserRole + 1).value<void*>();
-  if (item_page != static_cast<const void*>(tab.page.get())) {
+  const auto tab = worker_->SnapshotActiveTab();
+  const auto* element = SelectedElement();
+  if (!element || !tab.page || tab.content_type != browser::ContentType::kHtml ||
+      inspected_page_.lock() != tab.page) {
+    tree->clear();
+    computed_dirty_ = false;
     return;
   }
-  const auto* element =
-      static_cast<const dom::Element*>(item->data(0, Qt::UserRole).value<void*>());
-  if (element == nullptr)
+  auto dom_lock = tab.page->TryAcquireDomLock();
+  if (!dom_lock.owns_lock())
     return;
   style::ComputedStyle style;
   std::string tag_name;
-  if (!tab.page->TryGetComputedStyle(element, style, tag_name))
+  const bool found = tab.page->TryGetComputedStyle(element, style, tag_name);
+  dom_lock.unlock();
+  computed_dirty_ = false;
+  tree->clear();
+  if (!found)
     return;
 
   const auto add_row = [&](const QString& prop, const QString& value) {

@@ -6,8 +6,10 @@
 #include <QObject>
 #include <QString>
 #include <QThread>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -25,7 +27,8 @@ namespace neko::ui {
 // Owns the BrowserController and runs it on a dedicated thread so that the
 // synchronous network fetches never block the GUI thread.
 //
-// Threading: the controller is mutated ONLY on the worker thread.  The GUI
+// Threading: the worker owns all page mutations. Tab list operations run
+// immediately under the controller lock, with deferred worker teardown. The GUI
 // thread never touches controller internals directly (there is no controller
 // accessor); it reads consistent copies through the Snapshot* methods, which
 // lock briefly inside the controller and are safe to call at ANY time —
@@ -38,7 +41,8 @@ public:
   explicit BrowserWorker(QString profile_dir,
                          QObject* parent = nullptr,
                          browser::RendererOptions renderer = {},
-                         browser::NetworkOptions network = {});
+                         browser::NetworkOptions network = {},
+                         browser::BrowserController::FetchFn fetch = {});
   ~BrowserWorker() override;
 
   // -------------------------------------------------------------------------
@@ -48,6 +52,11 @@ public:
   std::vector<browser::TabSnapshot> SnapshotTabs() const;
   browser::TabSnapshot SnapshotTab(int id) const;
   browser::TabSnapshot SnapshotActiveTab() const;
+  // Sampled on the owner thread after a task. Compare only within one Page.
+  std::uint64_t ActiveDomMutationVersion() const
+  {
+    return active_dom_version_.load();
+  }
   int ActiveTabIndex() const;
   std::vector<storage::HistoryEntry> SnapshotHistory() const;
   std::vector<storage::Bookmark> SnapshotBookmarks() const;
@@ -73,8 +82,7 @@ public:
   }
 
   // -------------------------------------------------------------------------
-  // Actions (thread-safe: queues an action on the worker thread and returns
-  // immediately).
+  // Thread-safe actions. Bind queued commands to the selected tab at submission.
   // -------------------------------------------------------------------------
   void Navigate(int tab_id, const QString& input);
   void NavigateActive(const QString& input);
@@ -159,7 +167,8 @@ public:
   void EvaluateJavaScript(const QString& script);
 
 signals:
-  // Emitted (on the worker thread, connected queued) after any action that
+  void FirstPaintReady(int tab_id);
+  // Emitted from either thread (connect queued) after any action that
   // may have changed state; the GUI should refresh everything.
   void StateChanged();
   void DownloadFinished(qint64 id, bool ok);
@@ -172,6 +181,7 @@ private:
   void Post(std::function<void()> fn);
 
   browser::BrowserController controller_;
+  std::atomic<std::uint64_t> active_dom_version_{0};
   std::unique_ptr<QThread> thread_;
   std::mutex mutex_;
   std::condition_variable cv_;

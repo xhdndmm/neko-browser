@@ -30,6 +30,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace neko::base {
@@ -74,10 +75,13 @@ struct Tab
   std::string url;
   std::string title;
   bool loading = false;
+  // Shown in the address bar while the committed document keeps its own URL.
+  std::string pending_url;
+  std::uint64_t navigation_generation = 0; // worker only, invalidates late responses
 
   ContentType content_type = ContentType::kHtml;
-  // kHtml.  Replaced wholesale by each navigation (never mutated in place
-  // after publishing), so a held handle is safe to Layout/Rasterize/read.
+  // kHtml. A handle pins the Page, not its live DOM. The worker can already
+  // be running scripts while the GUI displays the immutable first frame.
   std::shared_ptr<renderer::Page> page;
   std::shared_ptr<image::Image> image;     // kImage (the displayed frame)
   std::shared_ptr<pdf::PdfDocument> pdf;   // kPdf
@@ -188,6 +192,8 @@ struct Tab
   // thread only — never exposed to the GUI.  Null for non-HTML content or
   // pages without scripts.
   std::shared_ptr<javascript::DomBinder> script_runtime;
+  // Owner-thread only. Invalidate before replacing the page or runtime.
+  ScriptContinuation pending_scripts;
 
   // A navigation requested by the page's script (window.location assignment,
   // assign()/replace()/reload()).  Owned by the tab — whose address is stable
@@ -285,6 +291,7 @@ struct TabSnapshot
   std::string url;
   std::string title;
   bool loading = false;
+  std::string pending_url;
   ContentType content_type = ContentType::kHtml;
   // Security origin of the current page ("null" when it has none).
   std::string origin;
@@ -412,8 +419,8 @@ float NextZoomFactor(float current, int direction);
 // stores, and exposes a DevTools view of what the engine is doing.  The UI
 // (Qt, CLI) talks only to this controller, never to engine internals.
 //
-// Threading: the controller is single-threaded by design — all mutation
-// happens on one worker thread (network fetches are synchronous).  The GUI
+// Threading: page state is mutated on one worker. The tab list can also be
+// updated from the GUI under mutex_ without touching page contents. The GUI
 // thread never touches the controller's internals directly; it reads
 // consistent copies through the Snapshot* accessors, which lock |mutex_|
 // briefly.  The lock is never held across network fetches or HTML parsing,
@@ -441,12 +448,26 @@ public:
   BrowserController(const BrowserController&) = delete;
   BrowserController& operator=(const BrowserController&) = delete;
 
+  // Install before starting the worker. Runs on its thread after publishing
+  // an immutable first frame, while the document is still being initialized.
+  // The observer must only enqueue a notification, never reenter the page.
+  void SetFirstPaintCallback(std::function<void(int)> notify)
+  {
+    first_paint_callback_ = std::move(notify);
+  }
+
   // -------------------------------------------------------------------------
-  // Tabs (mutating methods run on the worker thread)
+  // Tabs. Creation without navigation, selection and detachment are safe
+  // from the GUI. Only the worker navigates and destroys retired tabs.
   // -------------------------------------------------------------------------
   int NewTab(const std::string& url = "", bool activate = true);
   void CloseTab(int id);
   void ActivateTab(int id);
+  int CreateBlankTab(bool activate);
+  // Remove from snapshots immediately. A running task can still have a
+  // borrowed Tab*, so only reclaim detached tabs between worker tasks.
+  void DetachTab(int id);
+  void ReclaimDetachedTabs();
 
   // Dispatches a user click at document coordinates (doc_x, doc_y) on
   // |tab_id|: runs the page's cancelable "click" event on the hit element
@@ -495,6 +516,7 @@ public:
   // must use SnapshotTabs()/SnapshotActiveTab() instead.
   int active_tab() const;
   Tab* ActiveTab();
+  // Only for callers with exclusive access (no concurrent GUI).
   const std::vector<std::unique_ptr<Tab>>& tabs() const
   {
     return tabs_;
@@ -567,10 +589,15 @@ public:
   // Navigates the active tab.  |input| may be an absolute URL, a bare
   // hostname (http:// is prefixed) or a local file path.
   base::Result<void> NavigateActive(const std::string& input);
-  base::Result<void> Navigate(int tab_id, const std::string& input);
-  void Back();
-  void Forward();
-  void Reload();
+  // With a dispatcher, fetch top-level HTTP(S) GETs on the resource pool.
+  // The dispatcher must enqueue completions on this controller's worker,
+  // survive outstanding pool jobs and discard completions during shutdown.
+  // Without one, navigation (including script-initiated chains) is synchronous.
+  using PostToWorker = std::function<void(std::function<void()>)>;
+  base::Result<void> Navigate(int tab_id, const std::string& input, PostToWorker post = {});
+  void Back(std::optional<int> tab_id = std::nullopt);
+  void Forward(std::optional<int> tab_id = std::nullopt);
+  void Reload(std::optional<int> tab_id = std::nullopt);
 
   // Loads already-fetched document bytes into |tab_id| through the normal
   // content routing (HTML → engine pipeline with page scripts; images / PDF /
@@ -723,6 +750,7 @@ public:
 
   // Adds a bookmark for the active tab.
   base::Result<std::string> BookmarkActive(const std::string& folder = "");
+  base::Result<std::string> BookmarkTab(int tab_id, const std::string& folder = "");
 
   // -------------------------------------------------------------------------
   // DevTools data (GUI reads via Snapshot*)
@@ -757,19 +785,28 @@ public:
   }
 
 private:
-  void FetchAndLoad(Tab& tab,
-                    const url::Url& url,
-                    const std::string& initiator_site,
-                    std::string method = "GET",
-                    std::string body = {},
-                    std::string content_type = {});
+  struct DocumentFetch
+  {
+    NetworkLogEntry entry;
+    base::Result<network::HttpResponse> response;
+  };
+  DocumentFetch FetchDocument(const url::Url& url, const RequestContext& context);
+  void LoadResponse(Tab& tab, DocumentFetch fetched, PostToWorker post = {});
+  void FinishHtml(Tab& tab,
+                  std::shared_ptr<renderer::Page> page,
+                  const std::string& final_url,
+                  const FetchFn& fetch_subresource,
+                  const ScriptFetcher& fetch_script,
+                  PostToWorker post);
+  void BeginDocument(Tab& tab, const std::string& target, bool loading = false);
   // The search URL for |query|: the custom search_engine_template preference
   // when set, otherwise the configured built-in engine's template.
   std::string SearchUrlFor(std::string_view query) const;
   void LoadBytes(Tab& tab,
                  std::string_view bytes,
                  std::string_view content_type,
-                 const std::string& final_url);
+                 const std::string& final_url,
+                 PostToWorker post = {});
   void LoadLocalPath(Tab& tab, const std::string& path);
   void RecordVisit(const std::string& url, const std::string& title);
   void NavigateToUrl(Tab& tab,
@@ -869,6 +906,7 @@ private:
 
   std::string profile_dir_;
   FetchFn fetch_;
+  std::function<void(int)> first_paint_callback_;
   RendererOptions renderer_;
   // Resolved path of the renderer executable (empty when resolution failed).
   std::string renderer_executable_;
@@ -919,6 +957,7 @@ private:
   long long last_frame_ms_ = 0;
 
   std::vector<std::unique_ptr<Tab>> tabs_;
+  std::vector<std::unique_ptr<Tab>> detached_tabs_; // guarded by mutex_
   int active_tab_ = -1;
   int next_tab_id_ = 1;
 

@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <string>
@@ -31,9 +32,24 @@ base::Result<network::HttpResponse>
 FetchScriptHop(const url::Url& url, const RequestContext& context, std::string_view cookie_header);
 
 // Fetches an external script by URL.  Production uses the network stack with
-// the page's cookies; tests inject a fake.  Called on the worker thread.
+// the page's cookies; tests inject a fake.  Also called by pool prefetch tasks.
 using ScriptFetcher = std::function<base::Result<network::HttpResponse>(
     const url::Url& url, const RequestContext& context)>;
+
+// Optional GUI scheduling for classic script downloads. When enabled, this
+// worker-owned state must have a stable address for the binder's lifetime.
+// A pool job calls notify() after publishing a response. It must only enqueue
+// work on the document owner. There, call resume() under the Page lock until
+// it returns true, then discard it. Release it before replacing the document.
+// A synchronous caller leaves this out. Timing collection is synchronous.
+struct ScriptContinuation
+{
+  std::function<void()> notify;
+  std::function<bool()> resume;
+  // Insertion-ordered, worker-only. Elements stay alive in the binder's
+  // document or retained node list. The pool never receives their pointers.
+  std::deque<std::function<bool(javascript::DomBinder&)>> dynamic;
+};
 
 // Optional browser services exposed to the page's scripts (Phase 8 M3):
 // per-origin localStorage, window.indexedDB and the JS fetch() API.
@@ -219,12 +235,10 @@ struct ScriptRequestedFormSubmission
 //   * load fires on success and error on fetch/eval failure (non-bubbling).
 //     External script completions run on a later turn, so listeners installed
 //     just after insertion observe them. Inline completions remain synchronous;
-//   * classic scripts execute synchronously during insertion, in insertion
-//     order.  This deliberately approximates the spec's async-by-default rule
-//     for dynamically inserted classic scripts: the engine's fetch is
-//     synchronous, and insertion-order execution is what an `async=false`
-//     sequential loader needs.  `defer` has no effect on dynamically inserted
-//     scripts (spec); `async` is accepted but does not reorder execution;
+//   * with GUI scheduling, external classic scripts download concurrently
+//     and execute on the worker in insertion order. Synchronous callers and
+//     inline scripts still run during insertion. The async attribute does
+//     not reorder dynamic scripts yet.
 //   * scripts created by innerHTML/insertAdjacentHTML fragment parsing are
 //     flagged "already started" and never execute, even if moved into the
 //     document later.  Parser-created scripts are executed only by the load
@@ -257,7 +271,8 @@ RunPageScripts(renderer::Page& page,
                const PageScriptServices& services = {},
                std::shared_ptr<ScriptRequestedNavigation> out_navigation = nullptr,
                ScriptTimings* timings = nullptr,
-               ScriptRequestedFormSubmission* out_form_submission = nullptr);
+               ScriptRequestedFormSubmission* out_form_submission = nullptr,
+               ScriptContinuation* continuation = nullptr);
 
 // Drives |binder|'s event loop until it goes quiet, so deferred work actually
 // runs before the page is observed.  Returns the number of pump iterations.

@@ -1,6 +1,6 @@
 # 线程、进程与异步 I/O 模型
 
-- 状态：**当前实现**（2026-09 校验，随代码演进更新）
+- 状态：**当前实现**（2026-12 校验，随代码演进更新）
 - 相关 ADR：[0013 渲染缓存与并行栅格化](adr/0013-renderer-caching-parallelism.md)、
   [0016 多进程架构](adr/0016-multiprocess-architecture.md)、
   [0018 内建 DNS 解析器](adr/0018-built-in-dns-resolver.md)
@@ -14,16 +14,17 @@
 
 | 线程 | 所有者 | 职责 | 备注 |
 | --- | --- | --- | --- |
-| GUI 线程（Qt 主线程） | `ui::MainWindow` | Qt 事件循环、绘制 `WebView` 帧、把用户输入投递给 `BrowserWorker` | 渲染路径只消费 `TabSnapshot::frame`，不触碰 DOM/布局；DevTools 的 DOM 遍历在 `Page` 的 DOM 锁下进行（ADR 0020） |
-| Worker 线程 | `ui::BrowserWorker` | 执行所有 `BrowserController` 调用（导航、脚本、布局、光栅化、快照） | 串行执行队列中的任务；这是**引擎的唯一变更线程** |
-| Worker 池线程（N 个） | `BrowserController::pool_`（默认 = 硬件并发数） | 并行子资源抓取（样式表/图片/视频/网页字体）、并行带光栅化 | 任务是「每请求一线程」的阻塞式 I/O，不是事件循环 |
+| GUI 线程（Qt 主线程） | `ui::MainWindow` | Qt 事件循环、绘制 `WebView` 帧、把用户输入投递给 `BrowserWorker` | 渲染路径只消费 `TabSnapshot::frame`，不触碰 DOM/布局；DevTools 尝试取 DOM 锁，忙碌时保留上一次显示（ADR 0020） |
+| Worker 线程 | `ui::BrowserWorker` | 提交导航、执行脚本、布局及产帧 | 串行执行页面任务和网络完成回调 |
+| Worker 池线程（N 个） | `BrowserController::pool_`（默认 = 硬件并发数） | 地址栏主文档、经典脚本、异步 XHR 和子资源抓取 | 任务是「每请求一线程」的阻塞式 I/O，不是事件循环 |
+| 光栅化线程 | `BrowserController::raster_pool_` | 并行光栅化视口中的条带 | 独立于资源池，避免持 DOM 锁的帧生产者等不到空闲线程 |
 | 子进程 I/O 线程 | 每个渲染进程会话一个 | `RendererSession` 读写子进程管道、解析帧 | 只入队 C++ 事件；帧的消费发生在 Worker 线程 |
 | WebSocket I/O 线程 | 每个 `WebSocket` 连接一个 | socket 收发、帧解析、ping→pong | 事件入队后由 Worker 线程泵（与定时器同一时钟） |
 | 媒体解码线程 | 临时池任务（`FetchPageVideos`） | FFmpeg 解复用/解码/像素转换 | 预算有界（帧数 + RGBA 字节封顶） |
 | DNS | 调用方线程 | 每次解析自建 UDP socket + 超时重试 | 无独立线程；高速缓存加锁（ADR 0018） |
 | 渲染子进程 | `ipc::Subprocess` | 解析 HTML/CSS、布局、光栅化（M2 隔离模式） | 独立地址空间；通过 stdin/stdout 管道通信 |
 
-线程总数上限：GUI + 1（Worker）+ 池大小 + 每会话 I/O 线程 + 每 WebSocket
+线程总数上限：GUI + 1（Worker）+ 两个池的大小 + 每会话 I/O 线程 + 每 WebSocket
 一个。池线程数由硬件并发决定，没有无限增长的线程创建路径。
 
 桌面端的 `BrowserWorker` 在启动前通过
@@ -32,23 +33,20 @@
 小于 [QuickJS 的默认 1 MiB 上限](https://github.com/quickjs-ng/quickjs/blob/v0.16.1/quickjs.h#L442)。
 脚本执行还需要为 C++ 导航、DOM 绑定和异常处理留出空间。此处保留脚本运行时的上限，
 不改变线程池大小或各池线程的栈。专用线程仍执行原有任务队列，不运行第二个 Qt 事件循环。
-析构时先设置退出标志并唤醒队列，等待线程结束后再销毁控制器。
+析构时先设置退出标志并唤醒队列。Worker 退出后等待资源池空闲，再销毁任务队列及控制器。退出期间的完成回调由 `Post` 丢弃。
 
 ---
 
 ## 2. 归属与不变量
 
-1. **引擎状态只有一个变更线程**：`BrowserController` 的公开方法只允许在
-   Worker 线程调用（`BrowserWorker` 通过任务队列保证）。GUI 线程通过
-   `TabSnapshot`（互斥锁保护的**值拷贝**）观察状态；渲染路径只消费
-   `TabSnapshot::frame`（不可变视口位图，ADR 0020），不触碰 DOM/布局。
-   **DOM 归 Worker 线程独占**：Worker 在执行脚本/定时器/事件期间持有
-   `Page` 的递归 DOM 锁（`AcquireDomLock`）；池线程的子资源注入与 DevTools
-   的 DOM 遍历取同一把锁，因此与 Worker 的 DOM 修改序列化。
-2. **快照不可变**：`renderer::Page` 在发布后不再被 Worker 线程原地大改；
-   会原地变的只有「动画帧像素」（GIF/`<video>` 帧覆盖，见 ADR 0013 的
-   display list 版本号规则）与画布 backing store。GUI 线程在同一时刻只读
-   这些缓冲，写入方在版本号变化后才可能重写对应区域。
+1. **页面由 Worker 管理**。Qt 的新建空标签、切换和摘除只在控制器互斥锁下
+   更新标签列表。每个标签的地址稳定。摘除时把所有权移到待回收列表，Worker
+   在任务之间取出对象并在锁外销毁。命令提交时确定标签 ID，关闭后 ID 不复用。
+2. **WebView 只绘制不可变帧**。Worker 发布首帧后，单独向 Qt 投递
+   `FirstPaintReady`，后续脚本无需阻挡首绘。`TabSnapshot::page` 只保证
+   Page 存活。Worker 修改 DOM 和资源池注入内容时持有 Page 的递归锁。
+   可见的检查器用 `TryAcquireDomLock`，复制显示字段后释放锁，再更新 Qt 控件。
+   同一页面、布局版本及 DOM 版本没有变化时保留原来的树和选中项。
 3. **不跨线程传递裸指针**：跨线程传递的所有权一律是值或 `shared_ptr`
    （例如 `TabSnapshot::page`、`Tab::image`、`GifAnimation`）。
 4. **叶子原语的线程安全是显式契约**：
@@ -65,7 +63,7 @@
      取舍一致），因此不存在并发失效/悬空窗口。刻意不析构（进程退出时
      OpenSSL 的清理顺序不确定）。
    - `base::ThreadPool`：任意线程可 `Post`/`Submit`。
-5. **析构顺序**：`BrowserController::pool_` 声明在最后，析构最先 ——
+5. **析构顺序**：控制器的两个池声明在存储与注册表之后，先于它们析构。
    `~ThreadPool` 会排空队列，此时其后捕获 `this` 的抓取任务所引用的
    存储/注册表仍存活。
 
@@ -149,8 +147,7 @@ mutex，就是 use-after-free。`browser_controller.cpp` 中所有「取 DOM 锁
 
 ### 4.1 默认：单进程多线程
 
-日常路径（GUI、headless CLI、测试）默认单进程：Worker 线程负责抓取/解析/
-布局/光栅化，池线程并行子资源与带光栅化。
+日常路径默认单进程。GUI 的网络分工见下文。CLI 与控制器直接调用默认同步。
 
 ### 4.2 隔离模式：渲染进程（ADR 0016 M2）
 
@@ -164,6 +161,26 @@ mutex，就是 use-after-free。`browser_controller.cpp` 中所有「取 DOM 锁
   共享内存位图（当前走管道字节流）、子进程资源配额。
 
 ---
+
+### 4.3 GUI 地址栏导航
+
+- Worker 解析 HTTP(S) 地址，记录待加载地址与导航序号。资源池只接收请求参数。
+  已提交的页面保留原来的地址和来源。响应投回 Worker 后重新按 ID 查找标签，
+  并核对序号。过期响应只保留网络日志，不改 Cookie、文档或历史。
+- 进程内页面发布首帧后，Worker 执行已经就绪的脚本。外部经典脚本在池中并发
+  下载。遇到未就绪的脚本时，Worker 保存执行位置，释放 DOM 锁并返回任务队列。
+  下载完成后，Worker 核对标签与导航序号，再在原运行时继续执行。内联脚本只执行一次。
+  动态插入的外部经典脚本沿用插入顺序。导航替换和关闭会丢弃待执行的脚本。
+- GUI 的异步 XHR 在资源池执行同一套 Fetch 策略，包括跨域和逐跳重定向检查。
+  每轮事件循环只交付已就绪的结果。取消、重新打开和销毁会取消交付，底层传输仍可能
+  执行到返回或超时。JS 对象和事件派发留在 Worker。
+- **Partial**。本次调度适用于通过 GUI 提交的 HTTP(S) GET。样式表准备、模块、
+  同步 XHR、页面 `fetch()` 及正在执行的 JavaScript 仍可能占用 Worker。
+  链接、表单、历史遍历、脚本导航和子进程脚本执行保留原有同步路径。
+  [HTML 脚本处理](https://html.spec.whatwg.org/multipage/scripting.html#the-script-element)
+  中的异步就绪顺序和 load 时序仍有差异。参见
+  [XHR send()](https://xhr.spec.whatwg.org/#the-send()-method) 与
+  [ADR 0024](adr/0024-gui-navigation.md)。
 
 ## 5. 异步 I/O 现状（诚实说明）
 
@@ -189,6 +206,8 @@ mutex，就是 use-after-free。`browser_controller.cpp` 中所有「取 DOM 锁
 
 | 主题 | 覆盖 |
 | --- | --- |
+| 导航期间的 GUI 输入 | `UiSmokeTest.AddressBar*`、`NewTab*` 通过受控响应验证首帧、输入、切换、替换及关闭的先后顺序 |
+| 检查器非阻塞更新 | `UiSmokeTest.DevTools*` 验证持锁期间的输入、恢复更新与选中项 |
 | 导航线程上的嵌套脚本调用 | `UiSmokeTest.NavigatesAfterNestedPageScriptCalls` 验证页面脚本遍历 65 个节点、更新标题后仍能在同一标签页继续导航 |
 | 并行带光栅化与串行逐像素一致 | `tests/unit/paint`（`RasterizerTest.ParallelRasterizationMatchesSerial`） |
 | 并行光栅化尊重可见带（带视图不外写） | `tests/unit/paint`（`RasterizerTest.ParallelRasterizationRespectsVisibleBand`） |

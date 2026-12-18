@@ -477,9 +477,11 @@ bool Page::TryGetComputedStyle(const dom::Element* element,
   while (!stack.empty()) {
     const dom::Node* node = stack.back();
     stack.pop_back();
-    if (node == element) {
-      style = styles_.StyleFor(*element);
-      tag_name = std::string(element->tag_name());
+    // A removed node's old address might now belong to a different node type.
+    if (node == element && node->node_type() == dom::NodeType::kElement) {
+      const auto* live = static_cast<const dom::Element*>(node);
+      style = styles_.StyleFor(*live);
+      tag_name = std::string(live->tag_name());
       return true;
     }
     for (const dom::Node* child : node->ChildNodes()) {
@@ -800,6 +802,11 @@ base::Result<void> Page::LoadFile(std::string_view path)
 std::unique_lock<std::recursive_mutex> Page::AcquireDomLock()
 {
   return std::unique_lock<std::recursive_mutex>(mutex_);
+}
+
+std::unique_lock<std::recursive_mutex> Page::TryAcquireDomLock() const
+{
+  return std::unique_lock<std::recursive_mutex>(mutex_, std::try_to_lock);
 }
 
 void Page::Layout(float viewport_width, float viewport_height)

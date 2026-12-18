@@ -24,17 +24,7 @@ base::Result<void> BrowserController::LoadDocument(int tab_id,
   if (tab == nullptr) {
     return base::Err(base::Error::InvalidArgument("no such tab"));
   }
-  // The tab now shows this document: its URL is the document's base (relative
-  // hrefs, window.location, form actions) and the old focus/hover state is
-  // stale.  Mirrors the bookkeeping NavigateToUrl does for the fetch path.
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    tab->url = final_url;
-  }
-  tab->focused_element = nullptr;
-  tab->autofocus_processed.clear();
-  tab->hovered_element = nullptr;
-  tab->pending_form_submission = {};
+  BeginDocument(*tab, final_url);
   LoadBytes(*tab, bytes, content_type, final_url);
   if (tab->content_type == ContentType::kError && tab->error != nullptr) {
     return base::Err(base::Error::Unknown(*tab->error));
@@ -42,9 +32,9 @@ base::Result<void> BrowserController::LoadDocument(int tab_id,
   return base::Ok();
 }
 
-void BrowserController::Back()
+void BrowserController::Back(std::optional<int> tab_id)
 {
-  Tab* tab = ActiveTab();
+  Tab* tab = tab_id ? FindTab(*tab_id) : ActiveTab();
   if (tab == nullptr || !tab->CanGoBack())
     return;
   --tab->history_index;
@@ -52,9 +42,9 @@ void BrowserController::Back()
   NavigateToUrl(*tab, target);
 }
 
-void BrowserController::Forward()
+void BrowserController::Forward(std::optional<int> tab_id)
 {
-  Tab* tab = ActiveTab();
+  Tab* tab = tab_id ? FindTab(*tab_id) : ActiveTab();
   if (tab == nullptr || !tab->CanGoForward())
     return;
   ++tab->history_index;
@@ -62,9 +52,9 @@ void BrowserController::Forward()
   NavigateToUrl(*tab, target);
 }
 
-void BrowserController::Reload()
+void BrowserController::Reload(std::optional<int> tab_id)
 {
-  Tab* tab = ActiveTab();
+  Tab* tab = tab_id ? FindTab(*tab_id) : ActiveTab();
   if (tab == nullptr || tab->url.empty())
     return;
   NavigateToUrl(*tab, tab->url);
@@ -217,6 +207,10 @@ void BrowserController::PublishFirstPaint(Tab& tab,
   if (page == nullptr) {
     return;
   }
+  // Drop the old binder only when a new document is actually published.
+  // A failed fetch leaves the previous document in place. A successful load
+  // must never dispatch events for the new frame to the previous runtime.
+  tab.script_runtime.reset();
   std::string title = page->document() != nullptr ? page->document()->Title() : std::string();
   if (title.empty()) {
     title = url;
@@ -238,6 +232,9 @@ void BrowserController::PublishFirstPaint(Tab& tab,
     tab.scroll_event_pending = false;
   }
   RepaintNow(tab.id);
+  if (first_paint_callback_ && tab.frame != nullptr) {
+    first_paint_callback_(tab.id);
+  }
 }
 
 void BrowserController::RepaintNow(int tab_id)
@@ -666,6 +663,12 @@ void BrowserController::PumpScriptTimers()
       tab->image = std::move(next);
       ++tab->image_frame;
     }
+  }
+  // A departing page's timers must not replace a user navigation that
+  // already owns the pending document request.
+  if (!tab->pending_url.empty()) {
+    tab->pending_script_navigation = {};
+    tab->pending_form_submission = {};
   }
   // A timer or event handler may have called form.submit()/requestSubmit():
   // run the newest request.  Do this before window.location handling so a

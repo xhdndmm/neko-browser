@@ -9,19 +9,22 @@ namespace neko::browser {
 
 int BrowserController::NewTab(const std::string& url, bool activate)
 {
-  int id;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto tab = std::make_unique<Tab>();
-    tab->id = next_tab_id_++;
-    tabs_.push_back(std::move(tab));
-    id = tabs_.back()->id;
-    if (activate) {
-      active_tab_ = static_cast<int>(tabs_.size()) - 1;
-    }
-  }
+  const int id = CreateBlankTab(activate);
   if (!url.empty())
     (void)Navigate(id, url);
+  return id;
+}
+
+int BrowserController::CreateBlankTab(bool activate)
+{
+  auto tab = std::make_unique<Tab>();
+  std::lock_guard<std::mutex> lock(mutex_);
+  const int id = next_tab_id_++;
+  tab->id = id;
+  tabs_.push_back(std::move(tab));
+  if (activate) {
+    active_tab_ = static_cast<int>(tabs_.size()) - 1;
+  }
   return id;
 }
 
@@ -38,30 +41,36 @@ void BrowserController::ActivateTab(int id)
 
 void BrowserController::CloseTab(int id)
 {
-  std::shared_ptr<RendererSession> retired;
+  DetachTab(id);
+  ReclaimDetachedTabs();
+}
+
+void BrowserController::DetachTab(int id)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it =
+      std::find_if(tabs_.begin(), tabs_.end(), [id](const auto& t) { return t->id == id; });
+  if (it == tabs_.end())
+    return;
+  const int index = static_cast<int>(it - tabs_.begin());
+  detached_tabs_.push_back(std::move(*it));
+  tabs_.erase(it);
+  if (index < active_tab_ || active_tab_ >= static_cast<int>(tabs_.size())) {
+    --active_tab_;
+  }
+}
+
+void BrowserController::ReclaimDetachedTabs()
+{
+  std::vector<std::unique_ptr<Tab>> retired;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    const auto it =
-        std::find_if(tabs_.begin(), tabs_.end(), [id](const auto& t) { return t->id == id; });
-    if (it == tabs_.end())
-      return;
-    const size_t index = static_cast<size_t>(it - tabs_.begin());
-    // Take the renderer session out of the tab so the child is shut down
-    // after the lock is released (its destructor reaps the process).
-    retired = std::move((*it)->session);
-    tabs_.erase(it);
-    if (tabs_.empty()) {
-      active_tab_ = -1;
-    } else {
-      if (active_tab_ >= static_cast<int>(tabs_.size()))
-        active_tab_--;
-      // Keep the tab at (or after) the closed one active.
-      if (static_cast<int>(index) == active_tab_) {
-        active_tab_ = std::min(static_cast<int>(index), static_cast<int>(tabs_.size()) - 1);
-      }
-    }
+    retired.swap(detached_tabs_);
   }
-  retired.reset();
+  // Page and JS teardown and renderer-session joins must not hold mutex_.
+  if (retired.empty())
+    return;
+  retired.clear();
   // The closed tab's document (DOM, style store, images, frame buffers) is
   // destroyed just above; hand its arena pages back to the OS so closing a
   // tab actually lowers the process footprint (see base::ReleaseFreeMemory).

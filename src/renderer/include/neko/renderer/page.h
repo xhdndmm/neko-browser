@@ -183,6 +183,9 @@ public:
   // Recursive: a script callback may re-enter a Page method on the same
   // thread.
   std::unique_lock<std::recursive_mutex> AcquireDomLock();
+  // GUI callers must skip live DOM reads if the worker is busy. As with
+  // AcquireDomLock, the Page must outlive the returned lock.
+  [[nodiscard]] std::unique_lock<std::recursive_mutex> TryAcquireDomLock() const;
 
   // The layout viewport in CSS pixels: the window's viewport divided by the
   // page zoom, i.e. exactly what window.innerWidth/innerHeight must report.

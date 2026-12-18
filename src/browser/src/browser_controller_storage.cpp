@@ -9,7 +9,12 @@ namespace neko::browser {
 
 base::Result<std::string> BrowserController::BookmarkActive(const std::string& folder)
 {
-  Tab* tab = ActiveTab();
+  return BookmarkTab(SnapshotActiveTab().id, folder);
+}
+
+base::Result<std::string> BrowserController::BookmarkTab(int tab_id, const std::string& folder)
+{
+  Tab* tab = FindTab(tab_id);
   if (tab == nullptr || tab->url.empty()) {
     return base::Err(base::Error::InvalidArgument("nothing to bookmark"));
   }
