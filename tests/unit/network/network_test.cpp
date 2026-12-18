@@ -33,6 +33,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 
@@ -398,6 +399,21 @@ TestCert GenerateLocalhostCert()
 // ---------------------------------------------------------------------------
 
 #ifndef _WIN32
+// Return a bare EOF during the handshake. Closing with unread ClientHello
+// bytes can send a TCP reset instead, which exercises a different SSL error.
+// Half-close first and drain until the client observes the EOF and hangs up.
+void CloseDuringHandshake(int fd)
+{
+  const timeval timeout{2, 0};
+  if (::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
+      ::shutdown(fd, SHUT_WR) == 0) {
+    char buffer[4096];
+    while (::recv(fd, buffer, sizeof(buffer), 0) > 0) {
+    }
+  }
+  ::close(fd);
+}
+
 // A minimal single-page TLS server (self-signed certificate) for tests.
 class TestTlsServer
 {
@@ -511,7 +527,7 @@ private:
       }
       if (abort_first_ && !aborted_first_) {
         aborted_first_ = true;
-        ::close(cfd); // no ServerHello, no alert: the client must retry
+        CloseDuringHandshake(cfd);
         continue;
       }
       std::lock_guard<std::mutex> lock(mutex_);
@@ -1052,7 +1068,7 @@ public:
         if (cfd < 0) {
           return;
         }
-        ::close(cfd); // no TLS ServerHello, no close_notify: just gone
+        CloseDuringHandshake(cfd);
       }
     });
   }
