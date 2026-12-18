@@ -223,6 +223,10 @@ public:
   void
   RasterizeFull(paint::Rasterizer& raster, float y_offset, base::ThreadPool* pool = nullptr) const;
 
+  // Whether the cached display list still matches the frame and all its pixels
+  // scroll together. The caller also checks frame dimensions and animations.
+  [[nodiscard]] bool CanScrollBlit(std::uint64_t frame_layout_version) const;
+
   // Rasterizes only screen rows [band_y0, band_y1) of an existing rasterizer
   // (same buffer size), used by the UI's scroll blit and by the banded
   // screenshot path: the buffer's content was already shifted (or is a fresh

@@ -706,6 +706,7 @@ TEST(PageTest, FixedContentStaysPinnedWhenScrolled)
                   .has_value());
   page.Layout(200, 100);
   const paint::Rasterizer raster = page.Rasterize(200, 100, /*y_offset=*/50);
+  EXPECT_FALSE(page.CanScrollBlit(page.layout_version()));
   const auto pixel = [&raster](std::size_t x, std::size_t y) {
     const std::size_t p = (y * static_cast<std::size_t>(raster.width()) + x) * 4;
     return std::array<uint8_t, 3>{
@@ -2087,6 +2088,7 @@ TEST(PageTest, ScrollBlitBandMatchesFullRasterization)
   const int to = 110; // scroll down by 80px
 
   const paint::Rasterizer full_old = page.Rasterize(kWidth, kHeight, static_cast<float>(from));
+  EXPECT_TRUE(page.CanScrollBlit(page.layout_version()));
   paint::Rasterizer blit = full_old; // cached buffer at scroll=from
   const int delta = from - to;       // negative: content moves up
   blit.ShiftRows(delta);

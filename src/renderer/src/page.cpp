@@ -1628,6 +1628,13 @@ void Page::RasterizeFull(paint::Rasterizer& raster, float y_offset, base::Thread
   }
 }
 
+bool Page::CanScrollBlit(std::uint64_t frame_layout_version) const
+{
+  std::scoped_lock lock(mutex_);
+  return frame_layout_version == version_ && display_list_.has_value() &&
+         display_list_version_ == version_ && !display_list_->has_fixed_content();
+}
+
 void Page::RasterizeInto(paint::Rasterizer& raster,
                          int band_y0,
                          int band_y1,

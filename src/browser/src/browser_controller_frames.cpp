@@ -305,13 +305,9 @@ void BrowserController::ProduceFrameBody(Tab& tab)
   const float content_height = tab.page->ContentHeight();
   const int scroll_rows = static_cast<int>(std::lround(tab.scroll_offset_y));
   paint::Rasterizer raster(width, height);
-  // Scroll-only change: the previous frame is still valid except for the rows
-  // the viewport moved over.  Blitting it and rasterizing just the exposed band
-  // is what the GUI's scroll path needs to feel immediate (a full viewport
-  // raster costs ~23 ms on bilibili.com, the band a few).  Correctness rests on
-  // the incremental path being pixel-identical to a full render, which
-  // PageTest.ScrollBlitMatchesFullRasterize/ScrollUpBlitBandMatchesFullRasterization
-  // already pin down; this only decides when it may be used.
+  // Only shift a frame when every pixel scrolls with the document. Otherwise
+  // the shifted copy of a fixed element and the content it used to cover can
+  // both lie outside the newly exposed band. Repaint those frames in full.
   std::shared_ptr<const RemoteFrame> previous_frame;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -320,9 +316,9 @@ void BrowserController::ProduceFrameBody(Tab& tab)
   const int delta_rows = tab.frame_scroll_rows - scroll_rows;
   const bool can_blit = previous_frame != nullptr && !tab.frame_animations_active &&
                         previous_frame->width == width && previous_frame->height == height &&
-                        delta_rows != 0 && tab.frame_layout_version == tab.page->layout_version() &&
+                        delta_rows != 0 && delta_rows > -height && delta_rows < height &&
                         static_cast<int>(previous_frame->rgba.size()) == width * height * 4 &&
-                        delta_rows > -height && delta_rows < height;
+                        tab.page->CanScrollBlit(tab.frame_layout_version);
   if (can_blit) {
     raster.SetPixels(previous_frame->rgba);
     raster.ShiftRows(delta_rows);

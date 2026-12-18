@@ -3955,6 +3955,46 @@ TEST(BrowserControllerTest, ScrolledFrameMatchesAFullRasterization)
   EXPECT_EQ(diff, 0u) << "the scroll blit differs from a full rasterization";
 }
 
+// The fixed bar and its old, shifted pixels both lie outside the newly exposed
+// rows. Repainting only those rows would leave a trail in either direction.
+TEST(BrowserControllerTest, ScrollingWithFixedContentMatchesFullRasterization)
+{
+  TempProfile tp;
+  FakeFetcher fetch;
+  fetch.Add("http://example.com/",
+            FakeFetcher::Route{200,
+                               {{"content-type", "text/html"}},
+                               R"HTML(<body style="margin:0">
+                                 <div style="height:100px;background:#00ff00"></div>
+                                 <div style="height:1000px;background:#0000ff"></div>
+                                 <div style="position:fixed;top:56px;left:0;width:80px;
+                                             height:16px;background:#ff0000"></div>
+                               </body>)HTML"});
+  BrowserController controller(tp.path(), std::ref(fetch));
+  const int id = controller.NewTab();
+  ASSERT_GE(id, 0);
+  ASSERT_TRUE(controller.NavigateActive("http://example.com/").has_value());
+  controller.SetTabViewport(id, 200, 150);
+  controller.PumpScriptTimers();
+  const TabSnapshot initial = controller.SnapshotActiveTab();
+  ASSERT_NE(initial.frame, nullptr);
+  ASSERT_NE(initial.page, nullptr);
+
+  for (const float offset : {32.0F, 8.0F}) {
+    SCOPED_TRACE(offset);
+    controller.SetTabScrollOffset(id, offset);
+    const auto frame = controller.SnapshotActiveTab().frame;
+    ASSERT_NE(frame, nullptr);
+    ASSERT_EQ(frame->width, 200);
+    ASSERT_EQ(frame->height, 150);
+    const auto dom_lock = initial.page->AcquireDomLock();
+    paint::Rasterizer reference(frame->width, frame->height);
+    initial.page->RasterizeFull(reference, offset, nullptr);
+    ASSERT_EQ(reference.pixels()[(64 * 200 + 40) * 4], 255u) << "fixed red bar missing";
+    EXPECT_EQ(frame->rgba, reference.pixels());
+  }
+}
+
 // A click must repaint within the interaction itself, not at the next pump: the
 // controller produces the frame at the end of DispatchPointerClick.  The pixel
 // check proves the handler's style change actually reached the frame.

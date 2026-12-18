@@ -186,6 +186,7 @@ void DisplayList::PushFixed()
   DrawCommand command;
   command.type = CommandType::kPushFixed;
   commands_.push_back(std::move(command));
+  has_fixed_content_ = true;
 }
 
 void DisplayList::PopFixed()
