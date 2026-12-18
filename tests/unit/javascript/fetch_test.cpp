@@ -2,6 +2,7 @@
 #include "neko/dom/node.h"
 #include "neko/javascript/dom_binding.h"
 
+#include <future>
 #include <gtest/gtest.h>
 #include <memory>
 #include <string>
@@ -402,6 +403,58 @@ TEST_F(FetchTest, XhrValidatesMethodsStateAndHeaderSyntax)
   EXPECT_EQ(method, "GET");
   EXPECT_TRUE(headers.empty());
   EXPECT_TRUE(body.empty());
+}
+
+TEST(FetchPolicyTest, AsyncXhrChecksRedirectsWithoutWaitingForAnOlderRequest)
+{
+  dom::Document document;
+  PageApis apis;
+  apis.location_href = [] { return "https://page.test/"; };
+  std::vector<std::packaged_task<base::Result<FetchResponse>()>> tasks;
+  apis.submit_xhr = [&](auto task) { return tasks.emplace_back(std::move(task)).get_future(); };
+  std::vector<std::string> requests;
+  apis.request = [&](const FetchRequest& request) {
+    requests.push_back(request.url);
+    FetchResponse response;
+    response.status = 200;
+    response.body = request.url;
+    if (request.url == "https://page.test/redirect") {
+      response.status = 302;
+      response.headers = {{"location", "https://other.test/private"}};
+    }
+    return base::Ok(std::move(response));
+  };
+  DomBinder page(document, apis);
+  ASSERT_TRUE(page.Evaluate(R"JS(
+    const first = new XMLHttpRequest(), next = new XMLHttpRequest();
+    first.open('GET', '/slow');
+    first.send();
+    next.open('GET', '/redirect');
+    next.send();
+    next.onerror = () => {
+      first.open('GET', '/replacement');
+      first.send();
+    };
+  )JS")
+                  .has_value());
+  EXPECT_TRUE(requests.empty());
+  ASSERT_EQ(tasks.size(), 2u);
+  tasks[1]();
+  EXPECT_EQ(page.RunPendingTimers(), 1);
+  EXPECT_EQ(requests,
+            (std::vector<std::string>{"https://page.test/redirect", "https://other.test/private"}));
+  // No CORS grant on the second hop. The error handler reopened the slow XHR.
+  ASSERT_EQ(tasks.size(), 3u);
+  EXPECT_TRUE(page.Evaluate("next.status === 0 && next.responseText === ''")
+                  .value()
+                  .ToBoolean()
+                  .value_or(false));
+  tasks[0]();
+  EXPECT_EQ(page.RunPendingTimers(), 0);
+  tasks[2]();
+  EXPECT_EQ(page.RunPendingTimers(), 1);
+  EXPECT_EQ(page.Evaluate("first.responseText").value().ToString().value_or(""),
+            "https://page.test/replacement");
 }
 
 TEST(FetchPolicyTest, RedirectsRecheckAccessAndUseOpaqueOriginAfterChangingCorsHosts)

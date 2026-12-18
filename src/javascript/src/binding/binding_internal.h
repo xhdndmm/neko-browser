@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -778,7 +779,7 @@ struct XhrWrapper
   std::string response_url;
   std::string response_type;
   // withCredentials selects the include mode for CORS requests. timeout
-  // is reflected, but does not yet interrupt a synchronous transport.
+  // is reflected, but does not yet interrupt the transport.
   bool with_credentials = false;
   double timeout_ms = 0;
   std::vector<std::pair<std::string, std::string>> response_headers;
@@ -1028,17 +1029,16 @@ struct Impl
   std::unordered_set<int64_t> cleared_timer_ids;
   int64_t next_raf_id = 1;
 
-  // Async XMLHttpRequest completions queued by send() (the transport itself
-  // is synchronous; delivery is a later task).  RunPendingTimers drains the
-  // queue -- PumpXhrCompletions -- so every pump site gets the DONE
-  // transition without extra wiring.  |self| is a Dup'd reference keeping
-  // the XHR object alive until its events fire.
+  // Only the runtime thread accesses this queue. A submitted transport owns
+  // its input independently of the wrapper and the binder. |self| keeps the
+  // XHR object alive until delivery, cancellation or binder teardown.
   struct PendingXhrCompletion
   {
     XhrWrapper* wrapper = nullptr;
     JSValue self = JS_UNDEFINED;
     std::uint64_t generation = 0;
-    std::optional<FetchResponse> response; // absent for network errors
+    std::optional<FetchResponse> response; // inline result, absent for network errors
+    std::future<base::Result<FetchResponse>> transport;
   };
   std::vector<PendingXhrCompletion> pending_xhr_completions;
 

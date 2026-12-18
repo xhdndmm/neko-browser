@@ -21,6 +21,10 @@ struct FetchOptions
 base::Result<FetchResponse>
 PerformFetch(Impl& impl, FetchRequest request, FetchOptions options = {});
 
+// Called on the runtime thread. Only the independent transport runs on the pool.
+std::future<base::Result<FetchResponse>>
+SubmitXhr(Impl& impl, FetchRequest request, FetchOptions options);
+
 base::Result<FetchResponse>
 LoadModuleScript(Impl& impl, const std::string& url, bool include_credentials = false);
 

@@ -7,14 +7,10 @@
 // onabort plus addEventListener for the same event types.
 //
 // Documented approximations:
-//   * The transport is synchronous: send() performs the fetch inline (a
-//     blocking call into the browser layer), but DELIVERY is asynchronous --
-//     async-mode completions (the default) queue their DONE transition and
-//     the readystatechange/load|error events for the next pump
-//     (Impl::RunPendingTimers -> PumpXhrCompletions), so handlers registered
-//     before or after send() both observe the full lifecycle, like in a
-//     browser.  open(..., false) keeps the fully-synchronous behaviour
-//     (complete inside send()).
+//   * Async XHR offloads transport when the host supplies submit_xhr and
+//     request. Other hosts fetch inline. In both cases the runtime delivers
+//     DONE and events on a later pump. open(..., false) completes in send().
+//     abort() suppresses delivery but does not interrupt a running transport.
 //   * Non-GET methods depend on the browser layer's transport wiring; the
 //     callback rejects what it cannot perform.
 //   * withCredentials requires an explicit CORS grant. The transport's
@@ -28,7 +24,9 @@
 #include "headers_internal.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <future>
 #include <quickjs.h>
 #include <string>
 #include <vector>
@@ -282,23 +280,30 @@ JSValue XhrSend(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* a
   options.xhr = true;
   if (w->with_credentials)
     options.credentials = Credentials::kInclude;
-  auto response = PerformFetch(*w->impl, std::move(request), options);
-  if (w->async_requested) {
-    // Async mode (the default): send() starts the request and returns;
-    // the DONE transition and the readystatechange/load|error events are
-    // queued and delivered by the next pump (Impl::RunPendingTimers ->
-    // PumpXhrCompletions), so handlers assigned AFTER send() observe them
-    // like in a browser (jd.com's module loader depends on that order).
-    // The transport itself stays synchronous -- the response is fetched
-    // here, blocking -- which is a documented approximation.
-    w->pending_delivery = true;
-    Impl::PendingXhrCompletion task{w, JS_DupValue(ctx, this_val), w->generation, std::nullopt};
-    if (response)
-      task.response.emplace(std::move(response.value()));
-    w->impl->pending_xhr_completions.push_back(std::move(task));
+  if (!w->async_requested) {
+    auto response = PerformFetch(*w->impl, std::move(request), options);
+    CompleteXhr(ctx, *w, this_val, response ? &response.value() : nullptr);
     return JS_UNDEFINED;
   }
-  CompleteXhr(ctx, *w, this_val, response ? &response.value() : nullptr);
+
+  // Defer even an immediate failure so handlers installed after send() see it.
+  Impl::PendingXhrCompletion task;
+  if (w->impl->apis.request && w->impl->apis.submit_xhr) {
+    try {
+      task.transport = SubmitXhr(*w->impl, std::move(request), options);
+    } catch (...) {
+      // The executor rejected the task. An empty response reports a network error.
+    }
+  } else {
+    auto response = PerformFetch(*w->impl, std::move(request), options);
+    if (response)
+      task.response.emplace(std::move(response.value()));
+  }
+  w->pending_delivery = true;
+  task.wrapper = w;
+  task.self = JS_DupValue(ctx, this_val);
+  task.generation = w->generation;
+  w->impl->pending_xhr_completions.push_back(std::move(task));
   return JS_UNDEFINED;
 }
 
@@ -613,6 +618,25 @@ int PumpXhrCompletions(Impl& impl)
   for (Impl::PendingXhrCompletion& entry : pending) {
     XhrWrapper* w = entry.wrapper;
     if (w && w->pending_delivery && entry.generation == w->generation) {
+      if (entry.transport.valid()) {
+        const auto status = entry.transport.wait_for(std::chrono::seconds(0));
+        if (status == std::future_status::timeout) {
+          // Transfer the owned JS reference back with the task. Other requests
+          // may be ready even if the oldest request is still in flight.
+          impl.pending_xhr_completions.push_back(std::move(entry));
+          continue;
+        }
+        // Never run a deferred transport on the runtime thread.
+        if (status == std::future_status::ready) {
+          try {
+            auto response = entry.transport.get();
+            if (response)
+              entry.response.emplace(std::move(response.value()));
+          } catch (...) {
+            // A broken promise or throwing transport is a network error.
+          }
+        }
+      }
       w->pending_delivery = false;
       CompleteXhr(impl.ctx, *w, entry.self, entry.response ? &*entry.response : nullptr);
       // As with timers and message ports, promise jobs run between tasks,

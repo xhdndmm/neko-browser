@@ -172,10 +172,8 @@ bool IsSimpleHeader(std::string_view name, std::string_view value)
          mime == "text/plain";
 }
 
-base::Result<FetchResponse> Exchange(Impl& impl, const FetchRequest& request, bool xhr)
+base::Result<FetchResponse> LegacyExchange(Impl& impl, const FetchRequest& request, bool xhr)
 {
-  if (impl.apis.request)
-    return impl.apis.request(request);
   // Preserve the two original, more limited standalone embedder hooks.
   if (!xhr && impl.apis.fetch && request.method == "GET")
     return impl.apis.fetch(request.url, request.headers);
@@ -239,12 +237,20 @@ void RewriteRequest(FetchRequest& request, int status, bool changes_origin)
   });
 }
 
-} // namespace
-
-base::Result<FetchResponse> PerformFetch(Impl& impl, FetchRequest request, FetchOptions options)
+// Borrowed only for the duration of a single fetch, including its redirects.
+struct FetchContext
 {
-  const bool standalone = !impl.apis.location_href && impl.document_url.empty();
-  auto origin = PageOrigin(impl.document_url);
+  std::string_view document_url;
+  bool has_location;
+  const decltype(PageApis::request)& exchange;
+  bool legacy = false;
+};
+
+base::Result<FetchResponse>
+FetchWithPolicy(const FetchContext& context, FetchRequest request, FetchOptions options)
+{
+  const bool standalone = !context.has_location && context.document_url.empty();
+  auto origin = PageOrigin(context.document_url);
   const bool include = options.credentials == Credentials::kInclude;
   bool cors = false;
   auto target = url::Url::Parse(request.url);
@@ -279,7 +285,7 @@ base::Result<FetchResponse> PerformFetch(Impl& impl, FetchRequest request, Fetch
         !standalone && http && (cors || (request.method != "GET" && request.method != "HEAD"));
     if (send_origin)
       request.headers.emplace_back("origin", origin.Serialize());
-    auto result = Exchange(impl, request, options.xhr);
+    auto result = context.exchange(request);
     if (send_origin)
       request.headers.pop_back();
     if (!result)
@@ -297,7 +303,7 @@ base::Result<FetchResponse> PerformFetch(Impl& impl, FetchRequest request, Fetch
       response.final_url = final.value().Serialize();
       // Only the old transport hooks can report an already-followed redirect.
       if (response.final_url != request.url) {
-        if (impl.apis.request)
+        if (!context.legacy)
           return base::Err(base::Error::Network("Unexpected transport redirect"));
         response.redirected = true;
         cors =
@@ -340,6 +346,34 @@ base::Result<FetchResponse> PerformFetch(Impl& impl, FetchRequest request, Fetch
     RewriteRequest(request, response.status, changes_origin);
     target = std::move(next);
   }
+}
+
+} // namespace
+
+base::Result<FetchResponse> PerformFetch(Impl& impl, FetchRequest request, FetchOptions options)
+{
+  const bool has_location = static_cast<bool>(impl.apis.location_href);
+  if (impl.apis.request) {
+    return FetchWithPolicy(
+        {impl.document_url, has_location, impl.apis.request}, std::move(request), options);
+  }
+  const decltype(PageApis::request) legacy = [&](const FetchRequest& req) {
+    return LegacyExchange(impl, req, options.xhr);
+  };
+  return FetchWithPolicy(
+      {impl.document_url, has_location, legacy, true}, std::move(request), options);
+}
+
+std::future<base::Result<FetchResponse>>
+SubmitXhr(Impl& impl, FetchRequest request, FetchOptions options)
+{
+  return impl.apis.submit_xhr([document_url = impl.document_url,
+                               has_location = static_cast<bool>(impl.apis.location_href),
+                               exchange = impl.apis.request,
+                               request = std::move(request),
+                               options]() mutable {
+    return FetchWithPolicy({document_url, has_location, exchange}, std::move(request), options);
+  });
 }
 
 bool IsJavaScriptMimeTypeEssence(std::string_view value)
