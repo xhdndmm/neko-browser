@@ -3031,7 +3031,10 @@ TEST(UiSmokeTest, DevToolsCanBeDestroyedWithTheWindowStillVisible)
     window.show();
     tools = window.findChild<QTabWidget*>();
     ASSERT_FALSE(tools.isNull());
-    ASSERT_TRUE(WaitFor([&] { return tools->isVisible(); }));
+    ASSERT_TRUE(WaitFor([&] {
+      const auto* panel = tools.data();
+      return panel != nullptr && panel->isVisible();
+    }));
     // Deliberately skip close(). QWidget can hide the dock after the
     // MainWindow destructor has run. UBSan checks for late member access.
   }
