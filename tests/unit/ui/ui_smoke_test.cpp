@@ -1115,25 +1115,34 @@ TEST(UiSmokeTest, ClosingTabsReturnsMemory)
 
   const long rss_before = CurrentRssKb();
   window.TabBarWidget()->setCurrentIndex(0);
+  const int loaded_id = worker.SnapshotActiveTab().id;
+  ASSERT_GE(loaded_id, 0);
+  std::weak_ptr<neko::renderer::Page> loaded_page;
   worker.NavigateActive(QString::fromStdString(page.string()));
+  // A local navigation publishes the Page before laying out the 10,000
+  // rows. Sample only after the worker has produced the actual frame.
   ASSERT_TRUE(WaitFor(
       [&] {
         const neko::browser::TabSnapshot snapshot = worker.SnapshotActiveTab();
-        return snapshot.page != nullptr && !snapshot.loading;
+        if (snapshot.id != loaded_id || snapshot.loading || snapshot.title != "Memory probe" ||
+            snapshot.page == nullptr || snapshot.frame == nullptr ||
+            snapshot.frame_content_height <= static_cast<float>(snapshot.frame->height)) {
+          return false;
+        }
+        loaded_page = snapshot.page;
+        return true;
       },
       15000));
-  for (int i = 0; i < 10; ++i) {
-    QCoreApplication::processEvents();
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  }
   const long rss_loaded = CurrentRssKb();
 
   SendKey(&window, Qt::Key_W, Qt::ControlModifier);
-  ASSERT_TRUE(WaitFor([&] { return window.TabBarWidget()->count() == 1; }));
-  for (int i = 0; i < 25; ++i) {
-    QCoreApplication::processEvents();
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  }
+  // Closing the last tab replaces it with a blank one. The tab count
+  // alone is already one before the close even reaches the worker.
+  ASSERT_TRUE(WaitFor([&] {
+    const int active_id = worker.SnapshotActiveTab().id;
+    return active_id >= 0 && active_id != loaded_id && window.TabBarWidget()->count() == 1 &&
+           loaded_page.expired();
+  }));
   const long rss_closed = CurrentRssKb();
 
   const long gained = rss_loaded - rss_before;
