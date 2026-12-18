@@ -666,8 +666,7 @@ TEST(UiSmokeTest, RendersLocalHtmlPage)
   // Exercise navigation with focus outside the address bar.
   window.AddressBar()->clearFocus();
 
-  // Wait until the GUI has refreshed and shows the page title in the tab
-  // bar (which implies the controller finished routing/parsing it).
+  // The tab can show the title as soon as the first frame is published.
   ASSERT_TRUE(WaitFor([&] {
     for (int i = 0; i < window.TabBarWidget()->count(); ++i) {
       if (window.TabBarWidget()->tabText(i).contains("UI Test"))
@@ -681,10 +680,15 @@ TEST(UiSmokeTest, RendersLocalHtmlPage)
   EXPECT_EQ(worker.SnapshotActiveTab().title, "UI Test");
   EXPECT_EQ(worker.SnapshotActiveTab().content_type, neko::browser::ContentType::kHtml);
 
-  // The address bar shows the file path and history has one entry.
+  // First paint precedes RecordVisit. Wait for the GUI to consume the
+  // committed history before checking the address bar and the store.
+  ASSERT_TRUE(WaitFor([&] { return window.HistoryListWidget()->count() == 1; }));
   EXPECT_GE(window.TabBarWidget()->count(), 1);
-  EXPECT_FALSE(window.AddressBar()->text().isEmpty());
-  EXPECT_EQ(worker.SnapshotHistory().size(), 1u);
+  EXPECT_TRUE(window.AddressBar()->text().contains("page.html"));
+  const auto history = worker.SnapshotHistory();
+  ASSERT_EQ(history.size(), 1u);
+  EXPECT_EQ(history.front().title, "UI Test");
+  EXPECT_EQ(history.front().visit_count, 1);
 
   // Render the view to an image and verify it is non-blank.
   const QPixmap shot = window.grab();
