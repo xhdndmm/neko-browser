@@ -131,6 +131,17 @@ template <typename Predicate> bool WaitFor(Predicate predicate, int timeout_ms =
   return predicate();
 }
 
+// The worker can publish a title or layout before its queued StateChanged
+// reaches MainWindow::SyncTabs. Wait for the GUI to own this tab's view too.
+neko::ui::WebView* WaitForActiveView(neko::ui::MainWindow& window, neko::ui::BrowserWorker& worker)
+{
+  const bool ready = WaitFor([&] {
+    const auto* view = window.ActiveView();
+    return view != nullptr && view->tab_id() == worker.SnapshotActiveTab().id;
+  });
+  return ready ? window.ActiveView() : nullptr;
+}
+
 // Holds a Page's DOM lock for as long as it is in scope.
 //
 // The worker thread replaces the layout tree and the style cache under that lock
@@ -409,7 +420,7 @@ TEST(UiSmokeTest, ImeCommitEditsTheFocusedTextInput)
   worker.NavigateActive(QString::fromStdString(html_file));
   ASSERT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "ime"; }));
 
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   const int viewport_width = view->viewport()->width();
   ASSERT_TRUE(WaitFor([&] {
@@ -469,7 +480,7 @@ TEST(UiSmokeTest, ImeCommitEditsAnEmptyTextInput)
   worker.NavigateActive(QString::fromStdString(html_file));
   ASSERT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "ime-empty"; }));
 
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   ASSERT_TRUE(WaitFor([&] {
     const neko::browser::TabSnapshot snapshot = worker.SnapshotActiveTab();
@@ -525,7 +536,7 @@ TEST(UiSmokeTest, ImeCommitEditsAnEmptyTextarea)
   worker.NavigateActive(QString::fromStdString(html_file));
   ASSERT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "ime-textarea"; }));
 
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   ASSERT_TRUE(WaitFor([&] {
     const neko::browser::TabSnapshot snapshot = worker.SnapshotActiveTab();
@@ -578,7 +589,7 @@ TEST(UiSmokeTest, BackspaceKeyDeletesInFocusedTextInput)
   worker.NavigateActive(QString::fromStdString(html_file));
   ASSERT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "backspace"; }));
 
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   ASSERT_TRUE(WaitFor([&] {
     const neko::browser::TabSnapshot snapshot = worker.SnapshotActiveTab();
@@ -925,7 +936,7 @@ TEST(UiSmokeTest, ContextMenuOffersLinkActions)
   // until the worker has laid the page out for the real viewport width (1:1
   // with device pixels at the default zoom); the probe below then measures at
   // the same width the hit test uses.
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   const int viewport_width = view->viewport()->width();
   ASSERT_TRUE(WaitFor([&] {
@@ -1114,18 +1125,22 @@ TEST(UiSmokeTest, ClosingTabsReturnsMemory)
   ASSERT_TRUE(neko::storage::WriteFileAtomic(page.string(), html).has_value());
 
   const long rss_before = CurrentRssKb();
+  ASSERT_GT(rss_before, 0);
   window.TabBarWidget()->setCurrentIndex(0);
   const int loaded_id = worker.SnapshotActiveTab().id;
   ASSERT_GE(loaded_id, 0);
   std::weak_ptr<neko::renderer::Page> loaded_page;
+  const auto initial_frames = worker.SnapshotRuntimeStats().frames.frames;
   worker.NavigateActive(QString::fromStdString(page.string()));
-  // A local navigation publishes the Page before laying out the 10,000
-  // rows. Sample only after the worker has produced the actual frame.
+  // PublishFirstPaint paints before the history commit. Wait for the
+  // committed document's repaint too, including for a script-free page.
   ASSERT_TRUE(WaitFor(
       [&] {
         const neko::browser::TabSnapshot snapshot = worker.SnapshotActiveTab();
         if (snapshot.id != loaded_id || snapshot.loading || snapshot.title != "Memory probe" ||
             snapshot.page == nullptr || snapshot.frame == nullptr ||
+            worker.SnapshotHistory().empty() ||
+            worker.SnapshotRuntimeStats().frames.frames < initial_frames + 2 ||
             snapshot.frame_content_height <= static_cast<float>(snapshot.frame->height)) {
           return false;
         }
@@ -1134,16 +1149,19 @@ TEST(UiSmokeTest, ClosingTabsReturnsMemory)
       },
       15000));
   const long rss_loaded = CurrentRssKb();
+  ASSERT_GT(rss_loaded, 0);
 
   SendKey(&window, Qt::Key_W, Qt::ControlModifier);
   // Closing the last tab replaces it with a blank one. The tab count
   // alone is already one before the close even reaches the worker.
   ASSERT_TRUE(WaitFor([&] {
     const int active_id = worker.SnapshotActiveTab().id;
-    return active_id >= 0 && active_id != loaded_id && window.TabBarWidget()->count() == 1 &&
-           loaded_page.expired();
+    const auto* view = window.ActiveView();
+    return view != nullptr && view->tab_id() == active_id && active_id != loaded_id &&
+           window.TabBarWidget()->count() == 1 && loaded_page.expired();
   }));
   const long rss_closed = CurrentRssKb();
+  ASSERT_GT(rss_closed, 0);
 
   const long gained = rss_loaded - rss_before;
   const long released = rss_loaded - rss_closed;
@@ -1301,7 +1319,7 @@ TEST(UiSmokeTest, HoverDoesNotResetScroll)
            snap.page->layout_root() != nullptr;
   }));
 
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   // The viewport frame (and therefore the scroll range) is produced by the
   // worker's pump (ADR 0020), so wait for it instead of asserting immediately
@@ -1351,7 +1369,7 @@ TEST(UiSmokeTest, ClickRunsPageClickListener)
     const PageDomReadLock page_guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
 
   // Click the button's center: body margin 0, button margin 10 + 200x40 →
@@ -1444,7 +1462,7 @@ TEST(UiSmokeTest, ClickInputAndTypeUpdatesValue)
     float y = 0;
     return FindElementRunPoint(*snap.page->layout_root(), input, x, y);
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   // The WebView's cached snapshot only refreshes on the main window's timer;
   // sync it so click/key handling sees the loaded page.
@@ -1521,7 +1539,7 @@ TEST(UiSmokeTest, TextInputPreservesPrintableUnicodeCharacters)
            neko::dom::QuerySelector(*snap.page->document(), "#q") != nullptr;
   }));
 
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   view->Refresh();
   const auto snap = worker.SnapshotActiveTab();
@@ -1620,7 +1638,7 @@ TEST(UiSmokeTest, FocusedInputDrawsCaret)
     float h = 0;
     return FindCaretPoint(*snap.page->layout_root(), input, x, y, h);
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   view->Refresh();
 
@@ -1764,7 +1782,7 @@ TEST(UiSmokeTest, WheelFiresPageWheelEvent)
     const PageDomReadLock page_guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   view->Refresh();
 
@@ -1818,7 +1836,7 @@ TEST(UiSmokeTest, HoverOverElementFiresPageMouseOver)
     const PageDomReadLock page_guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   view->Refresh();
 
@@ -1880,7 +1898,7 @@ TEST(UiSmokeTest, ClickLinkNavigates)
     const PageDomReadLock page_guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
 
   const auto snap = worker.SnapshotActiveTab();
@@ -1927,7 +1945,7 @@ TEST(UiSmokeTest, HoverLinkShowsPointingHand)
     const PageDomReadLock page_guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   // Sync the view's copy of the snapshot: HandleHover hit-tests against it and
   // bails out while it is still empty (the periodic refresh is not guaranteed
@@ -2060,7 +2078,7 @@ TEST(UiSmokeTest, RendererProcessModePaintsChildFrames)
   }));
 
   // The frame is painted: the heading's dark text must appear in the viewport.
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   EXPECT_TRUE(WaitFor([&] { return ViewportHasDarkPixel(view); }, 10000));
 
@@ -2144,7 +2162,7 @@ TEST(UiSmokeTest, RendererProcessModeClickAndHoverReachTheChild)
     return false;
   }));
 
-  neko::ui::WebView* view = window.ActiveView();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   // Click/hover coordinates from the same engine (the frame is 1:1 with
   // document pixels at scroll offset 0).
@@ -2371,7 +2389,7 @@ TEST(UiSmokeTest, ClickReachesTargetCaptureDocumentWindowAndOnclick)
     const PageDomReadLock page_guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(100, 30));
 
@@ -2431,7 +2449,7 @@ TEST(UiSmokeTest, ClickAfterMousedownReplacesTargetReachesListeners)
     const PageDomReadLock guard(snap.page);
     return snap.page != nullptr && snap.page->layout_root() != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(50, 25));
   const auto status = [&] {
@@ -2486,7 +2504,7 @@ TEST(UiSmokeTest, MousedownRunsBeforeFocusDefaultAction)
            snap.page->document() != nullptr &&
            neko::dom::QuerySelector(*snap.page->document(), "#k") != nullptr;
   }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   view->Refresh();
   const auto log_text = [&] {
@@ -2571,7 +2589,7 @@ TEST(UiSmokeTest, RealClickScriptSubmitNavigatesWithQuery)
     return QPoint(static_cast<int>(g->x + g->width / 2), static_cast<int>(g->y + g->height / 2));
   };
   ASSERT_TRUE(WaitFor([&] { return point_of("#ta") != QPoint(-1, -1); }));
-  auto* view = window.findChild<neko::ui::WebView*>();
+  auto* view = WaitForActiveView(window, worker);
   ASSERT_NE(view, nullptr);
   view->Refresh();
   QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, point_of("#ta"));

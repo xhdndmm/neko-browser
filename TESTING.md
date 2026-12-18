@@ -70,7 +70,8 @@ python3 tools/measure_rss.py --json -- <command>   # 机器可读输出
 
 - `UiSmokeTest.ClosingTabReleasesThePage` / `ClosingTabInWindowReleasesThePage`
   用 `weak_ptr` 断言关闭标签页后 `Page` 被销毁（跨平台、确定性）；
-- `UiSmokeTest.ClosingTabsReturnsMemory`（Linux + glibc）等待长页面的首帧发布后采集 RSS。
+- `UiSmokeTest.ClosingTabsReturnsMemory`（Linux + glibc）等待长页面首帧、历史记录提交
+  和提交后的重绘完成，再采集 RSS。
   关闭最后一个标签后，等待新的空白标签激活且原页面的弱引用失效，再采集 RSS。
   这样能避免在布局尚未完成时取样，也能区分关闭前后同为一个标签的状态。
   glibc 会把已释放的块留在 per-thread arena 中，必须由 `base::ReleaseFreeMemory()`
