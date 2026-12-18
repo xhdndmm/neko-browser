@@ -57,8 +57,8 @@ TlsSocket::Connect(std::string_view host, uint16_t port, const TlsOptions& optio
   // before presenting a certificate.  If the retry fails too, the first
   // (more informative) failure is reported.
   std::optional<base::Error> peer_close_error;
-  for (int attempt = 0; attempt < 2; ++attempt) {
-    const bool tls12_only = attempt == 1;
+  for (;;) {
+    const bool tls12_only = peer_close_error.has_value();
     TlsSocket socket;
     socket.impl_->timeout_ms = options.timeout_ms;
 
@@ -181,13 +181,13 @@ TlsSocket::Connect(std::string_view host, uint16_t port, const TlsOptions& optio
         // the wrong path.  This is what a proxy that stops tunnelling, a
         // middlebox reset, or an unreachable server edge looks like.
         if (ERR_GET_REASON(ERR_peek_error()) == SSL_R_UNEXPECTED_EOF_WHILE_READING) {
+          if (peer_close_error.has_value()) {
+            return base::Err(*peer_close_error);
+          }
           peer_close_error = base::Error::Network(
               "the peer closed the connection during the TLS handshake for " + host_str +
               " (no certificate was received; check the network path or any HTTPS proxy in use)");
-          if (attempt == 0) {
-            continue; // retry once with TLS 1.2
-          }
-          return base::Err(*peer_close_error);
+          continue; // the only retry, with TLS 1.2
         }
 #endif
         // The most common failure is certificate verification; surface the
