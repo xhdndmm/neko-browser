@@ -623,6 +623,29 @@ TEST(UiSmokeTest, NavigatesAfterNestedPageScriptCalls)
   EXPECT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "Next page"; }));
 }
 
+TEST(UiSmokeTest, NavigatesAfterScriptStackOverflow)
+{
+  TempProfile tp;
+  const std::string script = tp.path() + "/overflow.html";
+  const std::string next = tp.path() + "/next.html";
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(script, R"HTML(
+    <!doctype html><title>Loading</title><body><script>
+      function recurse() { return 1 + recurse(); }
+      try { recurse(); } catch (error) { document.title = error.name; }
+    </script></body>
+  )HTML")
+                  .has_value());
+  ASSERT_TRUE(neko::storage::WriteFileAtomic(next, "<title>Recovered</title>").has_value());
+
+  // A runaway script must hit the interpreter limit before the native
+  // worker stack is exhausted. The same worker must accept a new document.
+  neko::ui::BrowserWorker worker(QString::fromStdString(tp.path()));
+  worker.NewTab(QString::fromStdString(script), /*activate=*/true);
+  ASSERT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "RangeError"; }));
+  worker.NavigateActive(QString::fromStdString(next));
+  EXPECT_TRUE(WaitFor([&] { return worker.SnapshotActiveTab().title == "Recovered"; }));
+}
+
 TEST(UiSmokeTest, RendersLocalHtmlPage)
 {
   TempProfile tp;

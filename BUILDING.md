@@ -110,6 +110,12 @@ CC=clang CXX=clang++ cmake --preset debug
 - **GoogleTest**（单元测试）：FetchContent 从 GitHub 拉取，固定版本与 SHA256。
 - **QuickJS / quickjs-ng**（JavaScript runtime）：FetchContent 从 GitHub 拉取
   `v0.16.1` tarball，固定 SHA256；配置时自动下载。
+  MSVC Debug 下，未优化的解释器在遍历 65 个节点时就会耗尽 QuickJS 的 1 MiB
+  栈预算，因此 `qjs` 使用 [`/O1`](https://learn.microsoft.com/en-us/cpp/build/reference/o1-o2-minimize-size-maximize-speed)
+  并保留调试符号及 Debug CRT。[`/RTC` 与优化不兼容](https://learn.microsoft.com/en-us/cpp/build/reference/rtc-run-time-error-checks)，
+  因此在 QuickJS 子目录内移除 CMake 旧版默认的 `/RTC1`，新版
+  [CMP0184](https://cmake.org/cmake/help/latest/policy/CMP0184.html) 下单独设置 `qjs`
+  的运行时检查属性。浏览器和测试代码保留原有 Debug 选项。脚本栈上限不变。
 - **系统包**：zlib、libjpeg、libwebp、libavif（图像解码）、FreeType（字体光栅化）、
   OpenSSL（HTTPS/TLS）、FFmpeg（视频解码，`neko::media` 使用，必需）、
   Qt6 Widgets（GUI，可选；`NEKO_BUILD_UI=OFF` 可跳过）。
