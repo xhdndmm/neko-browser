@@ -358,7 +358,7 @@ struct TestCert
   EVP_PKEY* key = nullptr;
 };
 
-TestCert GenerateLocalhostCert()
+TestCert GenerateLocalhostCert(const char* subject_alt_name = "DNS:localhost")
 {
   TestCert out;
   out.key = EVP_PKEY_Q_keygen(nullptr, nullptr, "RSA", 2048);
@@ -378,7 +378,7 @@ TestCert GenerateLocalhostCert()
   X509V3_CTX ctx;
   X509V3_set_ctx_nodb(&ctx);
   X509V3_set_ctx(&ctx, out.cert, out.cert, nullptr, nullptr, 0);
-  X509_EXTENSION* ext = X509V3_EXT_conf_nid(nullptr, &ctx, NID_subject_alt_name, "DNS:localhost");
+  X509_EXTENSION* ext = X509V3_EXT_conf_nid(nullptr, &ctx, NID_subject_alt_name, subject_alt_name);
   if (ext != nullptr) {
     X509_add_ext(out.cert, ext, -1);
     X509_EXTENSION_free(ext);
@@ -423,8 +423,11 @@ public:
   // one-request-per-connection behaviour the other TLS tests rely on.
   // |abort_first| makes the server close the very first connection without a
   // TLS alert, like the server edges that reject an offered TLS 1.3.
-  explicit TestTlsServer(bool keep_alive = false, bool abort_first = false)
-      : cert_(GenerateLocalhostCert()), keep_alive_(keep_alive), abort_first_(abort_first)
+  explicit TestTlsServer(bool keep_alive = false,
+                         bool abort_first = false,
+                         const char* subject_alt_name = "DNS:localhost")
+      : cert_(GenerateLocalhostCert(subject_alt_name)), keep_alive_(keep_alive),
+        abort_first_(abort_first)
   {
     listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
     if (listen_fd_ < 0) {
@@ -1349,6 +1352,27 @@ TEST(TlsTest, UntrustedCertificateIsRejected)
   EXPECT_EQ(result.error().category(), base::ErrorCategory::kNetwork);
 }
 
+TEST(TlsTest, InvalidPeerNamesAreRejectedBeforeConnecting)
+{
+  for (auto host : {std::string_view{}, std::string_view{"localhost\0.example", 18}}) {
+    const auto result = TlsSocket::Connect(host, 443);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().message(), "TLS: invalid peer name");
+  }
+}
+
+TEST(TlsTest, IpLiteralRequiresAnIpSubjectAlternativeName)
+{
+  for (const bool ip_san : {false, true}) {
+    TestTlsServer server(false, false, ip_san ? "IP:127.0.0.1" : "DNS:127.0.0.1");
+    ASSERT_TRUE(server.IsValid());
+    TlsOptions options;
+    options.extra_ca_cert_pem = server.cert_pem();
+    const auto connected = TlsSocket::Connect("127.0.0.1", server.port(), options);
+    EXPECT_EQ(connected.has_value(), ip_san);
+  }
+}
+
 TEST(TlsTest, HostnameMismatchIsRejected)
 {
   // The certificate is valid for "localhost" only; connecting by IP must fail
@@ -1461,8 +1485,10 @@ TEST(TrustStoreTest, LoadsEveryCertificateOfAPemBundle)
   EXPECT_EQ(loaded.value().certificates, 2u);
   EXPECT_FALSE(loaded.value().empty());
   // The anchors really are in the store the handshake verifies against.
-  ASSERT_NE(X509_STORE_get0_objects(store.get()), nullptr);
-  EXPECT_EQ(sk_X509_OBJECT_num(X509_STORE_get0_objects(store.get())), 2);
+  auto* certificates = X509_STORE_get1_all_certs(store.get());
+  ASSERT_NE(certificates, nullptr);
+  EXPECT_EQ(sk_X509_num(certificates), 2);
+  sk_X509_pop_free(certificates, X509_free);
 }
 
 TEST(TrustStoreTest, AcceptsOnlyDirectoriesThatHoldHashedCertificates)

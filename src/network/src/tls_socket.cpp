@@ -8,6 +8,7 @@
 #include "openssl_error.h"
 #include "system_trust_store.h"
 
+#include <cstdint>
 #include <cstring>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
@@ -50,6 +51,9 @@ TlsSocket& TlsSocket::operator=(TlsSocket&& other) noexcept = default;
 base::Result<TlsSocket>
 TlsSocket::Connect(std::string_view host, uint16_t port, const TlsOptions& options)
 {
+  if (host.empty() || host.find('\0') != std::string_view::npos) {
+    return base::Err(base::Error::Network("TLS: invalid peer name"));
+  }
   // Some server edges (observed on www.baidu.com) abort the connection
   // instead of answering a TLS 1.3 ClientHello with a protocol_version
   // alert.  Browsers retry such connections with TLS 1.2, so do the same:
@@ -155,16 +159,20 @@ TlsSocket::Connect(std::string_view host, uint16_t port, const TlsOptions& optio
       return base::Err(base::Error::Network("TLS: cannot create session: " + SslErrorString()));
     }
     const std::string host_str(host);
-    // SNI and hostname verification (both must use the requested hostname).
-    // SSL_set_tlsext_host_name is a macro containing an old-style cast, so call
-    // the underlying SSL_ctrl directly to keep the strict warning set clean.
-    if (SSL_ctrl(ssl.get(),
-                 SSL_CTRL_SET_TLSEXT_HOSTNAME,
-                 TLSEXT_NAMETYPE_host_name,
-                 const_cast<char*>(host_str.c_str())) != 1) {
+    // IP literals match iPAddress SANs only. SNI carries DNS names only.
+    // SSL_ctrl avoids the old-style cast in SSL_set_tlsext_host_name.
+    std::uint8_t address[16] = {};
+    const bool is_ip = platform::ParseIpv4(host, address) || platform::ParseIpv6(host, address);
+    if (!is_ip && SSL_ctrl(ssl.get(),
+                           SSL_CTRL_SET_TLSEXT_HOSTNAME,
+                           TLSEXT_NAMETYPE_host_name,
+                           const_cast<char*>(host_str.c_str())) != 1) {
       return base::Err(base::Error::Network("TLS: cannot set SNI"));
     }
-    if (SSL_set1_host(ssl.get(), host_str.c_str()) != 1) {
+    X509_VERIFY_PARAM* params = SSL_get0_param(ssl.get());
+    if (params == nullptr ||
+        (is_ip ? X509_VERIFY_PARAM_set1_ip_asc(params, host_str.c_str())
+               : X509_VERIFY_PARAM_set1_host(params, host_str.c_str(), host_str.size())) != 1) {
       return base::Err(base::Error::Network("TLS: cannot set hostname check"));
     }
     if (SSL_set_fd(ssl.get(), socket.impl_->tcp.fd()) != 1) {
