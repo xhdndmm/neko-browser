@@ -242,6 +242,16 @@ if(NEKO_BUILD_UI)
   add_subdirectory(src/ui)
 endif()
 
+# The release preset ships the CLI (also the child process entry point) and
+# the optional GUI. Keep QuickJS tests and development tools out of ALL, while
+# retaining the qjs library through the browser's normal link dependencies.
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT NEKO_BUILD_TESTS)
+  set_property(DIRECTORY "${quickjs_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+  if(NEKO_BUILD_UI)
+    set_property(TARGET neko_gui_screenshot neko_gui_perf PROPERTY EXCLUDE_FROM_ALL TRUE)
+  endif()
+endif()
+
 if(NEKO_BUILD_TESTS)
   add_subdirectory(tests)
 endif()

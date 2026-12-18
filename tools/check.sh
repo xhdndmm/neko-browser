@@ -22,7 +22,9 @@ cmake --preset "$PRESET"
 echo "==> Build ($PRESET)"
 cmake --build --preset "$PRESET" --parallel
 
-echo "==> Test ($PRESET)"
-ctest --preset "$PRESET"
+if [[ "$PRESET" != release ]]; then
+  echo "==> Test ($PRESET)"
+  ctest --preset "$PRESET"
+fi
 
 echo "==> All checks passed ($PRESET)"

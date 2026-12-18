@@ -23,7 +23,7 @@ UTF-8 输入保存到本机。以下命令直接调用 HTML 文档、以 `div` �
 片段和 CSS 样式表解析器，不执行脚本或发起网络请求。
 
 ```bash
-cmake --preset release
+cmake --preset release -DNEKO_BUILD_TESTS=ON
 cmake --build --preset release --target neko_parse_bench
 build/release/bin/neko_parse_bench html tests/pages/forms.html 201
 build/release/bin/neko_parse_bench fragment tests/pages/forms.html 201
@@ -161,6 +161,8 @@ QT_QPA_PLATFORM=offscreen ./build/debug/bin/neko_gui_screenshot \
 ## GUI 稳态 harness（`neko_gui_perf`）
 
 ```bash
+cmake --preset release
+cmake --build --preset release --target neko_gui_perf
 ./build/release/bin/neko_gui_perf <url> [--seconds N] [--interval-ms N] \
     [--raf-per-turn N] [--profile <dir>] [--quiet]
 ```

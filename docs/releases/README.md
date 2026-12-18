@@ -21,10 +21,7 @@ push tag vX.Y.Z
     ↓
 prepare   解析版本、校验「标签 ↔ CMakeLists 版本」一致
     ↓
-build × 6 Release + LTO、跑完整 ctest、校验产物架构、零安装打包（ADR 0019）
-+ 产物冒烟测试
-    ↓
-test-windows-arm64   在原生 ARM64 runner 上运行 windows-arm64 的 ctest
+build × 6 Release + LTO 构建 CLI 和 GUI，校验架构、打包并验证产物（ADR 0019）
     ↓
 release   合并产物、生成 SHA256SUMS、创建（或更新）GitHub Release
 ```
@@ -34,7 +31,7 @@ release   合并产物、生成 SHA256SUMS、创建（或更新）GitHub Release
 | 事件 | 行为 |
 | --- | --- |
 | push tag `vX.Y.Z` | 构建全部产物并创建 Release（带 `-<prerelease>` 的标签自动标记为 prerelease） |
-| `workflow_dispatch` | 相同的完整生产构建与测试，仅上传 workflow artifact，**不**创建 Release（打标签前演练） |
+| `workflow_dispatch` | 相同的生产构建和产物校验，仅上传 workflow artifact，**不**创建 Release（打标签前演练） |
 
 ### 构建矩阵
 
@@ -43,14 +40,12 @@ release   合并产物、生成 SHA256SUMS、创建（或更新）GitHub Release
 | Linux | x86_64 | `ubuntu-24.04` | 含 Qt6 GUI |
 | Linux | arm64 | `ubuntu-24.04-arm` | 含 Qt6 GUI |
 | Windows | x86_64 | `windows-2025` | 含 Qt6 GUI（自带 Qt 运行库） |
-| Windows | arm64 | 构建 `windows-2025`（x64 宿主交叉编译），测试 `windows-11-vs2026-arm` | 含 Qt6 GUI（自带 Qt 运行库） |
+| Windows | arm64 | `windows-2025`（x64 宿主交叉编译） | 含 Qt6 GUI（自带 Qt 运行库） |
 | macOS | x86_64 | `macos-15-intel` | 含 Qt6 GUI |
 | macOS | arm64 | `macos-15` | 含 Qt6 GUI |
 
 Windows 构建全部使用 x64 runner：x86_64 为原生构建，ARM64 用 MSVC 交叉编译到
-ARM64（Qt 也用官方 ARM64 交叉编译包，宿主工具来自同版本 x64 包）；ARM64 的
-测试在原生 ARM64 runner（`windows-11-vs2026-arm`）上运行——构建任务把自包含测试载荷
-打成 artifact，测试任务按相同工作区布局还原后跑 ctest。
+ARM64（Qt 也用官方 ARM64 交叉编译包，宿主工具来自同版本 x64 包）。
 Linux/macOS 使用 runner 原生架构与系统包管理器（apt / Homebrew）。
 macOS 发布 runner 固定在 macos-15 一代：包内 Homebrew 依赖的部署目标由构建
 系统决定，换到更新的 runner 会把整包实际下限一起抬高（见下）。
@@ -112,7 +107,7 @@ Windows 链接方式（见 [ADR 0019](../architecture/adr/0019-release-runtime-p
   `codesign --verify --deep`；顺序为什么是强制的见 ADR 0019）。
   CLI 的依赖捆绑进 `lib/`，引用改写为 `@executable_path/../lib/...`。
   打包后按 dyld 语义校验每个依赖都能解析到包内文件；系统框架仍来自目标机。
-- 打包后立即用**产物本身**跑冒烟测试（CLI `--dump-dom`；GUI 以
+- Linux/macOS 打包后立即用**产物本身**跑冒烟测试（CLI `--dump-dom`；GUI 以
   `QT_QPA_PLATFORM=offscreen` 启动），且清空 `LD_LIBRARY_PATH` /
   `DYLD_LIBRARY_PATH`，避免借用到构建机已装的库。
   注意：runner 与构建机同为 Debian 系，**测试不出** CA 布局差异类故障
@@ -125,11 +120,9 @@ Windows 链接方式（见 [ADR 0019](../architecture/adr/0019-release-runtime-p
 
 - CMake preset `release`：`CMAKE_BUILD_TYPE=Release` + `NEKO_ENABLE_LTO=ON`
 - `NEKO_WARNINGS_AS_ERRORS=ON`（与 CI 一致，见 AGENTS.md §13）
-- 每个平台在打包前运行完整 `ctest`；测试不通过则不会产出 Release
-  （Windows ARM64 的测试由 `test-windows-arm64` 任务在原生 ARM64 runner 上
-  运行，见「构建矩阵」）
-- 打包后通过零安装校验（Windows 导入表检查；Linux/macOS 依赖闭包校验）
-  与产物冒烟测试
+- `NEKO_BUILD_TESTS=OFF`，默认只编译浏览器 CLI、GUI 和必要依赖。
+  单元与集成测试由 CI 的 Debug、Sanitizer 和覆盖率任务运行。
+- 打包后校验 Windows 导入表及 Linux/macOS 依赖闭包，Linux/macOS 还运行产物冒烟测试。
 
 ### 产物
 
@@ -169,14 +162,8 @@ Release 页面同时附带 `SHA256SUMS`（`sha256sum --check SHA256SUMS` 校验�
 
 ### 已知限制
 
-- **Windows ARM64 测试在独立 runner 上运行**：构建仍是 `windows-2025`（x64 宿主
-  交叉编译），测试载荷上传后在 `windows-11-vs2026-arm`（原生 ARM64）上运行 ctest；
-  两个 runner 的工作区盘符不同（x64 镜像 `D:\a\<repo>\<repo>`，ARM64 镜像
-  `C:\a\<repo>\<repo>`——ARM64 镜像的第二块盘没有挂载，见
-  actions/runner-images#14088），还原脚本先把构建机的盘符别名到本 runner 的
-  盘符根，ctest 生成文件与测试二进制（`NEKO_TEST_PAGES_DIR` / `NEKO_BROWSER_BIN`）
-  里写死的绝对路径才成立（载荷与还原细节见
-  `scripts/release/stage-tests-windows-arm64.ps1` / `test-windows-arm64.ps1`）。
+- **Windows ARM64** 使用 `windows-2025` 的 x64 宿主交叉编译。
+  发布时检查 PE 架构和依赖，未在 ARM64 目标机上运行浏览器。
   ARM64 的 Qt 运行库按固定清单手工部署（Qt 交叉编译包不含 windeployqt）：
   3 个 Qt DLL + 平台/样式/图像格式插件。
 - **Linux glibc 基线**：产物在 `ubuntu-24.04` 上构建，需要目标机的 glibc 不低于

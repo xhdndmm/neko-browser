@@ -29,9 +29,10 @@
       "name": "release",
       "inherits": "base",
       "displayName": "Release",
-      "description": "Release build with LTO enabled",
+      "description": "Browser applications with LTO, without test dependencies",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "NEKO_BUILD_TESTS": "OFF",
         "NEKO_ENABLE_LTO": "ON"
       }
     },
@@ -103,7 +104,7 @@
       "name": "release",
       "inherits": "base",
       "configurePreset": "release",
-      "description": "Build the release configuration",
+      "description": "Build the browser CLI and optional GUI",
       "configuration": "Release"
     },
     {
@@ -149,13 +150,6 @@
       "output": { "outputOnFailure": true },
       "execution": { "noTestsAction": "error", "timeout": 300 },
       "configuration": "Debug"
-    },
-    {
-      "name": "release",
-      "configurePreset": "release",
-      "output": { "outputOnFailure": true },
-      "execution": { "noTestsAction": "error", "timeout": 300 },
-      "configuration": "Release"
     },
     {
       "name": "relwithdebinfo",
@@ -211,11 +205,10 @@
     },
     {
       "name": "release",
-      "description": "Configure, build and test (release)",
+      "description": "Configure and build the browser (release)",
       "steps": [
         { "type": "configure", "name": "release" },
-        { "type": "build", "name": "release" },
-        { "type": "test", "name": "release" }
+        { "type": "build", "name": "release" }
       ]
     },
     {

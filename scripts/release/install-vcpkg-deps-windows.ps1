@@ -20,6 +20,3 @@ vcpkg install zlib libjpeg-turbo libwebp freetype openssl 'libyuv[jpeg]' 'libavi
 if ($LASTEXITCODE -ne 0) { throw "vcpkg install 失败（exit $LASTEXITCODE）" }
 vcpkg install ffmpeg --triplet $DynamicTriplet
 if ($LASTEXITCODE -ne 0) { throw "vcpkg install ffmpeg 失败（exit $LASTEXITCODE）" }
-
-# ctest 在构建目录里跑（不是打包后的目录），FFmpeg DLL 必须在 PATH 上。
-"$env:VCPKG_ROOT\installed\$DynamicTriplet\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
