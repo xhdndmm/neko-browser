@@ -77,6 +77,9 @@ python3 tools/measure_rss.py --json -- <command>   # 机器可读输出
   （`malloc_trim`）显式归还给 OS，否则对象已释放而 RSS 不动。断言很宽松
   （仅在载入增量 > 20 MiB 时要求释放 ≥ 1/4），sanitizer 构建只打印不断言。
 
+WebIDL 一致性测试使用 CMake 配置时找到的 `NEKO_CLANG_FORMAT`。
+仅安装 `clang-format-18` 的环境无需另建 `clang-format` 符号链接。
+
 ## Sanitizer 测试
 
 ```bash
