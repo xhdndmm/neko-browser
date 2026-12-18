@@ -1407,12 +1407,12 @@ TEST(LayoutTest, AutoTableReservesPercentageColumnsAroundAnIntrinsicControl)
     ASSERT_EQ(table->children.size(), 1u);
     const auto& cells = table->children.front()->children;
     ASSERT_EQ(cells.size(), 3u);
-    EXPECT_FLOAT_EQ(table->width, viewport == 800 ? 480 : 320);
+    EXPECT_FLOAT_EQ(table->width, viewport == 800.0f ? 480.0f : 320.0f);
     EXPECT_FLOAT_EQ(table->x + table->width / 2, viewport / 2);
     EXPECT_FLOAT_EQ(cells[1]->width, 240);
     EXPECT_FLOAT_EQ(cells[2]->x, cells[1]->x + field->width);
     EXPECT_FLOAT_EQ(cells[2]->x + cells[2]->width, table->x + table->width);
-    if (viewport == 800) {
+    if (viewport == 800.0f) {
       EXPECT_FLOAT_EQ(cells[0]->width, 120);
       EXPECT_FLOAT_EQ(cells[2]->width, 120);
       EXPECT_FLOAT_EQ(field->x + field->width / 2, viewport / 2);
