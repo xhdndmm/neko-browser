@@ -7,6 +7,7 @@
 
 add_library(neko_html
   src/form_validation.cpp
+  src/gauge.cpp
   src/input_value.cpp
   src/token.cpp
   src/tokenizer.cpp

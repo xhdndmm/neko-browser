@@ -3,10 +3,13 @@
 // intrinsic size rather than from in-flow content.  <svg> belongs here: an
 // inline SVG (e.g. a 18x18 icon with width/height attributes) is a replaced
 // element per the HTML standard; sizing it as an empty inline box measured it
-// as zero and collapsed icon slots in flex/intrinsic contexts.
+// as zero and collapsed icon slots in flex/intrinsic contexts.  <progress>
+// and <meter> are gauge widgets whose fallback children never render: their
+// bar is painted from the element's attributes (see painter.cpp).
 static bool IsReplacedElement(std::string_view tag)
 {
-  return tag == "img" || tag == "video" || tag == "canvas" || tag == "svg";
+  return tag == "img" || tag == "video" || tag == "canvas" || tag == "svg" || tag == "progress" ||
+         tag == "meter";
 }
 
 namespace {
@@ -1672,6 +1675,12 @@ void ComputeReplacedSize(const style::ComputedStyle& style,
       (img == nullptr && (element.tag_name() == "video" || element.tag_name() == "canvas"))) {
     intrinsic_w = 300;
     intrinsic_h = 150;
+  }
+  // <progress>/<meter>: the gauge widget size when author CSS makes an axis
+  // auto -- the same 10em x 1em default the UA sheet gives them.
+  if (element.tag_name() == "progress" || element.tag_name() == "meter") {
+    intrinsic_w = style.font_size * 10.0f;
+    intrinsic_h = style.font_size;
   }
 
   // Specified size: CSS width/height win over the width/height attributes

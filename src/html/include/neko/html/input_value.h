@@ -2,6 +2,7 @@
 
 #include "neko/dom/element.h"
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -89,5 +90,12 @@ void InputValueAttributeChanged(dom::Element& input);
 // "when an input element's type attribute changes state" steps
 // (HTML §4.10.5.3), then re-running the new state's sanitization algorithm.
 void InputTypeChanged(dom::Element& input, std::string_view old_type, std::string_view old_value);
+
+// "Rules for parsing floating-point number values" (WHATWG HTML §2.3.4), the
+// algorithm progress/meter use for their numeric content attributes: leading
+// ASCII whitespace is skipped, the whole token must parse (no trailing
+// garbage) and a leading '+' is not accepted.  Returns nullopt on error or
+// overflow.
+std::optional<double> ParseFloatingPointNumber(std::string_view text);
 
 } // namespace neko::html

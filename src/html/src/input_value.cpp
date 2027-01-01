@@ -573,6 +573,11 @@ std::optional<double> ParseNumberConstraint(std::string_view text)
   return ParseFloatingPoint(text, NumberSyntax::kConstraint);
 }
 
+std::optional<double> ParseFloatingPointNumber(std::string_view text)
+{
+  return ParseFloatingPoint(TrimAsciiWhitespace(text), NumberSyntax::kValue);
+}
+
 std::string InputTypeKeyword(const dom::Element& input)
 {
   const std::string type = base::ToLower(RawAttr(input, "type"));

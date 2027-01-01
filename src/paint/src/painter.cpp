@@ -1,5 +1,6 @@
 #include "neko/paint/painter.h"
 
+#include "neko/html/gauge.h"
 #include "neko/image/image.h"
 #include "neko/paint/display_list.h"
 
@@ -178,9 +179,72 @@ void PaintDetailsMarker(const layout::LayoutBox& box, DisplayList& list)
   }
 }
 
-// Fills a box's border box with its background color, honouring border-radius.
-void FillBackground(const layout::LayoutBox& box, css::Color color, DisplayList& list)
+// <progress> / <meter> gauge painting (WHATWG HTML §15.5.14 / §15.5.15 leave
+// the exact widget appearance to the UA).  The content box is a light track;
+// a bar shows the current fraction: for <meter> it is coloured by the gauge
+// region of the actual value (optimum green, suboptimal amber, poor red), for
+// <progress> blue.  An indeterminate <progress> (no value attribute) paints a
+// fixed 30% bar starting at a quarter of the track as a static stand-in for
+// the browser's animated indicator.
+void PaintGaugeBox(const dom::Element& element,
+                   float x,
+                   float y,
+                   float width,
+                   float height,
+                   DisplayList& list)
 {
+  if (!(width > 0.0F) || !(height > 0.0F)) {
+    return;
+  }
+  static constexpr css::Color kTrack{0xe0, 0xe0, 0xe0, 255};
+  static constexpr css::Color kProgressFill{0x1a, 0x73, 0xe8, 255};
+  static constexpr css::Color kOptimumFill{0x2e, 0x9d, 0x47, 255};
+  static constexpr css::Color kSuboptimalFill{0xf0, 0xa0, 0x20, 255};
+  static constexpr css::Color kPoorFill{0xd9, 0x30, 0x30, 255};
+  list.FillRect(x, y, width, height, kTrack);
+  const std::string_view tag = element.tag_name();
+  if (tag == "progress") {
+    const html::ProgressState state = html::ComputeProgressState(element);
+    if (state.indeterminate) {
+      list.FillRect(x + width * 0.25F, y, width * 0.3F, height, kProgressFill);
+      return;
+    }
+    const float fraction =
+        std::clamp(static_cast<float>(state.value / state.max), 0.0F, 1.0F);
+    if (fraction > 0.0F) {
+      list.FillRect(x, y, width * fraction, height, kProgressFill);
+    }
+    return;
+  }
+  if (tag == "meter") {
+    const html::MeterState state = html::ComputeMeterState(element);
+    const double span = state.max - state.min;
+    const float fraction = span > 0.0
+                               ? std::clamp(static_cast<float>((state.value - state.min) / span),
+                                            0.0F,
+                                            1.0F)
+                               : 0.0F;
+    if (fraction <= 0.0F) {
+      return;
+    }
+    css::Color fill = kOptimumFill;
+    switch (html::MeterRegionFor(state)) {
+    case html::MeterRegion::kOptimum:
+      fill = kOptimumFill;
+      break;
+    case html::MeterRegion::kSuboptimal:
+      fill = kSuboptimalFill;
+      break;
+    case html::MeterRegion::kPoor:
+      fill = kPoorFill;
+      break;
+    }
+    list.FillRect(x, y, width * fraction, height, fill);
+  }
+}
+
+// Fills a box's border box with its background color, honouring border-radius.
+void FillBackground(const layout::LayoutBox& box, css::Color color, DisplayList& list){
   if (box.style.border_radius.has_value()) {
     const float radius = ResolveBorderRadius(box.style.border_radius.value(), box.width);
     list.FillRoundRect(box.x, box.y, box.width, box.height, radius, color);
@@ -400,6 +464,19 @@ void Painter::PaintInFlowContent(const layout::LayoutBox& box, DisplayList& list
         if (!IsPositioned(*inline_box.block_box)) {
           PaintInFlowNode(*inline_box.block_box, list);
         }
+      } else if (inline_box.element != nullptr &&
+                 inline_box.style.visibility != style::Visibility::kHidden &&
+                 (inline_box.element->tag_name() == "progress" ||
+                  inline_box.element->tag_name() == "meter")) {
+        // Undecorated <progress>/<meter> has no layout box of its own (it is
+        // a bare replaced inline fragment like an unstyled <img>): paint the
+        // gauge directly into its inline geometry.
+        PaintGaugeBox(*inline_box.element,
+                      inline_box.x,
+                      inline_box.y,
+                      inline_box.width,
+                      inline_box.height,
+                      list);
       } else if (inline_box.image != nullptr && !inline_box.image->empty() &&
                  inline_box.style.visibility != style::Visibility::kHidden) {
         list.DrawImage(inline_box.x,
@@ -774,6 +851,18 @@ void Painter::PaintBoxSelf(const layout::LayoutBox& box, DisplayList& list) cons
   // reserved for it.
   if (box.details_summary) {
     PaintDetailsMarker(box, list);
+  }
+
+  // <progress>/<meter> gauge content: the bar fills the content box.
+  if (box.element != nullptr &&
+      box.style.visibility != style::Visibility::kHidden &&
+      (box.element->tag_name() == "progress" || box.element->tag_name() == "meter")) {
+    PaintGaugeBox(*box.element,
+                  box.content_x(),
+                  box.content_y(),
+                  box.content_width(),
+                  box.content_height(),
+                  list);
   }
 
   // Replaced content: the decoded image drawn into the content box per
