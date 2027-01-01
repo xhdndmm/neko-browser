@@ -8,6 +8,7 @@
 #include "neko/platform/fs.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <gtest/gtest.h>
 #include <string>
 #include <vector>
