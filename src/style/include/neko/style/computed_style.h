@@ -113,6 +113,16 @@ enum class BorderStyle
   kDotted
 };
 
+// text-decoration-style (CSS Text Decoration 3 §2.2) subset: the line drawn
+// by text-decoration-line is solid by default; `dotted` draws a dot-dashed
+// line (the UA sheet uses it for abbr[title]).  Other styles (dashed, double,
+// wavy) are NOT IMPLEMENTED and leave the solid default in place.
+enum class TextDecorationStyle
+{
+  kSolid,
+  kDotted
+};
+
 // Flex layout properties (CSS Flexible Box Layout Module Level 1).
 enum class FlexDirection
 {
@@ -574,6 +584,12 @@ struct ComputedStyle
   bool align_descendants = false;
   std::optional<css::Color> color;
   bool text_decoration_underline = false;
+  // text-decoration-line: line-through (CSS Text Decoration 3 §2.1).  The
+  // UA sheet uses it for del/s/strike.  `overline` is NOT IMPLEMENTED.
+  bool text_decoration_line_through = false;
+  // text-decoration-style: solid (initial) or dotted.  Applies to every
+  // line drawn for the element.
+  TextDecorationStyle text_decoration_style = TextDecorationStyle::kSolid;
 
   // SVG paint (CSS Fill and Stroke 3 §4–5 subset), inherited like `color`.
   // `currentColor` keeps a marker instead of a baked colour so each element

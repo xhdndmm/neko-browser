@@ -466,7 +466,9 @@ void Painter::PaintInFlowContent(const layout::LayoutBox& box, DisplayList& list
                       pending->underline,
                       pending->font_family,
                       pending->font_weight,
-                      pending->font_italic);
+                      pending->font_italic,
+                      pending->line_through,
+                      pending->underline_dotted);
         pending = nullptr;
         pending_text.clear();
       }
@@ -502,8 +504,10 @@ void Painter::PaintInFlowContent(const layout::LayoutBox& box, DisplayList& list
           pending != nullptr && !separated && gap >= 0 && gap <= space && run.background.a == 0 &&
           run.y == pending->y && run.font_size == pending->font_size &&
           run.color.r == pending->color.r && run.color.g == pending->color.g &&
-          run.color.b == pending->color.b && run.color.a == pending->color.a &&
-          run.underline == pending->underline && run.font_family == pending->font_family &&
+          run.color.b == pending->color.b &&           run.color.a == pending->color.a &&
+          run.underline == pending->underline && run.line_through == pending->line_through &&
+          run.underline_dotted == pending->underline_dotted &&
+          run.font_family == pending->font_family &&
           run.font_weight == pending->font_weight && run.font_italic == pending->font_italic &&
           pending_text.size() < 4096;
       if (compatible) {

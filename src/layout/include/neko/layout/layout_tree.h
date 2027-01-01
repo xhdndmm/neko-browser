@@ -50,6 +50,11 @@ struct TextRun
   // hidden container is hidden unless the element declares visible again.
   bool visible = true;
   bool underline = false;
+  // text-decoration-line: line-through and text-decoration-style: dotted
+  // (CSS Text Decoration 3).  The paint layer draws the extra lines; see
+  // ComputedStyle's text_decoration_* members.
+  bool line_through = false;
+  bool underline_dotted = false;
   const dom::Element* element = nullptr; // source element (for hit-testing)
   // Inline element background + resolved padding (CSS 2.2 §8.4.1 / §10.1).
   // The painter fills this rect behind the glyphs; alpha 0 = no background.

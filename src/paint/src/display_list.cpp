@@ -114,7 +114,9 @@ void DisplayList::DrawText(float x,
                            bool underline,
                            std::string font_family,
                            int font_weight,
-                           bool font_italic)
+                           bool font_italic,
+                           bool line_through,
+                           bool underline_dotted)
 {
   DrawCommand command;
   command.type = CommandType::kDrawText;
@@ -127,6 +129,8 @@ void DisplayList::DrawText(float x,
   command.font_size = font_size;
   command.text_color = color;
   command.underline = underline;
+  command.line_through = line_through;
+  command.underline_dotted = underline_dotted;
   commands_.push_back(std::move(command));
 }
 

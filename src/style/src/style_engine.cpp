@@ -2305,8 +2305,15 @@ void StyleEngine::ComputeElement(dom::Element& element,
       out.text_align = (action == 3 || action == 4) ? TextAlign::kLeft : inherited.text_align;
       out.align_descendants = action <= 2 && inherited.align_descendants;
     } else if (property == "text-decoration") {
+      // text-decoration is modelled as an inherited property so the
+      // decoration propagates to descendant text runs; see the resolver.
       out.text_decoration_underline =
           (action == 3 || action == 4) ? false : inherited.text_decoration_underline;
+      out.text_decoration_line_through =
+          (action == 3 || action == 4) ? false : inherited.text_decoration_line_through;
+      out.text_decoration_style = (action == 3 || action == 4)
+                                      ? TextDecorationStyle::kSolid
+                                      : inherited.text_decoration_style;
     } else if (property == "list-style-type") {
       out.list_style_type =
           (action == 3 || action == 4) ? ListStyleType::kDisc : inherited.list_style_type;
@@ -2339,6 +2346,8 @@ void StyleEngine::ComputeElement(dom::Element& element,
   out.line_height = inherited.line_height;
   out.text_align = inherited.text_align;
   out.text_decoration_underline = inherited.text_decoration_underline;
+  out.text_decoration_line_through = inherited.text_decoration_line_through;
+  out.text_decoration_style = inherited.text_decoration_style;
   out.list_style_type = inherited.list_style_type;
   out.white_space = inherited.white_space;
   out.visibility = inherited.visibility;
@@ -2631,9 +2640,39 @@ void StyleEngine::ComputeElement(dom::Element& element,
     }
   }
   if (const css::Declaration* d = find("text-decoration")) {
-    const css::CssValue v = css::ParseCssValue(d->value);
-    if (v.type == css::CssValue::Type::kKeyword) {
-      out.text_decoration_underline = (v.text == "underline");
+    // text-decoration shorthand: <line> || <style> || <color> || <thickness>
+    // (CSS Text Decoration 3 §2.3).  Only the line keywords none / underline /
+    // line-through and the styles solid / dotted are modelled; overline,
+    // blink, the other styles, colours and thickness are NOT IMPLEMENTED and
+    // ignored (the declaration still applies its recognised components).
+    const std::vector<std::string> parts = SplitWhitespace(d->value);
+    bool recognised = false;
+    bool none = false;
+    bool underline = false;
+    bool line_through = false;
+    TextDecorationStyle line_style = TextDecorationStyle::kSolid;
+    for (const std::string& part : parts) {
+      if (part == "none") {
+        none = true;
+        recognised = true;
+      } else if (part == "underline") {
+        underline = true;
+        recognised = true;
+      } else if (part == "line-through") {
+        line_through = true;
+        recognised = true;
+      } else if (part == "solid") {
+        line_style = TextDecorationStyle::kSolid;
+        recognised = true;
+      } else if (part == "dotted") {
+        line_style = TextDecorationStyle::kDotted;
+        recognised = true;
+      }
+    }
+    if (recognised) {
+      out.text_decoration_underline = !none && underline;
+      out.text_decoration_line_through = !none && line_through;
+      out.text_decoration_style = none ? TextDecorationStyle::kSolid : line_style;
     }
   }
 

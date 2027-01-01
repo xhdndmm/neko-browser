@@ -810,14 +810,34 @@ void Rasterizer::DrawText8x8(const DrawCommand& command)
     }
   }
 
-  if (command.underline) {
+  if (command.underline || command.line_through) {
     const int text_width = step * static_cast<int>(command.text.size());
     const int thickness = std::max(1, cell / 2);
-    FillRect(static_cast<float>(start_x),
-             static_cast<float>(start_y + 8 * cell - thickness),
-             static_cast<float>(text_width),
-             static_cast<float>(thickness),
-             command.text_color);
+    const auto draw_line = [&](int y) {
+      if (command.underline_dotted) {
+        // text-decoration-style: dotted -- one dot (cell wide) per two cells.
+        for (int x = 0; x < text_width; x += 2 * cell) {
+          FillRect(static_cast<float>(start_x + x),
+                   static_cast<float>(y),
+                   static_cast<float>(std::min(cell, text_width - x)),
+                   static_cast<float>(thickness),
+                   command.text_color);
+        }
+      } else {
+        FillRect(static_cast<float>(start_x),
+                 static_cast<float>(y),
+                 static_cast<float>(text_width),
+                 static_cast<float>(thickness),
+                 command.text_color);
+      }
+    };
+    if (command.underline) {
+      draw_line(start_y + 8 * cell - thickness);
+    }
+    if (command.line_through) {
+      // Strikethrough through the middle of the glyph cell.
+      draw_line(start_y + 4 * cell);
+    }
   }
 }
 
@@ -862,9 +882,30 @@ void Rasterizer::DrawTextFreetype(const DrawCommand& command)
     total_width += glyph->glyph.advance;
   }
 
-  if (command.underline) {
+  if (command.underline || command.line_through) {
     const float thickness = std::max(1.0f, command.font_size / 12.0f);
-    FillRect(command.x, baseline + 1.0f, total_width, thickness, command.text_color);
+    const auto draw_line = [&](float y) {
+      if (command.underline_dotted) {
+        // text-decoration-style: dotted -- a square dot every 3 thicknesses.
+        const float stride = thickness * 3.0f;
+        for (float x = 0; x < total_width; x += stride) {
+          FillRect(command.x + x,
+                   y,
+                   std::min(thickness, total_width - x),
+                   thickness,
+                   command.text_color);
+        }
+      } else {
+        FillRect(command.x, y, total_width, thickness, command.text_color);
+      }
+    };
+    if (command.underline) {
+      draw_line(baseline + 1.0f);
+    }
+    if (command.line_through) {
+      // Strikethrough at about the middle of the x-height.
+      draw_line(baseline - command.font_size * 0.3f);
+    }
   }
 }
 

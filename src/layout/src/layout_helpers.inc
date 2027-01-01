@@ -741,6 +741,8 @@ void LayoutLines(std::vector<InlineItem>& items,
     run.color = style.color.value_or(css::Color{0, 0, 0, 255});
     run.visible = style.visibility != style::Visibility::kHidden;
     run.underline = style.text_decoration_underline;
+    run.line_through = style.text_decoration_line_through;
+    run.underline_dotted = style.text_decoration_style == style::TextDecorationStyle::kDotted;
     run.element = element;
     // Inline element background + padding (CSS 2.2 §8.4.1/§10.1).  Percentages
     // resolve against the inline container's available width.

@@ -78,6 +78,10 @@ struct DrawCommand
   float font_size = 16;
   css::Color text_color{0, 0, 0, 255};
   bool underline = false;
+  // text-decoration-line: line-through and text-decoration-style: dotted
+  // (CSS Text Decoration 3): the rasterizer draws the extra deco line(s).
+  bool line_through = false;
+  bool underline_dotted = false;
 
   // Image for kDrawImage: drawn into (x, y, width, height) per |object_fit|.
   const image::Image* image = nullptr;
@@ -137,7 +141,9 @@ public:
                 bool underline = false,
                 std::string font_family = "sans-serif",
                 int font_weight = 400,
-                bool font_italic = false);
+                bool font_italic = false,
+                bool line_through = false,
+                bool underline_dotted = false);
   void DrawImage(float x,
                  float y,
                  float width,

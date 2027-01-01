@@ -172,6 +172,22 @@ std::map<std::string, std::string> SerializeForCssom(const ComputedStyle& s)
   out["font-weight"] = std::to_string(s.font_weight);
   out["line-height"] = Px(s.line_height);
   out["text-align"] = ToString(s.text_align);
+  {
+    std::string decoration;
+    if (s.text_decoration_underline) {
+      decoration = "underline";
+    }
+    if (s.text_decoration_line_through) {
+      if (!decoration.empty()) {
+        decoration += " ";
+      }
+      decoration += "line-through";
+    }
+    if (!decoration.empty() && s.text_decoration_style == TextDecorationStyle::kDotted) {
+      decoration += " dotted";
+    }
+    out["text-decoration"] = decoration.empty() ? "none" : decoration;
+  }
   out["color"] = Color(s.color.value_or(css::Color{}));
   out["border-color"] = s.border_color ? Color(*s.border_color) : out.at("color");
   out["background-color"] = Color(s.background_color.value_or(css::Color{0, 0, 0, 0}));
