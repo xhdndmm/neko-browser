@@ -41,7 +41,7 @@ interface ElementBindingElementProto {
   [Getter=ElementGetInnerHTML, Setter=ElementSetInnerHTML] attribute any innerHTML;
   [Getter=ElementGetOuterHTML] readonly attribute any outerHTML;
   [Getter=NodeGetTextContent] readonly attribute any innerText;
-  [Getter=ElementGetStyle] readonly attribute any style;
+  [Getter=ElementGetStyle, Setter=ElementSetStyle] attribute any style;
   [Getter=ElementGetClassList] readonly attribute any classList;
   [Getter=ElementGetDataset] readonly attribute any dataset;
   [Getter=ElementGetDir, Setter=ElementSetDir] attribute any dir;
@@ -71,6 +71,7 @@ interface ElementBindingElementProto {
   [CFunction=ElementSetAttribute] void setAttribute(any a0, any a1);
   [CFunction=ElementRemoveAttribute] void removeAttribute(any a0);
   [CFunction=ElementHasAttribute] void hasAttribute(any a0);
+  [CFunction=ElementHasAttributes] boolean hasAttributes();
   [CFunction=ElementScrollIntoView] void scrollIntoView(any a0);
   [CFunction=ElementToggleAttribute] void toggleAttribute(any a0);
   [CFunction=ElementQuerySelector] void querySelector(any a0);

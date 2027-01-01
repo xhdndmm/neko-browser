@@ -18,9 +18,9 @@ struct LoadPhases
   long long scripts_fetch = 0;        // ...of which: blocked waiting for script bodies
   long long scripts_exec = 0;         // ...of which: classic script parse/compile/run
   long long scripts_modules = 0;      // ...of which: module scripts (fetch + evaluate)
-  long long scripts_modules_wait = 0; // ...of which: blocked in apis.fetch
+  long long scripts_modules_wait = 0; // ...of which: blocked in apis.request
   long long scripts_modules_eval = 0; // ...of which: compile + run
-  std::size_t sync_fetch_calls = 0;   // apis.fetch calls in the script phase
+  std::size_t sync_fetch_calls = 0;   // apis.request calls in the script phase
   long long scripts_events = 0;       // ...of which: DOMContentLoaded/load handlers
   long long scripts_restyle = 0;      // ...of which: cascade re-run after scripts
   long long stylesheets2 = 0;         // script-injected stylesheets

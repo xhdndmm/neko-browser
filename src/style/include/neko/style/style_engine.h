@@ -17,6 +17,7 @@ namespace neko::style {
 struct IndexedCascadeRule
 {
   const css::StyleRule* rule = nullptr;
+  const css::StyleSheet* sheet = nullptr; // same lifetime as rule
   std::vector<css::Specificity> specificities;
   int order = 0;
 };
@@ -66,9 +67,9 @@ public:
   // prior ApplyStyles on the same document.
   bool RestyleAffected(const std::vector<dom::Element*>& roots);
 
-  // Sets the viewport used by @media queries.  The default is 800x600 so
-  // documents styled before their first layout retain the engine default.
-  void SetViewport(float width, float height);
+  // CSS pixels for @media and viewport units. Returns true when cached
+  // computed values need refreshing. Before layout the default is 800x600.
+  bool SetViewport(float width, float height);
 
   // All @font-face rules collected from <style> elements and externally
   // loaded stylesheets, in application order.

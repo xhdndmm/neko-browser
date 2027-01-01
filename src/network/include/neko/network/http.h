@@ -17,6 +17,11 @@ struct HttpHeader
   std::string value;
 };
 
+// RFC 9110 field-name (token) and field-value checks shared by HTTP and
+// the Fetch/XHR boundary. Inputs are bytes, not Unicode text.
+bool IsValidHeaderFieldName(std::string_view name);
+bool IsValidHeaderFieldValue(std::string_view value);
+
 // A parsed HTTP/1.1 response.
 struct HttpResponse
 {

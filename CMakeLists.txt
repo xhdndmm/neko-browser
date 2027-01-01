@@ -201,7 +201,31 @@ FetchContent_Declare(
   URL_HASH SHA256=4b3c11f37dab2c58bdeccbaeb23b923fa4a9798a45e50be6af55f3e75b616ea0
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
-FetchContent_MakeAvailable(quickjs)
+# MSVC's unoptimized interpreter frames exhaust QuickJS's 1 MiB stack
+# budget on ordinary recursive page scripts. Optimize the interpreter even
+# in Debug, keeping its stack limit, debug symbols and the Debug CRT.
+function(neko_add_quickjs)
+  if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+    # /RTC1 conflicts with /O1. Scope the legacy CMake flags to the
+    # dependency directory, leaving the browser and test flags untouched.
+    string(REGEX REPLACE "[/-](RTC[1csu]+|Od|Ob0)( |$)" " "
+      CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
+  endif()
+
+  FetchContent_MakeAvailable(quickjs)
+  if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND TARGET qjs)
+    # quickjs-ng also adds /Od itself. CMake 4 with CMP0184 NEW puts
+    # runtime checks in a target property instead of CMAKE_C_FLAGS_DEBUG.
+    get_target_property(qjs_options qjs COMPILE_OPTIONS)
+    list(REMOVE_ITEM qjs_options /Od)
+    set_target_properties(qjs PROPERTIES
+      COMPILE_OPTIONS "${qjs_options}"
+      MSVC_RUNTIME_CHECKS "")
+    target_compile_options(qjs PRIVATE "$<$<CONFIG:Debug>:/O1>")
+  endif()
+endfunction()
+neko_add_quickjs()
+FetchContent_GetProperties(quickjs)
 
 # Third-party code must never fail the build on its own warnings: strip any
 # warnings-as-errors flag that the dependency (or a parent scope) enabled.
@@ -240,6 +264,16 @@ add_subdirectory(src)
 
 if(NEKO_BUILD_UI)
   add_subdirectory(src/ui)
+endif()
+
+# The release preset ships the CLI (also the child process entry point) and
+# the optional GUI. Keep QuickJS tests and development tools out of ALL, while
+# retaining the qjs library through the browser's normal link dependencies.
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT NEKO_BUILD_TESTS)
+  set_property(DIRECTORY "${quickjs_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+  if(NEKO_BUILD_UI)
+    set_property(TARGET neko_gui_screenshot neko_gui_perf PROPERTY EXCLUDE_FROM_ALL TRUE)
+  endif()
 endif()
 
 if(NEKO_BUILD_TESTS)

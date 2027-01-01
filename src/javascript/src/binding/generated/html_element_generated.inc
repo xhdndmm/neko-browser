@@ -36,12 +36,7 @@ JSValue GeneratedHTMLElementSetTitle(JSContext* ctx, JSValueConst this_val, JSVa
   if (!ok) {
     return JS_EXCEPTION;
   }
-  if (text.empty()) {
-    element->RemoveAttribute("title");
-  } else {
-    element->SetAttribute("title", text);
-  }
-  ImplFor(ctx, this_val)->MarkAttrDirty(element, "title");
+  ImplFor(ctx, this_val)->SetReflectedAttribute(*element, "title", text);
   return JS_UNDEFINED;
 }
 
@@ -68,12 +63,7 @@ JSValue GeneratedHTMLElementSetLang(JSContext* ctx, JSValueConst this_val, JSVal
   if (!ok) {
     return JS_EXCEPTION;
   }
-  if (text.empty()) {
-    element->RemoveAttribute("lang");
-  } else {
-    element->SetAttribute("lang", text);
-  }
-  ImplFor(ctx, this_val)->MarkAttrDirty(element, "lang");
+  ImplFor(ctx, this_val)->SetReflectedAttribute(*element, "lang", text);
   return JS_UNDEFINED;
 }
 
@@ -98,12 +88,9 @@ JSValue GeneratedHTMLElementSetHidden(JSContext* ctx, JSValueConst this_val, JSV
     JS_FreeValue(ctx, JS_GetException(ctx));
     return JS_EXCEPTION;
   }
-  if (flag != 0) {
-    element->SetAttribute("hidden", "");
-  } else {
-    element->RemoveAttribute("hidden");
-  }
-  ImplFor(ctx, this_val)->MarkAttrDirty(element, "hidden");
+  ImplFor(ctx, this_val)
+      ->SetReflectedAttribute(
+          *element, "hidden", flag != 0 ? std::optional<std::string_view>("") : std::nullopt);
   return JS_UNDEFINED;
 }
 
@@ -128,12 +115,9 @@ JSValue GeneratedHTMLElementSetInert(JSContext* ctx, JSValueConst this_val, JSVa
     JS_FreeValue(ctx, JS_GetException(ctx));
     return JS_EXCEPTION;
   }
-  if (flag != 0) {
-    element->SetAttribute("inert", "");
-  } else {
-    element->RemoveAttribute("inert");
-  }
-  ImplFor(ctx, this_val)->MarkAttrDirty(element, "inert");
+  ImplFor(ctx, this_val)
+      ->SetReflectedAttribute(
+          *element, "inert", flag != 0 ? std::optional<std::string_view>("") : std::nullopt);
   return JS_UNDEFINED;
 }
 

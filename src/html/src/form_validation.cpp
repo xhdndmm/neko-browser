@@ -5,6 +5,8 @@
 #include "neko/html/input_value.h"
 #include "neko/url/url.h"
 
+#include "input_number.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -390,29 +392,6 @@ bool RadioGroupHasChecked(const Element& radio)
 // Parsing helpers.
 // ---------------------------------------------------------------------------
 
-// A valid floating-point number per HTML: no surrounding whitespace, a finite
-// value, and an optional leading sign (std::from_chars does not accept '+').
-std::optional<double> ParseFloatingPoint(std::string_view text)
-{
-  if (text.empty()) {
-    return std::nullopt;
-  }
-  if (text.front() == '+') {
-    text.remove_prefix(1);
-  }
-  if (text.empty()) {
-    return std::nullopt;
-  }
-  double value = 0;
-  const char* begin = text.data();
-  const char* end = text.data() + text.size();
-  const auto result = std::from_chars(begin, end, value, std::chars_format::general);
-  if (result.ec != std::errc() || result.ptr != end || !std::isfinite(value)) {
-    return std::nullopt;
-  }
-  return value;
-}
-
 std::optional<std::uint32_t> ParseNonNegativeInteger(std::string_view text)
 {
   if (text.empty()) {
@@ -627,9 +606,9 @@ RangeInfo ComputeRangeInfo(const Element& element, Kind kind)
   // attribute is not a valid floating-point number reads as empty (and is
   // therefore not bad input -- raw user input is not tracked yet).
   const std::string raw_value = SanitizedValue(element);
-  const std::optional<double> parsed_value = ParseFloatingPoint(raw_value);
-  const std::optional<double> parsed_min = ParseFloatingPoint(RawAttr(element, "min"));
-  const std::optional<double> parsed_max = ParseFloatingPoint(RawAttr(element, "max"));
+  const std::optional<double> parsed_value = ParseNumberConstraint(raw_value);
+  const std::optional<double> parsed_min = ParseNumberConstraint(RawAttr(element, "min"));
+  const std::optional<double> parsed_max = ParseNumberConstraint(RawAttr(element, "max"));
 
   if (kind == Kind::kRange) {
     const double minimum = parsed_min.value_or(0.0);
@@ -643,7 +622,7 @@ RangeInfo ComputeRangeInfo(const Element& element, Kind kind)
     const std::string step_attr = RawAttr(element, "step");
     if (base::AsciiEqualsIgnoreCase(step_attr, "any")) {
       info.step_any = true;
-    } else if (const std::optional<double> parsed_step = ParseFloatingPoint(step_attr);
+    } else if (const std::optional<double> parsed_step = ParseNumberConstraint(step_attr);
                parsed_step.has_value() && *parsed_step > 0) {
       info.step = *parsed_step;
     }
@@ -668,7 +647,7 @@ RangeInfo ComputeRangeInfo(const Element& element, Kind kind)
   const std::string step_attr = RawAttr(element, "step");
   if (base::AsciiEqualsIgnoreCase(step_attr, "any")) {
     info.step_any = true;
-  } else if (const std::optional<double> parsed_step = ParseFloatingPoint(step_attr);
+  } else if (const std::optional<double> parsed_step = ParseNumberConstraint(step_attr);
              parsed_step.has_value() && *parsed_step > 0) {
     info.step = *parsed_step;
   }

@@ -173,18 +173,18 @@ base::Result<AnchorPtrs> ParsePemBundle(const std::string& path)
     return base::Err(
         base::Error::Network("TLS: cannot load trust store " + path + ": " + SslErrorString()));
   }
+  // OpenSSL 3 and 4 return an owned snapshot of certificates only. Each
+  // cached anchor aliases the snapshot so it outlives the temporary store.
+  const std::shared_ptr<STACK_OF(X509)> certificates(
+      X509_STORE_get1_all_certs(store.get()),
+      [](STACK_OF(X509) * stack) { sk_X509_pop_free(stack, X509_free); });
+  if (!certificates) {
+    return base::Err(base::Error::Network("TLS: cannot read trust anchors: " + SslErrorString()));
+  }
   AnchorPtrs anchors;
-  STACK_OF(X509_OBJECT)* objects = X509_STORE_get0_objects(store.get());
-  const int count = objects == nullptr ? 0 : sk_X509_OBJECT_num(objects);
+  const int count = sk_X509_num(certificates.get());
   for (int i = 0; i < count; ++i) {
-    X509* certificate = X509_OBJECT_get0_X509(sk_X509_OBJECT_value(objects, i));
-    if (certificate == nullptr) {
-      continue; // CRL entry
-    }
-    if (X509_up_ref(certificate) != 1) {
-      return base::Err(base::Error::Network("TLS: cannot reference a trust anchor"));
-    }
-    anchors.emplace_back(certificate, X509_free);
+    anchors.emplace_back(certificates, sk_X509_value(certificates.get(), i));
   }
   if (anchors.empty()) {
     return base::Err(

@@ -593,7 +593,7 @@ void Parser::ProcessForeignContent(Token token)
     // U+0000 NULL is replaced with U+FFFD by AppendTextAt; whitespace and any
     // other character are inserted (no active formatting reconstruction in
     // foreign content).
-    AppendText(token.data);
+    AppendText(std::move(token.data));
     return;
 
   case TokenType::kComment:
@@ -769,12 +769,12 @@ void Parser::PopThrough(std::string_view tag)
   }
 }
 
-void Parser::AppendText(std::string_view text)
+void Parser::AppendText(std::string&& text)
 {
   auto [parent, before] = AdjustedInsertionLocation();
   parent = FragmentInsertionTarget(parent);
   std::tie(parent, before) = RerouteTemplateInsertion(parent, before);
-  AppendTextAt(parent, before, text);
+  AppendTextAt(parent, before, std::move(text));
 }
 
 // Whether |tag| terminates scope searches.  These are the WHATWG 13.2.6 scope
@@ -1200,15 +1200,22 @@ void Parser::InsertNodeAt(dom::Node* parent, dom::Node* before, std::unique_ptr<
 
 // Inserts text at an adjusted insertion location, merging with an adjacent
 // text node when possible.
-void Parser::AppendTextAt(dom::Node* parent, dom::Node* before, std::string_view text)
+void Parser::AppendTextAt(dom::Node* parent, dom::Node* before, std::string&& text)
 {
-  std::string clean;
-  for (const char c : text) {
-    if (c == '\0') {
-      clean += "\xEF\xBF\xBD"; // U+FFFD replacement character
-    } else {
-      clean.push_back(c);
-    }
+  // Transfer the tokenizer's buffer directly to new text nodes unless
+  // U+0000 needs replacing. Copy spans between NULs in the uncommon case.
+  if (auto nul = text.find('\0'); nul != std::string::npos) {
+    std::string clean;
+    clean.reserve(text.size());
+    std::size_t start = 0;
+    do {
+      clean.append(text, start, nul - start);
+      clean += "\xEF\xBF\xBD"; // U+FFFD
+      start = nul + 1;
+      nul = text.find('\0', start);
+    } while (nul != std::string::npos);
+    clean.append(text, start);
+    text = std::move(clean);
   }
   if (before != nullptr) {
     // Merge with the previous sibling if it is a text node.
@@ -1220,18 +1227,18 @@ void Parser::AppendTextAt(dom::Node* parent, dom::Node* before, std::string_view
       prev = child;
     }
     if (prev != nullptr && prev->node_type() == dom::NodeType::kText) {
-      static_cast<dom::Text*>(prev)->AppendData(clean);
+      static_cast<dom::Text*>(prev)->AppendData(text);
       return;
     }
-    parent->InsertBefore(std::make_unique<dom::Text>(std::move(clean)), before);
+    parent->InsertBefore(std::make_unique<dom::Text>(std::move(text)), before);
     return;
   }
   dom::Node* last = parent->last_child();
   if (last != nullptr && last->node_type() == dom::NodeType::kText) {
-    static_cast<dom::Text*>(last)->AppendData(clean);
+    static_cast<dom::Text*>(last)->AppendData(text);
     return;
   }
-  parent->AppendChild(std::make_unique<dom::Text>(std::move(clean)));
+  parent->AppendChild(std::make_unique<dom::Text>(std::move(text)));
 }
 
 dom::Element* Parser::CloneElement(const dom::Element& source)
@@ -1548,7 +1555,7 @@ void Parser::ProcessToken(Token token)
     } else {
       // All whitespace: insert into the current (table-ish) node.
       for (Token& pending : pending_table_chars_) {
-        AppendText(pending.data);
+        AppendText(std::move(pending.data));
       }
     }
     pending_table_chars_.clear();
@@ -1656,7 +1663,7 @@ void Parser::ProcessCharacter(Token token)
 
   case Mode::kInHead:
     if (IsAllWhitespace(token.data)) {
-      AppendText(token.data);
+      AppendText(std::move(token.data));
       return;
     }
     PopElement(); // implicit close of head
@@ -1666,7 +1673,7 @@ void Parser::ProcessCharacter(Token token)
 
   case Mode::kAfterHead:
     if (IsAllWhitespace(token.data)) {
-      AppendText(token.data);
+      AppendText(std::move(token.data));
       return;
     }
     InsertElement(std::make_unique<dom::Element>("body"));
@@ -1679,11 +1686,11 @@ void Parser::ProcessCharacter(Token token)
   case Mode::kInTemplate:
   case Mode::kInBody:
     ReconstructActiveFormatting();
-    AppendText(token.data);
+    AppendText(std::move(token.data));
     return;
 
   case Mode::kText:
-    AppendText(token.data);
+    AppendText(std::move(token.data));
     return;
 
   case Mode::kInTable:
@@ -1720,12 +1727,12 @@ void Parser::ProcessCharacter(Token token)
   case Mode::kInCaption:
   case Mode::kInCell:
     ReconstructActiveFormatting();
-    AppendText(token.data);
+    AppendText(std::move(token.data));
     return;
 
   case Mode::kInColumnGroup:
     if (IsAllWhitespace(token.data)) {
-      AppendText(token.data);
+      AppendText(std::move(token.data));
       return;
     }
     // Anything else: pop colgroup, switch to "in table", reprocess.
@@ -1752,12 +1759,12 @@ void Parser::ProcessCharacter(Token token)
   case Mode::kInSelectInTable:
     // Character tokens inside a select are inserted at the current node
     // (13.2.6.4.16 / 13.2.6.4.17).
-    AppendText(token.data);
+    AppendText(std::move(token.data));
     return;
 
   case Mode::kAfterBody:
     if (IsAllWhitespace(token.data)) {
-      AppendText(token.data);
+      AppendText(std::move(token.data));
       return;
     }
     mode_ = Mode::kInBody;
@@ -1766,7 +1773,7 @@ void Parser::ProcessCharacter(Token token)
 
   case Mode::kAfterAfterBody:
     if (IsAllWhitespace(token.data)) {
-      AppendText(token.data);
+      AppendText(std::move(token.data));
       return;
     }
     mode_ = Mode::kInBody;
@@ -2194,14 +2201,7 @@ void Parser::ProcessStartTag(Token token)
     }
     // Anything else: in-body rules without changing the insertion mode
     // (13.2.6.4.11), so a following </caption> still closes the caption.
-    {
-      const Mode saved = mode_;
-      mode_ = Mode::kInBody;
-      ProcessStartTag(std::move(token));
-      if (mode_ == Mode::kInBody) {
-        mode_ = saved;
-      }
-    }
+    ProcessWithInBodyRules(std::move(token));
     return;
 
   case Mode::kInColumnGroup:
@@ -2526,14 +2526,7 @@ void Parser::ProcessEndTag(Token token)
       return; // parse error; ignore
     }
     // Anything else: in-body rules without changing the insertion mode.
-    {
-      const Mode saved = mode_;
-      mode_ = Mode::kInBody;
-      ProcessEndTag(std::move(token));
-      if (mode_ == Mode::kInBody) {
-        mode_ = saved;
-      }
-    }
+    ProcessWithInBodyRules(std::move(token));
     return;
   }
 
@@ -2760,29 +2753,11 @@ void Parser::ProcessStartTagInTable(Token token)
         return;
       }
     }
-    foster_parenting_ = true;
-    {
-      const Mode saved = mode_;
-      mode_ = Mode::kInBody;
-      ProcessStartTag(std::move(token));
-      if (mode_ == Mode::kInBody) {
-        mode_ = saved;
-      }
-    }
-    foster_parenting_ = false;
-    return;
   }
   // Anything else: enable foster parenting, process in body, then disable it
   // (13.2.6.4.9), leaving the insertion mode unchanged.
   foster_parenting_ = true;
-  {
-    const Mode saved = mode_;
-    mode_ = Mode::kInBody;
-    ProcessStartTag(std::move(token));
-    if (mode_ == Mode::kInBody) {
-      mode_ = saved;
-    }
-  }
+  ProcessWithInBodyRules(std::move(token));
   foster_parenting_ = false;
 }
 
@@ -2811,22 +2786,10 @@ void Parser::ProcessEndTagInTable(Token token)
   }
   // Anything else.
   foster_parenting_ = true;
-  {
-    const Mode saved = mode_;
-    mode_ = Mode::kInBody;
-    ProcessEndTag(std::move(token));
-    if (mode_ == Mode::kInBody) {
-      mode_ = saved;
-    }
-  }
+  ProcessWithInBodyRules(std::move(token));
   foster_parenting_ = false;
 }
 
-// Processes a token with the rules for the "in head" insertion mode
-// (13.2.6.4.4).  Used by the "after head" rules for base/link/meta/script/
-// style/title etc., where the head element pointer is pushed onto the stack
-// first.  If the in-head rules did not change the insertion mode (e.g. a
-// void head element), the mode reverts to "after head".
 // Runs |token| with the "in body" rules from another insertion mode, restoring
 // the mode unless the rules changed it themselves (e.g. textarea switches to
 // the text mode).  This mirrors ProcessInHead's wrapper and is the documented
@@ -2837,7 +2800,11 @@ void Parser::ProcessWithInBodyRules(Token token)
   const Mode saved = mode_;
   mode_ = Mode::kInBody;
   ProcessToken(std::move(token));
-  if (mode_ == Mode::kInBody) {
+  if (mode_ == Mode::kText) {
+    // Delegation changes which rules process the token, not the original
+    // insertion mode to restore when the matching text end tag arrives.
+    mode_before_text_ = saved;
+  } else if (mode_ == Mode::kInBody) {
     mode_ = saved;
   }
 }
@@ -2905,7 +2872,7 @@ void Parser::ProcessInSelect(Token token)
 {
   switch (token.type) {
   case TokenType::kCharacter:
-    AppendText(token.data);
+    AppendText(std::move(token.data));
     return;
   case TokenType::kComment:
     AppendNode(std::make_unique<dom::Comment>(token.data));
@@ -3038,6 +3005,11 @@ void Parser::ProcessInSelectInTable(Token token)
   ProcessInSelect(std::move(token));
 }
 
+// Processes a token with the rules for the "in head" insertion mode
+// (13.2.6.4.4).  Used by the "after head" rules for base/link/meta/script/
+// style/title etc., where the head element pointer is pushed onto the stack
+// first.  If the in-head rules did not change the insertion mode (e.g. a
+// void head element), the mode reverts to "after head".
 void Parser::ProcessInHead(Token token)
 {
   const Mode saved_mode = mode_;

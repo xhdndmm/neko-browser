@@ -159,6 +159,11 @@ public:
   // of the rasterizer's scroll offset).
   void PushFixed();
   void PopFixed();
+  // A frame with viewport-pinned pixels cannot be scrolled as a single image.
+  [[nodiscard]] bool has_fixed_content() const
+  {
+    return has_fixed_content_;
+  }
   // Applies a uniform page scale to all geometric commands. Used for legacy
   // CSS zoom after layout has run in unscaled CSS pixels.
   void Scale(float factor);
@@ -174,6 +179,7 @@ public:
 
 private:
   std::vector<DrawCommand> commands_;
+  bool has_fixed_content_ = false;
 };
 
 } // namespace neko::paint

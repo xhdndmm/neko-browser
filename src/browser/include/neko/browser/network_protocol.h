@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace neko::browser {
@@ -18,13 +19,15 @@ namespace neko::browser {
 // Messages (little-endian):
 //
 //   NetworkRequest (browser -> child):
-//     u8 version(2) | u8 op(1 = fetch, 2 = shutdown)
+//     u8 version(3) | u8 op(1 = fetch, 2 = shutdown, 3 = fetch once)
 //     fetch: u32 url_len | url | u32 cookie_len | cookie |
 //            u32 method_len | method | u32 body_len | body |
 //            u32 content_type_len | content_type
+//     fetch once: same as fetch, followed by u32 header_count |
+//                 (u32 name_len | name | u32 value_len | value)*
 //
 //   NetworkReply (child -> browser):
-//     u8 version(2) | u8 kind
+//     u8 version(3) | u8 kind
 //     kind 0 (response): u32 status_code | u32 reason_len | reason |
 //                        u32 final_url_len | final_url |
 //                        u32 header_count | (u32 name_len | name |
@@ -34,14 +37,14 @@ namespace neko::browser {
 //     kind 2 (cookie lookup): u32 url_len | url
 //
 //   CookieReply (browser -> child, answering kind 2):
-//     u8 version(1) | u32 cookie_len | cookie
+//     u8 version(3) | u32 cookie_len | cookie
 //
 // The cookie lookup makes redirect handling correct without moving the cookie
 // jar out of the browser: HttpGet re-invokes its HeaderProvider on every hop,
 // the child forwards each hop URL to the browser, and the browser answers with
-// the cookies for that exact host (HttpOnly cookies therefore never need to
-// exist in the child).
-inline constexpr std::uint8_t kNetworkProtocolVersion = 2;
+// the cookies for that exact host. A fetch-once request uses only its explicit
+// cookie field. Its caller checks the response before allowing another hop.
+inline constexpr std::uint8_t kNetworkProtocolVersion = 3;
 
 // Response bodies travel inside one IPC frame (64 MiB cap).  Keep a safety
 // margin for the protocol overhead and reject larger bodies explicitly instead
@@ -54,8 +57,9 @@ inline constexpr std::uint32_t kMaxMethodBytes = 16;
 
 enum class NetworkOp : std::uint8_t
 {
-  kFetch = 1,    // GET |url| with |cookie_header| for the first hop
-  kShutdown = 2, // browser is done with the child
+  kFetch = 1,     // GET |url| with |cookie_header| for the first hop
+  kShutdown = 2,  // browser is done with the child
+  kFetchOnce = 3, // script request, no automatic redirects or cookie lookup
 };
 
 struct NetworkRequest
@@ -70,6 +74,7 @@ struct NetworkRequest
   std::string method = "GET";
   std::string body;
   std::string content_type;
+  std::vector<std::pair<std::string, std::string>> extra_headers; // kFetchOnce only
 };
 
 struct NetworkReply

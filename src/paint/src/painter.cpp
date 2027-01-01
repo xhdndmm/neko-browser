@@ -241,6 +241,8 @@ void PaintBackgroundGradients(const layout::LayoutBox& box, DisplayList& list)
 
 // Out-of-flow painting model (simplified CSS 2.1 Appendix E), see painter.h.
 //
+} // namespace
+
 // True for a box painted by the enclosing stacking context's unit pass rather
 // than at its in-flow tree position: absolute/fixed boxes (out of flow) and a
 // relative box with an explicit z-index (CSS 2.1 §9.9: it stays in flow for
@@ -268,8 +270,6 @@ bool CreatesStackingContext(const layout::LayoutBox& box)
   return IsPositioned(box) && box.style.z_index.has_value();
 }
 
-} // namespace
-
 DisplayList Painter::Paint() const
 {
   DisplayList list;
@@ -290,10 +290,7 @@ void Painter::PaintContext(const layout::LayoutBox& box, DisplayList& list) cons
     list.PushGroup(box.style.opacity);
   }
 
-  std::vector<const layout::LayoutBox*> neg;
-  std::vector<const layout::LayoutBox*> zero;
-  std::vector<const layout::LayoutBox*> pos;
-  CollectUnits(box, neg, zero, pos);
+  const StackingOrder order(box);
 
   // E1: the context root's own decoration paints first (below even its
   // negative z-index children).  visibility: hidden suppresses it but keeps
@@ -304,11 +301,7 @@ void Painter::PaintContext(const layout::LayoutBox& box, DisplayList& list) cons
   }
 
   // E2: negative z-index child contexts, ascending (stable).
-  std::stable_sort(
-      neg.begin(), neg.end(), [](const layout::LayoutBox* a, const layout::LayoutBox* b) {
-        return a->style.z_index.value_or(0) < b->style.z_index.value_or(0);
-      });
-  for (const layout::LayoutBox* unit : neg) {
+  for (const layout::LayoutBox* unit : order.negative) {
     PaintUnit(*unit, list);
   }
 
@@ -318,14 +311,10 @@ void Painter::PaintContext(const layout::LayoutBox& box, DisplayList& list) cons
   // E6: z-index 0/auto units in tree order (positioned content sits above
   // all in-flow content of its context — a dropdown must not be covered by
   // the page content below its header); E7: positive z-index, ascending.
-  for (const layout::LayoutBox* unit : zero) {
+  for (const layout::LayoutBox* unit : order.zero) {
     PaintUnit(*unit, list);
   }
-  std::stable_sort(
-      pos.begin(), pos.end(), [](const layout::LayoutBox* a, const layout::LayoutBox* b) {
-        return a->style.z_index.value_or(0) < b->style.z_index.value_or(0);
-      });
-  for (const layout::LayoutBox* unit : pos) {
+  for (const layout::LayoutBox* unit : order.positive) {
     PaintUnit(*unit, list);
   }
 
@@ -537,17 +526,14 @@ void Painter::PaintInFlowContent(const layout::LayoutBox& box, DisplayList& list
   }
 }
 
-void Painter::CollectUnits(const layout::LayoutBox& box,
-                           std::vector<const layout::LayoutBox*>& neg,
-                           std::vector<const layout::LayoutBox*>& zero,
-                           std::vector<const layout::LayoutBox*>& pos) const
+StackingOrder::StackingOrder(const layout::LayoutBox& root)
 {
-  const auto classify = [&neg, &zero, &pos](const layout::LayoutBox* unit) {
+  const auto classify = [this](const layout::LayoutBox* unit) {
     const int z = unit->style.z_index.value_or(0);
     if (z < 0) {
-      neg.push_back(unit);
+      negative.push_back(unit);
     } else if (z > 0) {
-      pos.push_back(unit);
+      positive.push_back(unit);
     } else {
       zero.push_back(unit);
     }
@@ -586,7 +572,12 @@ void Painter::CollectUnits(const layout::LayoutBox& box,
       }
     }
   };
-  visit(box);
+  visit(root);
+  const auto by_z = [](const layout::LayoutBox* a, const layout::LayoutBox* b) {
+    return a->style.z_index.value_or(0) < b->style.z_index.value_or(0);
+  };
+  std::stable_sort(negative.begin(), negative.end(), by_z);
+  std::stable_sort(positive.begin(), positive.end(), by_z);
 }
 
 // Outer box-shadows (CSS Backgrounds 3 §7.2): painted below the element's
@@ -683,13 +674,14 @@ void Painter::PaintBoxSelf(const layout::LayoutBox& box, DisplayList& list) cons
       const image::Image& bg_image = *box.background_image;
       const bool repeat_x = box.style.background_repeat_x;
       const bool repeat_y = box.style.background_repeat_y;
-      if (!repeat_x && !repeat_y) {
+      if (!repeat_x && !repeat_y && box.style.background_offset_x == 0 &&
+          box.style.background_offset_y == 0) {
         // no-repeat keeps the previous cover draw (a background-size: cover
         // approximation that wallpaper-style pages rely on).
         list.DrawImage(box.x, box.y, box.width, box.height, bg_image, style::ObjectFit::kCover);
       } else {
         // Tiled background (CSS Backgrounds 3 §2.4): natural-size tiles,
-        // positioned by the keyword fractions, clipped to the border box.
+        // positioned by percentage and length, clipped to the border box.
         // news.cctv.com tiles 1px-wide gradient strips (repeat-x) as its
         // section backdrops; drawing one pixel with cover painted whole
         // sections a flat smeared color and buried the content.
@@ -700,31 +692,38 @@ void Painter::PaintBoxSelf(const layout::LayoutBox& box, DisplayList& list) cons
         // a 1px strip does not emit one command per pixel of box width.
         const bool stretch_x = repeat_x && bg_image.width == 1;
         const bool stretch_y = repeat_y && bg_image.height == 1;
-        constexpr int kMaxTilesPerAxis = 4096; // guard for huge pages
-        const float phase_x =
-            stretch_x ? 0.0F : (box.width - tile_w) * box.style.background_position_x;
-        const float phase_y =
-            stretch_y ? 0.0F : (box.height - tile_h) * box.style.background_position_y;
-        // Repeated axes extend the tile grid backwards so the strip before a
-        // positive phase is covered too (CSS paints the whole area, the
-        // position only sets the pattern phase); a non-repeated axis keeps
-        // its exact position.
-        const float start_x =
-            repeat_x && phase_x > 0 ? phase_x - std::ceil(phase_x / tile_w) * tile_w : phase_x;
-        const float start_y =
-            repeat_y && phase_y > 0 ? phase_y - std::ceil(phase_y / tile_h) * tile_h : phase_y;
-        const int cols =
-            stretch_x  ? 1
-            : repeat_x ? std::clamp(static_cast<int>(std::ceil((box.width - start_x) / tile_w)),
-                                    1,
-                                    kMaxTilesPerAxis)
-                       : 1;
-        const int rows =
-            stretch_y  ? 1
-            : repeat_y ? std::clamp(static_cast<int>(std::ceil((box.height - start_y) / tile_h)),
-                                    1,
-                                    kMaxTilesPerAxis)
-                       : 1;
+        // Reduce a repeated offset modulo one tile before counting tiles.
+        // Even a large negative sprite offset must not emit offscreen draws
+        // or exhaust the per-axis limit before reaching the visible box.
+        const auto start = [](float area, float tile, float fraction, float offset, bool repeat) {
+          const float phase = (area - tile) * fraction + offset;
+          if (!std::isfinite(phase))
+            return 0.0F;
+          if (!repeat)
+            return phase;
+          const float remainder = std::fmod(phase, tile);
+          return remainder > 0 ? remainder - tile : remainder;
+        };
+        const auto count = [](float extent, float tile, float origin, bool repeat) {
+          if (!repeat)
+            return origin < extent && origin > -tile ? 1 : 0;
+          const float n = std::ceil((extent - origin) / tile);
+          return std::isfinite(n) ? static_cast<int>(std::clamp(n, 0.0F, 4096.0F)) : 0;
+        };
+        const float start_x = stretch_x ? 0.0F
+                                        : start(box.width,
+                                                tile_w,
+                                                box.style.background_position_x,
+                                                box.style.background_offset_x,
+                                                repeat_x);
+        const float start_y = stretch_y ? 0.0F
+                                        : start(box.height,
+                                                tile_h,
+                                                box.style.background_position_y,
+                                                box.style.background_offset_y,
+                                                repeat_y);
+        const int cols = stretch_x ? 1 : count(box.width, tile_w, start_x, repeat_x);
+        const int rows = stretch_y ? 1 : count(box.height, tile_h, start_y, repeat_y);
         const float draw_w = stretch_x ? box.width : tile_w;
         const float draw_h = stretch_y ? box.height : tile_h;
         list.PushClip(box.x, box.y, box.width, box.height);

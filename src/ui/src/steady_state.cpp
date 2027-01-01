@@ -43,8 +43,8 @@ SteadyStateResult RunSteadyState(BrowserWorker& worker, const SteadyStateOptions
   // produced viewport -- so a changed pointer means new pixels reached the GUI.
   // An action that produces no new frame inside |interaction_timeout| is a miss:
   // for a user that is not "slow", it is "it did nothing".
-  const auto measure = [&worker, &options](const std::function<void()>& action)
-      -> std::optional<long long> {
+  const auto measure = [&worker,
+                        &options](const std::function<void()>& action) -> std::optional<long long> {
     const std::shared_ptr<const browser::RemoteFrame> before = worker.SnapshotActiveTab().frame;
     const auto start = std::chrono::steady_clock::now();
     action();
@@ -86,16 +86,16 @@ SteadyStateResult RunSteadyState(BrowserWorker& worker, const SteadyStateOptions
     int offset = 0;
     for (std::size_t round = 0; round < options.scroll_rounds; ++round) {
       offset += options.scroll_step;
-      record(result.scroll,
-             measure([&worker, &ready_tab, offset] { worker.SetScrollOffset(ready_tab.id, offset); }));
+      record(result.scroll, measure([&worker, &ready_tab, offset] {
+               worker.SetScrollOffset(ready_tab.id, offset);
+             }));
     }
   }
   if (options.click_rounds > 0 && options.click_point.has_value()) {
     // Document coordinates: the worker hit-tests against the layout, so the
     // scroll offset applied above does not move the target.
     for (std::size_t round = 0; round < options.click_rounds; ++round) {
-      record(result.click,
-             measure([&worker, &ready_tab, &options] {
+      record(result.click, measure([&worker, &ready_tab, &options] {
                worker.DispatchPointerClick(
                    ready_tab.id, options.click_point->first, options.click_point->second);
              }));

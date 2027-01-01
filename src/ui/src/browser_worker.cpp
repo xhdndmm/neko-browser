@@ -4,11 +4,17 @@
 #include "neko/base/thread_pool.h"
 
 #include <QUrl>
+#include <stdexcept>
 #include <utility>
 
 namespace neko::ui {
 
 namespace {
+// The default macOS worker stack is smaller than QuickJS's 1 MiB stack
+// budget. Reserve room for the surrounding navigation and native bindings
+// so that QuickJS can report a script error before the OS guard page.
+constexpr unsigned int kWorkerStackBytes = 8U * 1024U * 1024U;
+
 // How long a pending pump may wait behind interactive actions before it runs
 // anyway (about one frame, so timers and animations keep their cadence).
 // Measured cost of the lower bound: at 16 ms (one frame) a continuously moving
@@ -23,16 +29,24 @@ constexpr std::chrono::milliseconds kPumpStarvationMs{200};
 BrowserWorker::BrowserWorker(QString profile_dir,
                              QObject* parent,
                              browser::RendererOptions renderer,
-                             browser::NetworkOptions network)
+                             browser::NetworkOptions network,
+                             browser::BrowserController::FetchFn fetch)
     : QObject(parent),
-      controller_(profile_dir.toStdString(), {}, std::move(renderer), std::move(network))
+      controller_(
+          profile_dir.toStdString(), std::move(fetch), std::move(renderer), std::move(network))
 {
   // Load persisted profile data on the caller (GUI) thread at startup.
   auto loaded = controller_.Load();
   if (!loaded) {
     NEKO_LOG_WARNING("profile load failed: " + loaded.error().message());
   }
-  thread_ = std::thread([this] { Run(); });
+  controller_.SetFirstPaintCallback([this](int id) { emit FirstPaintReady(id); });
+  thread_.reset(QThread::create([this] { Run(); }));
+  thread_->setStackSize(kWorkerStackBytes);
+  thread_->start();
+  if (!thread_->isRunning()) {
+    throw std::runtime_error("Failed to start browser worker thread");
+  }
 }
 
 BrowserWorker::~BrowserWorker()
@@ -42,8 +56,10 @@ BrowserWorker::~BrowserWorker()
     quit_ = true;
   }
   cv_.notify_all();
-  if (thread_.joinable())
-    thread_.join();
+  thread_->wait();
+  // A document fetch can still call Post(). Drain it before the queue and
+  // its mutex are destroyed. No worker task can start another fetch now.
+  controller_.pool().WaitIdle();
   // controller_ destructor persists the profile.
 }
 
@@ -51,6 +67,8 @@ void BrowserWorker::Post(std::function<void()> fn)
 {
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (quit_)
+      return;
     queue_.push_back(std::move(fn));
   }
   cv_.notify_one();
@@ -85,13 +103,20 @@ void BrowserWorker::Run()
       }
     }
     fn();
+    const browser::Tab* tab = controller_.ActiveTab();
+    active_dom_version_.store(tab && tab->script_runtime ? tab->script_runtime->DomMutationVersion()
+                                                         : 0);
     emit StateChanged();
   }
+  controller_.ReclaimDetachedTabs();
 }
 
 void BrowserWorker::Navigate(int tab_id, const QString& input)
 {
-  Post([this, tab_id, input = input.toStdString()] { (void)controller_.Navigate(tab_id, input); });
+  Post([this, tab_id, input = input.toStdString()] {
+    (void)controller_.Navigate(
+        tab_id, input, [this](std::function<void()> ready) { Post(std::move(ready)); });
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -175,67 +200,49 @@ std::vector<std::pair<std::string, std::string>> BrowserWorker::SnapshotPreferen
 
 void BrowserWorker::NavigateActive(const QString& input)
 {
-  Post([this, input = input.toStdString()] { (void)controller_.NavigateActive(input); });
+  Navigate(SnapshotActiveTab().id, input);
 }
 
 void BrowserWorker::Back()
 {
-  Post([this] { controller_.Back(); });
+  Post([this, id = SnapshotActiveTab().id] { controller_.Back(id); });
 }
 
 void BrowserWorker::Forward()
 {
-  Post([this] { controller_.Forward(); });
+  Post([this, id = SnapshotActiveTab().id] { controller_.Forward(id); });
 }
 
 void BrowserWorker::Reload()
 {
-  Post([this] { controller_.Reload(); });
+  Post([this, id = SnapshotActiveTab().id] { controller_.Reload(id); });
 }
 
 void BrowserWorker::ZoomIn()
 {
-  Post([this] {
-    if (const browser::TabSnapshot tab = controller_.SnapshotActiveTab(); tab.id >= 0) {
-      (void)controller_.ZoomInTab(tab.id);
-    }
-  });
+  Post([this, id = SnapshotActiveTab().id] { (void)controller_.ZoomInTab(id); });
 }
 
 void BrowserWorker::ZoomOut()
 {
-  Post([this] {
-    if (const browser::TabSnapshot tab = controller_.SnapshotActiveTab(); tab.id >= 0) {
-      (void)controller_.ZoomOutTab(tab.id);
-    }
-  });
+  Post([this, id = SnapshotActiveTab().id] { (void)controller_.ZoomOutTab(id); });
 }
 
 void BrowserWorker::ResetZoom()
 {
-  Post([this] {
-    if (const browser::TabSnapshot tab = controller_.SnapshotActiveTab(); tab.id >= 0) {
-      (void)controller_.ResetTabZoom(tab.id);
-    }
-  });
+  Post([this, id = SnapshotActiveTab().id] { (void)controller_.ResetTabZoom(id); });
 }
 
 void BrowserWorker::Find(const QString& query, int direction)
 {
-  Post([this, query = query.toStdString(), direction] {
-    if (const browser::TabSnapshot tab = controller_.SnapshotActiveTab(); tab.id >= 0) {
-      (void)controller_.FindInTab(tab.id, query, direction);
-    }
+  Post([this, id = SnapshotActiveTab().id, query = query.toStdString(), direction] {
+    (void)controller_.FindInTab(id, query, direction);
   });
 }
 
 void BrowserWorker::ClearFind()
 {
-  Post([this] {
-    if (const browser::TabSnapshot tab = controller_.SnapshotActiveTab(); tab.id >= 0) {
-      controller_.ClearFindInTab(tab.id);
-    }
-  });
+  Post([this, id = SnapshotActiveTab().id] { controller_.ClearFindInTab(id); });
 }
 
 void BrowserWorker::DispatchPointerClick(int tab_id, float doc_x, float doc_y)
@@ -327,7 +334,7 @@ void BrowserWorker::PumpScriptTimers()
     pump_queued_at_ = std::chrono::steady_clock::now();
     pump_task_ = [this] {
       {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> pump_lock(mutex_);
         pump_queued_ = false;
       }
       controller_.PumpScriptTimers();
@@ -338,16 +345,18 @@ void BrowserWorker::PumpScriptTimers()
 
 void BrowserWorker::NewTab(const QString& url, bool activate)
 {
-  Post([this, url = url.toStdString(), activate] {
-    const int id = controller_.NewTab(url, activate);
-    if (id >= 0)
-      (void)id;
-  });
+  const int id = controller_.CreateBlankTab(activate);
+  emit StateChanged();
+  if (!url.isEmpty()) {
+    Navigate(id, url);
+  }
 }
 
 void BrowserWorker::CloseTab(int id)
 {
-  Post([this, id] { controller_.CloseTab(id); });
+  controller_.DetachTab(id);
+  emit StateChanged();
+  Post([this] { controller_.ReclaimDetachedTabs(); });
 }
 
 void BrowserWorker::SetPreference(const QString& key, const QString& value)
@@ -401,12 +410,13 @@ void BrowserWorker::DismissPendingCredential(int tab_id)
 
 void BrowserWorker::ActivateTab(int id)
 {
-  Post([this, id] { controller_.ActivateTab(id); });
+  controller_.ActivateTab(id);
+  emit StateChanged();
 }
 
 void BrowserWorker::BookmarkActive()
 {
-  Post([this] { (void)controller_.BookmarkActive(); });
+  Post([this, id = SnapshotActiveTab().id] { (void)controller_.BookmarkTab(id); });
 }
 
 void BrowserWorker::RemoveBookmark(const QString& url)

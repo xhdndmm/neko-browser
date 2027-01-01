@@ -285,6 +285,7 @@ gtest_discover_tests(neko_security_tests DISCOVERY_MODE PRE_TEST)
 add_executable(neko_javascript_tests
   javascript/javascript_test.cpp
   javascript/dom_binding_test.cpp
+  javascript/fetch_test.cpp
   javascript/event_test.cpp
   javascript/import_map_test.cpp
   javascript/platform_api_test.cpp

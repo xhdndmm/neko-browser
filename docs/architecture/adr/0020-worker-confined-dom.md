@@ -63,8 +63,8 @@ Qt 主线程（WebView / DevTools）
    - DevTools 的 DOM 树遍历（`MainWindow::PopulateDomTree`）在遍历前取同一锁，
      与 worker 序列化。
    锁是递归的：脚本回调可重入 `Page` 方法（同线程）不会自锁。
-3. **DevTools**：暂保留对活 DOM 的读取，但已在 DOM 锁下进行（正确，代价是脚本
-   长跑时 DevTools 短暂阻塞）。完全 worker 侧序列化（节点 id 快照）列为后续可选。
+3. **DevTools**：在 DOM 锁下读取显示字段。自 [ADR 0024](0024-gui-navigation.md)
+   起使用非阻塞取锁，脚本执行时可跳过这轮刷新。
 4. **`TabSnapshot::page` 仅为 DevTools 保留**：WebView 不再使用它；渲染只消费
    `TabSnapshot::frame` 与元数据。
 
@@ -74,7 +74,7 @@ Qt 主线程（WebView / DevTools）
   （移除全部 `snapshot_.page->*`）；worker 在执行脚本时持 `Page` 的递归 DOM 锁，
   DevTools 遍历前取同一锁。
 - **B2（可选，后续）**：DevTools 改为消费 worker 序列化的 DOM 树 / 计算样式快照，
-  彻底移除 GUI 对活 DOM 的读取（目前已在锁下，正确但会在脚本长跑时阻塞）。
+  彻底移除 GUI 对活 DOM 的读取（当前采用非阻塞取锁）。
 - **B3（后续）**：把「DOM 锁下并发」的行为固化为 TSan 回归用例并纳入 CI。
 
 ## 备选方案

@@ -193,8 +193,8 @@ void ReplaceRangeData(Impl& impl,
     return;
   }
   std::string updated = dom::ReplaceUtf16Range(*data, offset, offset + count, replacement);
-  SetCharacterData(node, updated);
   impl.RecordCharacterDataMutation(&node);
+  SetCharacterData(node, updated);
   impl.MarkDomDirty(&node);
 }
 
@@ -394,8 +394,8 @@ dom::Node* SplitTextNode(Impl& impl, dom::Text& text, std::size_t offset)
   } else {
     impl.TakeOwnership(raw, std::move(new_text));
   }
-  text.SetData(data.substr(0, byte_offset));
   impl.RecordCharacterDataMutation(&text);
+  text.SetData(data.substr(0, byte_offset));
   impl.MarkDomDirty(&text);
   return raw;
 }
@@ -640,93 +640,6 @@ void DeleteRangeContents(Impl& impl, RangeState& range)
   impl.MarkDomDirty(common);
 }
 
-// DOM "ensure pre-insertion validity", restricted to the node types this DOM
-// models (no ProcessingInstruction/CDATA/Attr nodes).  Returns true when the
-// insertion is valid; otherwise throws the DOMException and returns false.
-bool ChildTypeAllowed(dom::NodeType parent_type, dom::NodeType child_type)
-{
-  switch (parent_type) {
-  case dom::NodeType::kDocument:
-    return child_type == dom::NodeType::kElement || child_type == dom::NodeType::kDocumentType ||
-           child_type == dom::NodeType::kDocumentFragment;
-  case dom::NodeType::kElement:
-  case dom::NodeType::kDocumentFragment:
-    return child_type == dom::NodeType::kElement || child_type == dom::NodeType::kText ||
-           child_type == dom::NodeType::kComment || child_type == dom::NodeType::kDocumentFragment;
-  default:
-    return false;
-  }
-}
-
-std::size_t
-ChildCountExcluding(const dom::Node& parent, dom::NodeType type, const dom::Node* exclude)
-{
-  std::size_t count = 0;
-  for (dom::Node* child : parent.ChildNodes()) {
-    if (child != exclude && child->node_type() == type) {
-      ++count;
-    }
-  }
-  return count;
-}
-
-bool CheckPreInsertion(JSContext* ctx, dom::Node* parent, dom::Node* node, dom::Node* reference)
-{
-  if (node == parent || node->node_type() == dom::NodeType::kDocument ||
-      IsAncestorOf(node, parent)) {
-    ThrowDomException(ctx, "HierarchyRequestError", "Range.insertNode: invalid insertion target");
-    return false;
-  }
-  if (parent->WouldExceedMaximumTreeDepth(*node)) {
-    ThrowDomException(
-        ctx, "HierarchyRequestError", "Range.insertNode: maximum tree depth exceeded");
-    return false;
-  }
-  if (!ChildTypeAllowed(parent->node_type(), node->node_type())) {
-    ThrowDomException(ctx,
-                      "HierarchyRequestError",
-                      "Range.insertNode: a node of this type cannot be inserted here");
-    return false;
-  }
-  if (reference != nullptr && reference->parent() != parent) {
-    ThrowDomException(ctx,
-                      "HierarchyRequestError",
-                      "Range.insertNode: the reference node is not a child of the parent");
-    return false;
-  }
-
-  if (parent->node_type() == dom::NodeType::kDocument) {
-    std::size_t elements = ChildCountExcluding(*parent, dom::NodeType::kElement, node);
-    std::size_t doctypes = ChildCountExcluding(*parent, dom::NodeType::kDocumentType, node);
-    if (node->node_type() == dom::NodeType::kElement) {
-      ++elements;
-    } else if (node->node_type() == dom::NodeType::kDocumentType) {
-      ++doctypes;
-    } else if (node->node_type() == dom::NodeType::kDocumentFragment) {
-      for (dom::Node* child : node->ChildNodes()) {
-        if (!ChildTypeAllowed(dom::NodeType::kDocument, child->node_type())) {
-          ThrowDomException(ctx,
-                            "HierarchyRequestError",
-                            "Range.insertNode: invalid fragment child for a Document");
-          return false;
-        }
-        if (child->node_type() == dom::NodeType::kElement) {
-          ++elements;
-        } else if (child->node_type() == dom::NodeType::kDocumentType) {
-          ++doctypes;
-        }
-      }
-    }
-    if (elements > 1 || doctypes > 1) {
-      ThrowDomException(ctx,
-                        "HierarchyRequestError",
-                        "Range.insertNode: a Document can have only one element and one doctype");
-      return false;
-    }
-  }
-  return true;
-}
-
 bool ReadNodeAndOffset(
     JSContext* ctx, int argc, JSValueConst* argv, dom::Node** node, std::size_t* offset)
 {
@@ -879,10 +792,9 @@ JSValue InsertNodeIntoRange(JSContext* ctx, RangeWrapper& wrapper, dom::Node* no
   }
   if (node->parent() != nullptr) {
     dom::Node* previous_parent = node->parent();
-    std::unique_ptr<dom::Node> removed = previous_parent->RemoveChild(node);
+    std::unique_ptr<dom::Node> removed = impl.DetachChild(*node);
     if (removed != nullptr) {
       impl.TakeOwnership(node, std::move(removed));
-      impl.RecordChildListMutation(previous_parent, {}, {node});
       impl.MarkDomDirty(previous_parent);
     }
   }
@@ -1524,7 +1436,7 @@ bool DeleteRangeContentsBetween(Impl& impl,
 void EnsureRangeClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_range_class_mutex);
-  JS_NewClassID(rt, &g_range_class_id);
+  EnsureNativeClassId(rt, g_range_class_id);
   if (!JS_IsRegisteredClass(rt, g_range_class_id)) {
     JSClassDef def;
     std::memset(&def, 0, sizeof(def));

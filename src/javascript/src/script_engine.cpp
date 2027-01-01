@@ -18,6 +18,7 @@
 #include <cstring>
 #include <quickjs.h>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -131,7 +132,9 @@ struct RuntimeCore
   JSContext* ctx = nullptr;
   ScriptEngine::ConsoleSink console_sink;
   // Remote module source provider (ES modules); unset until SetModuleFetcher.
-  ScriptEngine::ModuleFetcher module_fetcher;
+  ScriptEngine::ModuleSourceFetcher module_fetcher;
+  // Per-runtime aliases for module responses that followed HTTP redirects.
+  std::unordered_map<std::string, std::string> module_response_urls;
   // Optional import-map resolver consulted before the built-in specifier
   // rules (see SetModuleSpecifierResolver).
   ScriptEngine::SpecifierResolver module_specifier_resolver;
@@ -256,22 +259,26 @@ char* ModuleNormalize(JSContext* ctx, const char* base_name, const char* name, v
 {
   auto* core = static_cast<RuntimeCore*>(opaque);
   const std::string_view specifier(name);
+  std::string importer = base_name;
+  if (core) {
+    const auto redirected = core->module_response_urls.find(importer);
+    if (redirected != core->module_response_urls.end())
+      importer = redirected->second;
+  }
   // Import-map resolution (when a resolver is installed) runs first: an
   // exact/prefix mapping wins over the built-in rules.
   if (core != nullptr && core->module_specifier_resolver) {
-    std::optional<std::string> mapped = core->module_specifier_resolver(base_name, name);
+    std::optional<std::string> mapped = core->module_specifier_resolver(importer, name);
     if (mapped.has_value()) {
       return AllocModuleName(ctx, mapped.value());
     }
   }
-  // Absolute URL (has a scheme): use as-is.  Module names in this engine are
-  // always URLs, so "://" unambiguously marks an absolute specifier.
-  if (specifier.find("://") != std::string_view::npos) {
-    return AllocModuleName(ctx, specifier);
-  }
-  // WHATWG modules: only "./", "../" and "/"-rooted specifiers resolve
-  // against the importing module; bare specifiers ("react") require an
-  // import map (not implemented — documented limitation).
+  // Normalize absolute spellings (case, default ports and dot segments).
+  // A fragment distinguishes module map entries even though HTTP omits it.
+  if (auto absolute = url::Url::Parse(specifier); absolute)
+    return AllocModuleName(ctx, absolute.value().Serialize(/*include_fragment=*/true));
+  // Bare specifiers require an import map. Only URL-like specifiers get
+  // relative resolution against the response URL of the importing module.
   const bool relative =
       specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with("/");
   if (!relative) {
@@ -279,7 +286,7 @@ char* ModuleNormalize(JSContext* ctx, const char* base_name, const char* name, v
         ctx, "cannot resolve module specifier \"%s\" without an import map", name);
     return nullptr;
   }
-  const base::Result<url::Url> base = url::Url::Parse(base_name);
+  const base::Result<url::Url> base = url::Url::Parse(importer);
   if (!base.has_value()) {
     JS_ThrowReferenceError(
         ctx, "cannot resolve module specifier \"%s\": base \"%s\" is not a URL", name, base_name);
@@ -290,7 +297,7 @@ char* ModuleNormalize(JSContext* ctx, const char* base_name, const char* name, v
     JS_ThrowReferenceError(ctx, "could not resolve module specifier \"%s\"", name);
     return nullptr;
   }
-  return AllocModuleName(ctx, resolved.value().Serialize());
+  return AllocModuleName(ctx, resolved.value().Serialize(/*include_fragment=*/true));
 }
 
 JSModuleDef* ModuleLoader(JSContext* ctx, const char* module_name, void* opaque)
@@ -301,7 +308,7 @@ JSModuleDef* ModuleLoader(JSContext* ctx, const char* module_name, void* opaque)
         ctx, "could not load module '%s': module loading is not enabled", module_name);
     return nullptr;
   }
-  const base::Result<std::string> source = core->module_fetcher(module_name);
+  const auto source = core->module_fetcher(module_name);
   if (!source.has_value()) {
     JS_ThrowReferenceError(
         ctx, "could not load module '%s': %s", module_name, source.error().message().c_str());
@@ -310,15 +317,20 @@ JSModuleDef* ModuleLoader(JSContext* ctx, const char* module_name, void* opaque)
   // Compile (not run) the fetched source as a module under its URL.  The
   // importer already references the returned def, so free our handle and
   // return the raw pointer (same pattern as quickjs-libc's js_module_load).
+  const auto& module = source.value();
+  // JS_Eval may resolve its dependencies during compilation.
+  if (module.response_url != module_name)
+    core->module_response_urls.insert_or_assign(module_name, module.response_url);
   JSValue func = JS_Eval(core->ctx,
-                         source.value().data(),
-                         source.value().size(),
+                         module.text.data(),
+                         module.text.size(),
                          module_name,
                          JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
   if (JS_IsException(func)) {
+    core->module_response_urls.erase(module_name);
     return nullptr;
   }
-  SetModuleMetaUrl(ctx, func, module_name);
+  SetModuleMetaUrl(ctx, func, module.response_url.c_str());
   auto* m = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(func));
   JS_FreeValue(ctx, func);
   return m;
@@ -675,6 +687,21 @@ void ScriptEngine::SetConsoleSink(ConsoleSink sink)
 }
 
 void ScriptEngine::SetModuleFetcher(ModuleFetcher fetcher)
+{
+  if (!fetcher) {
+    core_->module_fetcher = {};
+    return;
+  }
+  SetModuleSourceFetcher(
+      [fetcher = std::move(fetcher)](const std::string& url) -> base::Result<ModuleSource> {
+        auto result = fetcher(url);
+        if (!result)
+          return base::Err(result.error());
+        return ModuleSource{std::move(result.value()), url};
+      });
+}
+
+void ScriptEngine::SetModuleSourceFetcher(ModuleSourceFetcher fetcher)
 {
   core_->module_fetcher = std::move(fetcher);
 }

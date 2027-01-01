@@ -6,6 +6,10 @@
 
 - Layout Tree → Paint → Display List → 软件光栅化 → PPM 输出
 - background / border / text 绘制、alpha 混合、裁剪
+- [CSS 背景位置](https://www.w3.org/TR/css-backgrounds-3/#background-position)
+  支持单层背景的一到两个位置值，包含关键字、带符号的长度、百分比与线性
+  `calc()`。平铺时先按图块尺寸取余，再从可见范围绘制。三到四值的边缘偏移
+  和完整的 `background-size` 尚未实现。无长度偏移的 `no-repeat` 仍按覆盖盒子处理。
 - 文本：FreeType 灰度字形（`neko::graphics`，抗锯齿、UTF-8、glyph 缓存；
   见 ADR 0009），无字体时回退内嵌 8x8 位图字体（ASCII；ADR 0005）
 - 布局文本宽度按真实 advance 测量（词宽/空格/命中测试），与绘制一致
@@ -14,8 +18,11 @@
   一个不可断词（flex `min-width:auto` 无法收缩，标题溢出卡片）；无字体回退
   按码点计数
 - `visibility`（2026-10，CSS 2.2 §11.2）：hidden 盒保留布局但不绘制自身
-  装饰/内容（含文本 run、行内替换盒），后代 `visibility:visible` 可恢复；
-  命中测试未跳过隐藏元素（见兼容性矩阵）
+  装饰/内容（含文本 run、行内替换盒），后代 `visibility:visible` 可恢复。
+- 命中测试按[层叠顺序](https://www.w3.org/TR/CSS22/zindex.html)从前向后查找，
+  与绘制共用 `StackingOrder`。负层级的固定背景不会拦截上方链接。
+  普通流的溢出裁剪、隐藏元素以及显式恢复可见的后代也参与判断。
+  仍沿用绘制层对定位元素和矩形剪裁的简化。
 - `font-family` 解析与匹配（具体名 + sans-serif/serif/monospace 通用族）、
   逐字符字体回退，栈末尾自动附加 CJK 字体 → 中文可显示
 - 粗体/斜体变体匹配（font-weight/font-style → 相邻字体文件，如

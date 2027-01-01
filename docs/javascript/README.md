@@ -59,18 +59,27 @@
   `firstChild`、`lastChild`、`childNodes`、`appendChild`、`append`、
   `replaceChildren`、`insertBefore`、`removeChild`、`hasChildNodes`、
   `cloneNode`、`addEventListener`、`removeEventListener`、`dispatchEvent`。
-  （`append`/`replaceChildren` 仅接受节点参数；规范中字符串参数会转换为
-  文本节点，此处为文档化限制。）
+  `append`、`prepend`、`replaceChildren`、`before`、`after`、`replaceWith`
+  支持节点与字符串混排，按 [DOM 插入算法](https://dom.spec.whatwg.org/#concept-node-insert)
+  保持片段内的顺序。`replaceChild(newChild, oldChild)` 返回被替换的旧节点。
+  按 [DOM §4.4](https://dom.spec.whatwg.org/#interface-node) 支持 `getRootNode()`、
+  `isSameNode()`、`isEqualNode()`、`compareDocumentPosition()` 及 Node 常量。
+  树顺序和 Range 共享比较逻辑，分离树的排序在当前绑定内稳定。
+  尚未实现 ShadowRoot，`composed` 选项返回普通根节点。Attr 尚未纳入节点比较。
 - **Element**：`tagName`、`id`/`className`（读写）、`attributes`、
-  `getAttribute/setAttribute/removeAttribute/hasAttribute`、`children`、
+  `getAttribute/setAttribute/removeAttribute/hasAttribute/hasAttributes`、`children`、
   `firstElementChild`、`querySelector(All)`、`getElementsByTagName`、
   `getElementsByClassName`、`innerHTML`（读写）、`innerText`（读；
   **textContent 近似**——真实 innerText 是渲染文本：隐藏元素剔除、
   空白归一化，本引擎暂未实现布局相关 innerText）、
   `style`（CSSStyleDeclaration）。
-- **CSSStyleDeclaration**：`setProperty/getPropertyValue/removeProperty` 以及
+- **CSSStyleDeclaration** 支持 `cssText`、`length`、`item()`、数字下标、
+  `setProperty/getPropertyValue/getPropertyPriority/removeProperty` 以及
   一组直接访问器（width/height/color/background-color/font-size/...），
-  均以 style 属性为数据源（读写会改写 style 属性）。
+  `element.style` 保留对象身份，读写内联 style 属性。`getComputedStyle` 每次返回
+  一个独立的只读声明，写入会抛出 `NoModificationAllowedError`。
+  内联属性名保留 CSS 变量的大小写，支持 `important` 优先级，拒绝通过单值接口
+  传入多条声明。内联简写仍以原属性名枚举，尚未实现完整的 CSSOM 简写展开和语法校验。
 - **事件循环**：`setTimeout/setInterval/clearTimeout/clearInterval` +
   `DomBinder::RunPendingTimers()`（到期即执行，重复定时器按间隔累加避免漂移）；
   `addEventListener` 注册的监听器可通过 `dispatchEvent`（JS 侧，元素或
@@ -171,8 +180,11 @@ element"）：页面通过 DOM API 插入的脚本现在会真正执行，而不
 - **`document.currentScript`**：执行期间指向该动态元素，结束后恢复此前值
   （动态脚本可能在另一个 classic 脚本执行中被同步插入，因此必须保存/恢复）；
   动态插入的 module 求值期间恒为 `null`。
-- **事件**：成功后在该元素上派发非冒泡 `load`，抓取/求值失败派发 `error`；
-  插入前设置的 `onload`/`addEventListener('load')` 不会被丢掉。
+- **事件**：动态外部脚本完成后，当前文档在后续事件循环轮次派发非冒泡
+  `load` 或 `error`。派发时才查找监听器，支持在插入后立即注册回调。
+  回调触发的新请求留到下一轮，文档销毁时丢弃未派发事件。
+  对照 [HTML 脚本处理模型](https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element)，
+  这里只延后通知。获取和求值仍同步，求值失败仍走 `error`，内联脚本保留原有的同步通知。
 - **执行时机**：classic 动态脚本在插入调用内同步执行，因此按插入顺序执行；
   这是对规范“动态 classic 脚本默认 async”的文档化近似（引擎网络抓取本身
   是同步的，且顺序执行正好满足 `async=false` 的顺序加载器）。`defer` 对
@@ -195,7 +207,133 @@ element"）：页面通过 DOM API 插入的脚本现在会真正执行，而不
 globalThis` 全局互通/事件处理属性/CustomEvent/innerText/matchMedia/
 performance.timing）。ASan 无泄漏、TSan 无数据竞争。
 
+### 外部 JavaScript 模块（Partial）
+
+静态和动态插入的模块入口使用 `DomBinder::FetchModuleScript`，与 import 和
+import() 共用 [HTML 模块加载算法](https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script)
+的响应检查。来源授权、成功状态、正文和
+[JavaScript MIME 类型](https://mimesniff.spec.whatwg.org/#javascript-mime-type)
+均通过后才按 UTF-8 解码。入口重定向后，import.meta.url 和相对导入均使用最终地址。
+`PageScriptsTest.ModuleEntriesAndImportsRequireSuccessCorsAndJavascriptMimeType`
+覆盖错误类型、缺失类型、HTTP 错误和跨源授权。
+`PageScriptsTest.RedirectedModuleResolvesImportsAndMetaUrlAtDestination`
+覆盖跳转后的入口。
+
+有重定向的依赖通过 `ScriptEngine::SetModuleSourceFetcher` 返回响应网址。
+QuickJS 仍按请求网址复用模块，import.meta.url 和下一级导入则使用响应网址。
+[模块映射表](https://html.spec.whatwg.org/multipage/webappapis.html#module-map)的键保留片段，
+HTTP 传输删除片段。`PageScriptsTest.ImportedModuleRetainsCacheKeyAndUsesRedirectedBase`
+和 `ModuleFragmentsAreDistinctWithoutReachingTransport` 覆盖这两层语义。
+
+限制包括凭据模式在完整模块图中的继承、非 JavaScript
+模块和异步下载。显式 `crossorigin="use-credentials"` 目前应用于外部入口。
+
+### XHR 完成任务（Partial）
+
+`send()` 仍同步获取数据。异步模式下，事件循环持有每次请求自己的响应及 XHR 引用，
+按请求代次检查后发布，重新 `open()` 或 `abort()` 不会让旧任务交付新数据。
+每次异步完成后进行 [HTML 微任务检查](https://html.spec.whatwg.org/multipage/webappapis.html#perform-a-microtask-checkpoint)，
+回调可以取消本轮已到期的定时器。交互模式仍遵守脚本执行预算。
+测试见 `FetchTest.Xhr*`。
+
+`open()` 和 `setRequestHeader()` 检查 HTTP 方法与字段语法。
+脚本不能设置 [Fetch 禁止的请求头](https://fetch.spec.whatwg.org/#forbidden-request-header)，
+包括 Cookie、Origin 和代理保留字段。重复字段保留首个名称并合并值。
+发送后修改标头或凭据模式会得到 [InvalidStateError](https://xhr.spec.whatwg.org/#the-setrequestheader()-method)。
+
+### 脚本内的样式和布局读取（Partial）
+
+脚本写入后，在首次读取样式、元素几何或交叉观察目标之前，通过 `PageApis::flush_layout`
+同步执行本批所需的级联和布局。只有属性变化时沿用局部重算，结构或文本变化走完整重算。
+回调运行在拥有文档的脚本线程，借用的根节点仅在回调内有效，不执行用户脚本。
+连续读取不会重复触发，浏览器仍消费变更标志以更新标题、帧和图片。
+[CSSOM 计算样式](https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle) 对象在属性读取时
+检查布局版本。相同版本复用已序列化的值，移除节点后读到空值，重新连接后按最新级联更新。
+`style::SerializeForCssom` 输出长属性、四边简写、继承的自定义属性和
+[CSS Color 4 的 sRGB 颜色](https://drafts.csswg.org/css-color-4/#serializing-sRGB-values)。
+部分尺寸仍输出计算值（如百分比或 `calc()`），尚未全部转换为布局后的实际像素值。
+未实现伪元素样式查询，带非空伪元素参数时返回空声明。
+
+### 结构化克隆（Partial）
+
+[`structuredClone`](https://html.spec.whatwg.org/multipage/structured-data.html#structuredserializeinternal)
+在所属脚本线程内复制对象图。循环和重复引用在新图中保持身份，普通对象只枚举自有可枚举
+字符串键。保留稀疏数组长度、BigInt、Date、ArrayBuffer、DataView 和类型数组的视图关系。
+Map 和 Set 在进入键值 getter 前先保存条目顺序。RegExp 保存模式和标志并重置 `lastIndex`。
+按原生类型识别缓冲区，不调用页面自定义的 `constructor`。
+单次克隆的对象嵌套上限为 128 层，对象数和单个集合的条目上限均为 65,536。超限、不可克隆值和失效视图抛出
+`DataCloneError`，普通属性 getter 自身的异常原样传播。
+`{transfer}` 支持可迭代的普通 ArrayBuffer 列表。实现先验证和复制，再统一分离源缓冲区。
+暂不支持转移 MessagePort、SharedArrayBuffer 或保留可调整缓冲区的容量属性。
+
+[`MessagePort.postMessage`](https://html.spec.whatwg.org/multipage/web-messaging.html#message-ports)
+使用相同的克隆算法，接受转移列表或 `{transfer}`。消息在脚本线程上立即复制，计时器泵
+负责后续投递。接收端口和载荷由队列保活，投递完成、关闭后清理或页面销毁时释放。
+通信仅限同一绑定环境。
+
+### 同文档导航（Partial）
+
+`pushState` 和 `replaceState` 按 [HTML 的地址重写规则](https://html.spec.whatwg.org/multipage/nav-history-apis.html#can-have-its-url-rewritten)
+校验目标。解析失败、身份信息变化或跨源时抛出 `SecurityError`，浏览器不会先写入历史。
+省略地址、空字符串和 null 保持原地址。文档 URL、节点 baseURI、脚本读到的链接和
+动态 Fetch/XHR 请求使用更新后的地址。嵌入者若提供自定义 `PageApis::resolve_url`
+会优先使用该解析器。静态脚本预取仍以页面初始地址为准。
+`history.state` 在绑定层保留当前条目的一个结构化副本，同一条目的多次读取共享该对象。
+克隆失败时不会更新地址、当前状态或调用宿主写入回调。可选的宿主 JSON 接口只用于导入
+初值和兼容旧的嵌入者，不参与浏览器的状态读写。
+`location.replace` 目前沿用 `assign` 的导航回调，跨条目遍历仍需重新加载。
+
+### URL 和 URLSearchParams（Partial）
+
+`new URL(input, base)`、`URL.parse` 和 `URL.canParse` 使用浏览器自己的 URL 解析器。
+原型上的组件访问器按 [URL §6.1](https://url.spec.whatwg.org/#api) 读取和修改同一条记录。
+`origin` 只读。写入无效 `href` 会抛出 TypeError 并保留原记录。组件编码和支持范围见
+[URL 设计](../design/url.md)。
+
+[链接的 URL 组件](https://html.spec.whatwg.org/multipage/links.html#api-for-a-and-area-elements)
+和 `Location` 共用 URL 记录的读写逻辑。`<a>` 和 `<area>` 的组件写入会反映到
+`href` 属性，`Location` 写入沿用浏览器的延后导航回调。脚本解析地址时保留片段，
+Fetch 和 XHR 在传给传输层前去掉片段。片段里的问号不会变成查询参数。
+
+`url.searchParams` 始终返回同一对象。改写 `href` 或 `search` 会更新列表，反向修改
+列表后会在下一次读取 URL 时序列化。只读访问保留原始查询字节。URL 向 QuickJS GC
+标记参数对象，解析记录由参数对象拥有，页面单独持有列表时也不会访问已释放的 URL。
+测试入口为 `DomBinderTest.Url*`。
+
+按 [URL §6.2](https://url.spec.whatwg.org/#interface-urlsearchparams) 支持字符串、
+可迭代二元组和自有可枚举字符串键记录。重复键保留顺序，`delete` 和 `has`
+可按值筛选。`sort` 稳定地按 UTF-16 码元排序。`keys`、`values`、`entries`、
+`Symbol.iterator` 和 `forEach` 在遍历时读取当前列表。
+
+绑定层对来自脚本的序列、记录与原生 `forEach` 循环设置了 65,536 项的处理上限。
+迭代器在脚本线程上持有源对象，并向 QuickJS GC 报告这一引用。转换抛错时，
+保留脚本抛出的值，放弃未完成的构造。测试入口为 `DomBinderTest.UrlSearchParams*`。
+
+### MutationObserver（Partial）
+
+按 [DOM §4.3](https://dom.spec.whatwg.org/#mutation-observers)，脚本线程在有匹配变更时
+排入一个 QuickJS 微任务。投递前按创建顺序保存待通知观察者的索引，在每个回调前
+取出该观察者的当前记录。这样，前一个回调可以取消后一个注册或继续修改 DOM，
+`takeRecords()` 清空记录也不会改变本轮通知顺序。回调抛错后继续通知其他观察者。
+
+`observe()` 支持在多个目标上注册，重复注册同一目标会更新选项。支持
+`subtree`、可迭代的 `attributeFilter`（最多 65,536 项）、属性及字符数据旧值。
+节点引用由 DOM 树或绑定层保留至文档释放。反射属性遵循
+[HTML 属性反射](https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#reflect)，
+例如 `title = ""` 保留空属性。`innerHTML` 替换会合并为一条子节点记录。
+
+现有限制包括未实现移除子树后的临时观察，属性命名空间和部分表单控件专用写入路径
+没有完整覆盖。观察者由页面持有至绑定销毁，`disconnect()` 清除注册和记录。
+回归入口为 `DomBinderTest.MutationObserver*`。
+
 ## 生命周期 / GC 注意点
+
+每个页面在自己的脚本线程上持有独立的 QuickJS 运行时。
+[quickjs-ng v0.16.1](https://github.com/quickjs-ng/quickjs/blob/v0.16.1/quickjs.c)
+的 `JS_NewClassID` 计数器属于运行时，非零的输出参数会跳过分配。所有原生绑定
+统一使用 `EnsureNativeClassId`，首次分配时在进程内同步，避免不同页面交错初始化
+时为两种类型分配同一编号。每个运行时仍需独立检查 `JS_IsRegisteredClass` 并注册
+类定义。原生对象和回调不跨脚本线程共享。测试见 `DomBinderConcurrencyTest`。
 
 `DomBinder` 把 `window` 建成全局对象本身，因此页面在 `window`/全局上创建的
 任意属性（如 bing 的 `window._G`、事件对象的 `window._ev`）都直接挂在全局
@@ -312,7 +450,9 @@ bilibili 播放页画面需 MSE（NOT IMPLEMENTED，见兼容性矩阵“视频�
 - 属性 getter 仅覆盖上述子集；`childNodes`/`querySelectorAll` 返回快照数组
   （非活 NodeList）；无事件冒泡/捕获/默认行为；**module 脚本与动态 import**
   不执行；无 storage 事件。
-- `append`/`replaceChildren` 只接受节点参数（字符串参数不转为文本节点）。
+- 插入操作会在移动任何参数前校验所有目标节点，避免失败时丢失已有子树。
+  对无效的多参数插入，这可能与规范中先将节点移入临时片段再抛错的可观察顺序不同。
+  尚未为所有树操作维护实时 Range 的边界点。
 - Web API 子集：无 `sessionStorage`、`fetch` 无 Request/AbortController/
   FormData/取消；无 WebSocket/XHR。
 - `Intl` 未编译进 quickjs-ng v0.16.1（需要升级引擎或引入 ICU 依赖，见

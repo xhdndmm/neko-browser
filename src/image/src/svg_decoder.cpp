@@ -433,7 +433,7 @@ struct PathCmd
   std::vector<double> args;
 };
 
-bool ParseNumber(const std::string& s, std::size_t& pos, double& out)
+bool ParseNumber(std::string_view s, std::size_t& pos, double& out)
 {
   while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) {
     ++pos;
@@ -473,11 +473,11 @@ bool ParseNumber(const std::string& s, std::size_t& pos, double& out)
       pos = save;
     }
   }
-  if (!any && pos == start) {
+  if (!any) {
     return false;
   }
-  out = std::strtod(s.substr(start, pos - start).c_str(), nullptr);
-  return true;
+  out = std::strtod(std::string(s.substr(start, pos - start)).c_str(), nullptr);
+  return std::isfinite(out);
 }
 
 // Converts a path "d" attribute into absolute commands.
@@ -2362,6 +2362,27 @@ bool IsSvg(std::string_view data)
   return pos + 4 <= data.size() && data.substr(pos, 4) == "<svg";
 }
 
+std::optional<SvgViewBox> ParseSvgViewBox(std::string_view text)
+{
+  const std::string_view s = base::Trim(text);
+  if (s.empty() || s.front() == ',') {
+    return std::nullopt;
+  }
+  SvgViewBox view;
+  std::size_t pos = 0;
+  for (double* value : {&view.x, &view.y, &view.width, &view.height}) {
+    // Unlike path data, the four numbers require comma/whitespace separators.
+    if (!ParseNumber(s, pos, *value) ||
+        (pos < s.size() && s[pos] != ',' && !std::isspace(static_cast<unsigned char>(s[pos])))) {
+      return std::nullopt;
+    }
+  }
+  if (pos != s.size() || view.width < 0 || view.height < 0) {
+    return std::nullopt;
+  }
+  return view;
+}
+
 base::Result<Image> DecodeSvg(std::string_view data, const SvgTextShaper& shaper)
 {
   std::size_t pos = SkipXmlProlog(data, 0);
@@ -2373,8 +2394,7 @@ base::Result<Image> DecodeSvg(std::string_view data, const SvgTextShaper& shaper
 
   double width = 300;
   double height = 150;
-  bool has_viewbox = false;
-  double vbx = 0, vby = 0, vbw = 0, vbh = 0;
+  std::optional<SvgViewBox> view;
   if (const std::string* w = root.Attr("width")) {
     width = std::strtod(w->c_str(), nullptr);
   }
@@ -2382,24 +2402,7 @@ base::Result<Image> DecodeSvg(std::string_view data, const SvgTextShaper& shaper
     height = std::strtod(h->c_str(), nullptr);
   }
   if (const std::string* vb = root.Attr("viewBox")) {
-    std::string s(*vb);
-    std::size_t p = 0;
-    double vals[4] = {0, 0, 0, 0};
-    int n = 0;
-    while (n < 4) {
-      double v;
-      if (!ParseNumber(s, p, v)) {
-        break;
-      }
-      vals[n++] = v;
-    }
-    if (n == 4) {
-      has_viewbox = true;
-      vbx = vals[0];
-      vby = vals[1];
-      vbw = vals[2];
-      vbh = vals[3];
-    }
+    view = ParseSvgViewBox(*vb);
   }
 
   if (!std::isfinite(width) || !std::isfinite(height) || width <= 0 || height <= 0 ||
@@ -2412,15 +2415,15 @@ base::Result<Image> DecodeSvg(std::string_view data, const SvgTextShaper& shaper
   buf.Init(out_w * 2, out_h * 2);
 
   Mat to_device = Mat::Scale(2.0, 2.0);
-  if (has_viewbox && std::isfinite(vbx) && std::isfinite(vby) && std::isfinite(vbw) &&
-      std::isfinite(vbh) && vbw > 0 && vbh > 0) {
-    const double scale =
-        std::min(static_cast<double>(buf.width) / vbw, static_cast<double>(buf.height) / vbh);
-    const double tx = (static_cast<double>(buf.width) - vbw * scale) / 2.0 - vbx * scale;
-    const double ty = (static_cast<double>(buf.height) - vbh * scale) / 2.0 - vby * scale;
+  if (view && view->width > 0 && view->height > 0) {
+    const double scale = std::min(static_cast<double>(buf.width) / view->width,
+                                  static_cast<double>(buf.height) / view->height);
+    const double tx = (buf.width - view->width * scale) / 2.0 - view->x * scale;
+    const double ty = (buf.height - view->height * scale) / 2.0 - view->y * scale;
+    if (!std::isfinite(scale) || !std::isfinite(tx) || !std::isfinite(ty)) {
+      return base::Err(base::Error::Parse("invalid SVG viewBox transform"));
+    }
     to_device = Mat::Translate(tx, ty) * Mat::Scale(scale, scale);
-  } else if (has_viewbox) {
-    to_device = Mat::Translate(-vbx * 2.0, -vby * 2.0) * Mat::Scale(2.0, 2.0);
   }
 
   // Gradient definitions may live anywhere in the document (including after the
@@ -2429,11 +2432,12 @@ base::Result<Image> DecodeSvg(std::string_view data, const SvgTextShaper& shaper
   CollectGradientDefs(root, defs);
 
   // User-space viewport for percentage lengths inside userSpaceOnUse gradients.
-  const double viewport_w = has_viewbox && vbw > 0 ? vbw : width;
-  const double viewport_h = has_viewbox && vbh > 0 ? vbh : height;
-
-  PaintState state;
-  RenderElement(buf, root, to_device, state, defs, viewport_w, viewport_h, shaper);
+  const double viewport_w = view ? view->width : width;
+  const double viewport_h = view ? view->height : height;
+  if (viewport_w > 0 && viewport_h > 0) {
+    PaintState state;
+    RenderElement(buf, root, to_device, state, defs, viewport_w, viewport_h, shaper);
+  }
 
   // Downsample 2x2 and unpremultiply.
   Image image;

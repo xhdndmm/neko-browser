@@ -370,12 +370,8 @@ def emit_reflect_setter(iface: Interface, member: Member) -> str:
     JS_FreeValue(ctx, JS_GetException(ctx));
     return JS_EXCEPTION;
   }}
-  if (flag != 0) {{
-    element->SetAttribute("{attr}", "");
-  }} else {{
-    element->RemoveAttribute("{attr}");
-  }}
-  ImplFor(ctx, this_val)->MarkAttrDirty(element, "{attr}");
+  ImplFor(ctx, this_val)->SetReflectedAttribute(
+      *element, "{attr}", flag != 0 ? std::optional<std::string_view>("") : std::nullopt);
   return JS_UNDEFINED;
 }}"""
     return f"""JSValue {fn}(JSContext* ctx, JSValueConst this_val, JSValueConst value)
@@ -389,12 +385,7 @@ def emit_reflect_setter(iface: Interface, member: Member) -> str:
   if (!ok) {{
     return JS_EXCEPTION;
   }}
-  if (text.empty()) {{
-    element->RemoveAttribute("{attr}");
-  }} else {{
-    element->SetAttribute("{attr}", text);
-  }}
-  ImplFor(ctx, this_val)->MarkAttrDirty(element, "{attr}");
+  ImplFor(ctx, this_val)->SetReflectedAttribute(*element, "{attr}", text);
   return JS_UNDEFINED;
 }}"""
 

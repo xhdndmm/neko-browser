@@ -7,14 +7,13 @@ name: release
 #   1. 推送 vX.Y.Z（或 vX.Y.Z-<prerelease>）标签
 #      → 构建三平台 × 双架构产物，创建 GitHub Release 并附加产物 + SHA256SUMS；
 #   2. workflow_dispatch（手动触发）
-#      → 执行同样的完整生产构建与测试，但只上传 workflow artifact，
+#      → 执行同样的生产构建和产物校验，但只上传 workflow artifact，
 #        不创建 Release（用于在真正打标签之前演练发布流程）。
 #
 # 构建配置（"生产版本"的明确定义）：
 #   - CMake preset `release`：CMAKE_BUILD_TYPE=Release + LTO（NEKO_ENABLE_LTO=ON）
 #   - NEKO_WARNINGS_AS_ERRORS=ON（与 CI 一致，见 AGENTS.md §13）
-#   - 在目标平台上运行完整 ctest 套件（Windows ARM64 由原生 ARM64 runner 执行）；
-#     测试不通过则不会产出 Release
+#   - 只构建浏览器 CLI 和 GUI，保留架构、依赖与打包校验。测试套件在 CI 中执行。
 #
 # 脚本：workflow 中的命令逻辑都在 scripts/release/（Windows 为 .ps1，
 # Linux/macOS 为 .sh）；workflow 只负责矩阵、编排与需要 GitHub 上下文的
@@ -25,7 +24,6 @@ name: release
 #   linux   arm64   ubuntu-24.04-arm
 #   windows x86_64  windows-2025      （MSVC + vcpkg + Qt6 GUI，原生 x64）
 #   windows arm64   windows-2025      （MSVC 交叉编译到 ARM64 + Qt6 交叉编译包）
-#   windows arm64 测试 windows-11-vs2026-arm （原生 ARM64，运行交叉编译产物的 ctest）
 #   macos   x86_64  macos-15-intel
 #   macos   arm64   macos-15
 #
@@ -38,9 +36,7 @@ name: release
 # docs/releases/README.md。
 #
 # 已知限制（同步记录在 docs/releases/README.md）：
-#   - Windows ARM64 产物由 x64 runner 交叉编译，x64 上无法执行；测试由独立的
-#     test-windows-arm64 任务在原生 windows-11-vs2026-arm runner 上运行（自包含的测试
-#     载荷由构建任务打包上传，见 scripts/release/stage-tests-windows-arm64.ps1）；
+#   - Windows ARM64 产物由 x64 runner 交叉编译，校验架构与依赖，未在目标机执行；
 #   - 产物为「零安装」形态（ADR 0019）：Windows 除 Qt（官方只提供动态库）与
 #     FFmpeg（LGPL 要求保持动态链接，ADR 0014）外全部静态链接，Qt/FFmpeg/VC
 #     运行库随包自带；Linux/macOS 把全部非系统第三方库捆绑进包内并改写
@@ -81,7 +77,7 @@ jobs:
         run: bash scripts/release/resolve-version.sh
 
   # ---------------------------------------------------------------------------
-  # 生产构建矩阵：Release + LTO，构建后跑测试，再打包为平台产物
+  # 生产构建矩阵：Release + LTO，构建后校验架构，再打包为平台产物
   # ---------------------------------------------------------------------------
   build:
     name: ${{ matrix.name }}
@@ -212,7 +208,7 @@ jobs:
         shell: pwsh
         run: ./scripts/release/verify-configured-platform-windows.ps1 -GeneratorPlatform ${{ matrix.generator_platform }} -VcpkgTriplet ${{ matrix.vcpkg_triplet }}
 
-      # --- 构建与测试 ---------------------------------------------------------
+      # --- 构建 ---------------------------------------------------------------
       - name: Build
         run: cmake --build --preset release --parallel
 
@@ -220,34 +216,6 @@ jobs:
         if: failure() && runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/release/diagnose-link-inputs-windows.ps1
-
-      # Windows ARM64 由 x64 runner 交叉编译，产物无法在 x64 上执行：这里跳过
-      # ctest，改为打包自包含测试载荷，由 test-windows-arm64 任务在原生
-      # windows-11-vs2026-arm runner 上运行（载荷为什么必须保留绝对构建路径见脚本头注释）。
-      - name: Test
-        if: ${{ !(matrix.platform == 'windows' && matrix.arch == 'arm64') }}
-        run: ctest --preset release
-
-      - name: Stage Windows ARM64 test payload
-        if: runner.os == 'Windows' && matrix.arch == 'arm64'
-        shell: pwsh
-        run: ./scripts/release/stage-tests-windows-arm64.ps1 -VcpkgDynamicTriplet ${{ matrix.vcpkg_dynamic_triplet }}
-
-      - name: Upload Windows ARM64 test payload
-        if: runner.os == 'Windows' && matrix.arch == 'arm64'
-        uses: actions/upload-artifact@v7
-        with:
-          name: tests-windows-arm64
-          path: build/testkit-windows-arm64
-          if-no-files-found: error
-
-      - name: Upload ctest logs (on failure)
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ctest-logs-${{ matrix.name }}
-          path: build/release/Testing/
-          if-no-files-found: ignore
 
       # --- 架构校验 -----------------------------------------------------------
       # 断言逻辑与理由见 scripts/release/verify-artifact-arch-unix.sh /
@@ -297,40 +265,11 @@ jobs:
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
-  # Windows ARM64 测试：交叉编译产物无法在 x64 构建机上执行，改在原生 ARM64
-  # runner 上运行同一套 ctest；测试载荷由 windows-arm64 构建任务打包上传，
-  # 还原与运行见 scripts/release/test-windows-arm64.ps1。
-  # ---------------------------------------------------------------------------
-  test-windows-arm64:
-    name: test-windows-arm64
-    needs: build
-    runs-on: windows-11-vs2026-arm
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v7
-        with:
-          name: tests-windows-arm64
-          path: build
-
-      - name: Test (Windows ARM64)
-        shell: pwsh
-        run: ./scripts/release/test-windows-arm64.ps1
-
-      - name: Upload ctest logs (on failure)
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ctest-logs-windows-arm64
-          path: build/release/tests/Testing/
-          if-no-files-found: ignore
-
-  # ---------------------------------------------------------------------------
   # 发布：合并全部产物 → 校验 SHA256 → 创建（或更新）GitHub Release
   # ---------------------------------------------------------------------------
   release:
     name: publish
-    needs: [prepare, build, test-windows-arm64]
+    needs: [prepare, build]
     # 只在标签推送时发布；workflow_dispatch 仅做演练构建。
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04

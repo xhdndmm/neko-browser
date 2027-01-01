@@ -17,17 +17,39 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace neko::browser {
 
+// In-process script transport. Author and credential policy have already
+// been checked for this URL. Never forward these headers across redirects.
+base::Result<network::HttpResponse>
+FetchScriptHop(const url::Url& url, const RequestContext& context, std::string_view cookie_header);
+
 // Fetches an external script by URL.  Production uses the network stack with
-// the page's cookies; tests inject a fake.  Called on the worker thread.
+// the page's cookies; tests inject a fake.  Also called by pool prefetch tasks.
 using ScriptFetcher = std::function<base::Result<network::HttpResponse>(
     const url::Url& url, const RequestContext& context)>;
+
+// Optional GUI scheduling for classic script downloads. When enabled, this
+// worker-owned state must have a stable address for the binder's lifetime.
+// A pool job calls notify() after publishing a response. It must only enqueue
+// work on the document owner. There, call resume() under the Page lock until
+// it returns true, then discard it. Release it before replacing the document.
+// A synchronous caller leaves this out. Timing collection is synchronous.
+struct ScriptContinuation
+{
+  std::function<void()> notify;
+  std::function<bool()> resume;
+  // Insertion-ordered, worker-only. Elements stay alive in the binder's
+  // document or retained node list. The pool never receives their pointers.
+  std::deque<std::function<bool(javascript::DomBinder&)>> dynamic;
+};
 
 // Optional browser services exposed to the page's scripts (Phase 8 M3):
 // per-origin localStorage, window.indexedDB and the JS fetch() API.
@@ -44,11 +66,13 @@ struct PageScriptServices
   std::string origin;
 
   // Script-visible session history (window.history), backed by the controller's
-  // tab.  |script_history|/|script_history_index|/|script_history_state| point
+  // tab.  |script_history|/|script_history_index| point
   // into the live tab state (worker thread) when non-null.  The controller
   // initializes them to the loaded URL before running scripts.
   std::vector<std::string>* script_history = nullptr;
   std::size_t* script_history_index = nullptr;
+  // Optional JSON seed and mirror for embedders. The browser keeps the
+  // structured state in the binder and leaves this null.
   std::string* script_history_state = nullptr;
 
   // Scroll bridging.  |scroll_offset_y| points to the tab's current vertical
@@ -85,7 +109,7 @@ struct PageScriptServices
 //   * fetch_ms/fetches: classic external bodies only.  A prefetch hit counts the
 //     wait it actually was, which is the point of the segment.
 //   * modules_wait_ms is the part of the module segment the JS thread spent blocked
-//     in apis.fetch: the module loader's imports *and* any page fetch() call made
+//     in apis.request: the module loader's imports *and* any page fetch()/XHR call made
 //     from that code.  Both block the JS thread on the network, which is the cost;
 //     naming it after module sources only would have been wrong, and measurement
 //     showed why (a modern bundle has one computed import("...") and no static
@@ -93,14 +117,14 @@ struct PageScriptServices
 //     docs/development/perf-baselines.md).
 //   * modules_eval_ms is the rest: compiling and running.
 //   * modules_ms is the whole module segment (wait + eval).
-//   * sync_fetch_calls counts every apis.fetch call in the script phase, i.e. the
+//   * sync_fetch_calls counts every apis.request call in the script phase, i.e. the
 //     requests that were serialized with JS execution.
 struct ScriptTimings
 {
   long long fetch_ms = 0;
   long long exec_ms = 0;
   long long modules_ms = 0;
-  long long modules_wait_ms = 0; // ...of which: blocked in apis.fetch (imports + page fetch)
+  long long modules_wait_ms = 0; // ...of which: blocked in apis.request (imports + page fetch)
   long long modules_eval_ms = 0; // ...of which: compile + run
   long long events_ms = 0;
   long long restyle_ms = 0;
@@ -109,8 +133,8 @@ struct ScriptTimings
   std::size_t fetches = 0;
   std::size_t evaluations = 0;
   std::size_t modules = 0;
-  // Every apis.fetch call during the script phase (module imports and the page's
-  // own fetch()): the requests that were serialized with JS execution.
+  // Every apis.request call during the script phase (module imports and the page's
+  // own fetch()/XHR): the requests that were serialized with JS execution.
   std::size_t sync_fetch_calls = 0;
   std::size_t event_dispatches = 0;
   std::size_t restyles = 0;
@@ -208,13 +232,13 @@ struct ScriptRequestedFormSubmission
 //   * document.currentScript is set for the body's duration and the previous
 //     value is restored (dynamic scripts may run re-entrantly inside another
 //     script); it is null while a dynamically inserted module evaluates;
-//   * load fires on success and error on fetch/eval failure (non-bubbling);
-//   * classic scripts execute synchronously during insertion, in insertion
-//     order.  This deliberately approximates the spec's async-by-default rule
-//     for dynamically inserted classic scripts: the engine's fetch is
-//     synchronous, and insertion-order execution is what an `async=false`
-//     sequential loader needs.  `defer` has no effect on dynamically inserted
-//     scripts (spec); `async` is accepted but does not reorder execution;
+//   * load fires on success and error on fetch/eval failure (non-bubbling).
+//     External script completions run on a later turn, so listeners installed
+//     just after insertion observe them. Inline completions remain synchronous;
+//   * with GUI scheduling, external classic scripts download concurrently
+//     and execute on the worker in insertion order. Synchronous callers and
+//     inline scripts still run during insertion. The async attribute does
+//     not reorder dynamic scripts yet.
 //   * scripts created by innerHTML/insertAdjacentHTML fragment parsing are
 //     flagged "already started" and never execute, even if moved into the
 //     document later.  Parser-created scripts are executed only by the load
@@ -247,7 +271,8 @@ RunPageScripts(renderer::Page& page,
                const PageScriptServices& services = {},
                std::shared_ptr<ScriptRequestedNavigation> out_navigation = nullptr,
                ScriptTimings* timings = nullptr,
-               ScriptRequestedFormSubmission* out_form_submission = nullptr);
+               ScriptRequestedFormSubmission* out_form_submission = nullptr,
+               ScriptContinuation* continuation = nullptr);
 
 // Drives |binder|'s event loop until it goes quiet, so deferred work actually
 // runs before the page is observed.  Returns the number of pump iterations.

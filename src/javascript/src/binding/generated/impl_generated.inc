@@ -127,8 +127,20 @@ void DefineGeneratedImplHtmlBaseElementProto(JSContext* ctx, Impl& impl)
                  MakeSetter(ctx, "href", ElementSetHref));
 }
 
+namespace {
+
+constexpr JSCFunctionListEntry kImplHtmlAnchorElementProtoMethods[] = {
+    JS_CFUNC_DEF("toString", 0, AnchorToString),
+};
+
+} // namespace
+
 void DefineGeneratedImplHtmlAnchorElementProto(JSContext* ctx, Impl& impl)
 {
+  JS_SetPropertyFunctionList(ctx,
+                             impl.html_anchor_element_proto,
+                             kImplHtmlAnchorElementProtoMethods,
+                             static_cast<int>(std::size(kImplHtmlAnchorElementProtoMethods)));
   DefineAccessor(ctx,
                  impl.html_anchor_element_proto,
                  "href",
@@ -141,6 +153,37 @@ void DefineGeneratedImplHtmlAnchorElementProto(JSContext* ctx, Impl& impl)
                  MakeSetter(ctx, "download", ElementSetDownload));
   DefineAccessor(ctx,
                  impl.html_anchor_element_proto,
+                 "ping",
+                 MakeGetter(ctx, "ping", ElementGetPing),
+                 MakeSetter(ctx, "ping", ElementSetPing));
+}
+
+namespace {
+
+constexpr JSCFunctionListEntry kImplHtmlAreaElementProtoMethods[] = {
+    JS_CFUNC_DEF("toString", 0, AnchorToString),
+};
+
+} // namespace
+
+void DefineGeneratedImplHtmlAreaElementProto(JSContext* ctx, Impl& impl)
+{
+  JS_SetPropertyFunctionList(ctx,
+                             impl.html_area_element_proto,
+                             kImplHtmlAreaElementProtoMethods,
+                             static_cast<int>(std::size(kImplHtmlAreaElementProtoMethods)));
+  DefineAccessor(ctx,
+                 impl.html_area_element_proto,
+                 "href",
+                 MakeGetter(ctx, "href", ElementGetHref),
+                 MakeSetter(ctx, "href", ElementSetHref));
+  DefineAccessor(ctx,
+                 impl.html_area_element_proto,
+                 "download",
+                 MakeGetter(ctx, "download", ElementGetDownload),
+                 MakeSetter(ctx, "download", ElementSetDownload));
+  DefineAccessor(ctx,
+                 impl.html_area_element_proto,
                  "ping",
                  MakeGetter(ctx, "ping", ElementGetPing),
                  MakeSetter(ctx, "ping", ElementSetPing));

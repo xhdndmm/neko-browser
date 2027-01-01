@@ -815,8 +815,6 @@ dom::Element* FindUsernameInput(const std::vector<dom::Element*>& inputs, dom::E
   return best;
 }
 
-thread_local int NavigationDepthGuard::depth_ = 0;
-
 // True when |bytes| begin with '<' (after optional whitespace/BOM), which we
 // take as a hint for HTML content when no Content-Type was provided.
 bool LooksLikeHtml(std::string_view bytes)
@@ -842,6 +840,7 @@ TabSnapshot ToSnapshot(const Tab& tab)
   s.url = tab.url;
   s.title = tab.title;
   s.loading = tab.loading;
+  s.pending_url = tab.pending_url;
   s.content_type = tab.content_type;
   s.origin = tab.origin;
   s.page = tab.page;

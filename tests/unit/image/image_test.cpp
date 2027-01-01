@@ -1355,6 +1355,19 @@ TEST(SvgTest, RendersCircleAndViewBox)
   EXPECT_LT(img.rgba[corner + 3], 10);
 }
 
+TEST(SvgTest, ZeroViewBoxDisablesPaintingButMalformedViewBoxIsIgnored)
+{
+  for (const std::string value : {"0 0 0 2", "0 0 2 2 extra", "0,0,-2,2"}) {
+    SCOPED_TRACE(value);
+    const auto result = DecodeSvg("<svg width='6' height='6' viewBox='" + value +
+                                  "'><rect width='2' height='2'/></svg>");
+    ASSERT_TRUE(result.has_value());
+    const Image& image = result.value();
+    EXPECT_EQ(image.rgba[3], value == "0 0 0 2" ? 0 : 255);
+    EXPECT_EQ(image.rgba[(4 * 6 + 4) * 4 + 3], 0);
+  }
+}
+
 TEST(SvgTest, RendersPathFillWithTransform)
 {
   const std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"30\">"

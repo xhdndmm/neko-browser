@@ -1,5 +1,8 @@
 #include "neko/browser/network_protocol.h"
 
+#include "neko/base/string_util.h"
+#include "neko/network/http.h"
+
 #include <algorithm>
 #include <cstddef>
 
@@ -100,6 +103,19 @@ inline constexpr std::uint32_t kMaxCookieBytes = 1024u * 1024u;
 inline constexpr std::uint32_t kMaxHeaderFieldBytes = 1024u * 1024u;
 inline constexpr std::uint32_t kMaxErrorBytes = 1024u * 1024u;
 inline constexpr std::uint32_t kMaxHeaderCount = 4096;
+// The whole request must fit the 64 MiB IPC frame, including the URL, a
+// 48 MiB body, cookies, content type, and per-field length prefixes.
+inline constexpr std::uint32_t kMaxRequestHeadersBytes = 1024u * 1024u;
+
+bool TakeRequestHeader(std::string_view name, std::string_view value, std::size_t& remaining)
+{
+  if (name.size() > remaining || value.size() > remaining - name.size() ||
+      !network::IsValidHeaderFieldName(name) || !network::IsValidHeaderFieldValue(value) ||
+      base::AsciiEqualsIgnoreCase(name, "cookie"))
+    return false;
+  remaining -= name.size() + value.size();
+  return true;
+}
 
 void PutU8(std::string& out, std::uint8_t v)
 {
@@ -136,6 +152,9 @@ bool Fits(std::string_view text, std::uint32_t cap)
 
 base::Result<std::string> EncodeNetworkRequest(const NetworkRequest& request)
 {
+  if (request.extra_headers.size() > kMaxHeaderCount ||
+      (request.op != NetworkOp::kFetchOnce && !request.extra_headers.empty()))
+    return base::Err(base::Error::InvalidArgument("invalid request header list"));
   if (!Fits(request.url, kMaxUrlBytes) || !Fits(request.cookie_header, kMaxCookieBytes) ||
       !Fits(request.method, kMaxMethodBytes) || !Fits(request.body, kMaxNetworkRequestBodyBytes) ||
       !Fits(request.content_type, kMaxHeaderFieldBytes)) {
@@ -146,12 +165,22 @@ base::Result<std::string> EncodeNetworkRequest(const NetworkRequest& request)
               request.body.size() + request.content_type.size() + 24);
   PutU8(out, kNetworkProtocolVersion);
   PutU8(out, static_cast<std::uint8_t>(request.op));
-  if (request.op == NetworkOp::kFetch) {
+  if (request.op == NetworkOp::kFetch || request.op == NetworkOp::kFetchOnce) {
     PutString(out, request.url);
     PutString(out, request.cookie_header);
     PutString(out, request.method);
     PutString(out, request.body);
     PutString(out, request.content_type);
+    if (request.op == NetworkOp::kFetchOnce) {
+      PutU32(out, static_cast<std::uint32_t>(request.extra_headers.size()));
+      std::size_t remaining = kMaxRequestHeadersBytes;
+      for (const auto& [name, value] : request.extra_headers) {
+        if (!TakeRequestHeader(name, value, remaining))
+          return base::Err(base::Error::InvalidArgument("invalid or oversized request header"));
+        PutString(out, name);
+        PutString(out, value);
+      }
+    }
   }
   return out;
 }
@@ -172,11 +201,12 @@ base::Result<NetworkRequest> DecodeNetworkRequest(std::string_view payload)
     return base::Err(e);
   }
   if (op != static_cast<std::uint8_t>(NetworkOp::kFetch) &&
+      op != static_cast<std::uint8_t>(NetworkOp::kFetchOnce) &&
       op != static_cast<std::uint8_t>(NetworkOp::kShutdown)) {
     return base::Err(base::Error::InvalidArgument("unknown network operation"));
   }
   request.op = static_cast<NetworkOp>(op);
-  if (request.op == NetworkOp::kFetch) {
+  if (request.op == NetworkOp::kFetch || request.op == NetworkOp::kFetchOnce) {
     if (auto e = reader.String(kMaxUrlBytes, &request.url); !e.ok()) {
       return base::Err(e);
     }
@@ -194,6 +224,24 @@ base::Result<NetworkRequest> DecodeNetworkRequest(std::string_view payload)
     }
     if (auto e = reader.String(kMaxHeaderFieldBytes, &request.content_type); !e.ok()) {
       return base::Err(e);
+    }
+    if (request.op == NetworkOp::kFetchOnce) {
+      std::uint32_t count = 0;
+      if (auto e = reader.U32(&count); !e.ok())
+        return base::Err(e);
+      if (count > kMaxHeaderCount || reader.Remaining() < count * 8u)
+        return base::Err(base::Error::InvalidArgument("invalid request header count"));
+      std::size_t remaining = kMaxRequestHeadersBytes;
+      request.extra_headers.reserve(count);
+      for (std::uint32_t i = 0; i < count; ++i) {
+        auto& [name, value] = request.extra_headers.emplace_back();
+        if (auto e = reader.String(kMaxHeaderFieldBytes, &name); !e.ok())
+          return base::Err(e);
+        if (auto e = reader.String(kMaxHeaderFieldBytes, &value); !e.ok())
+          return base::Err(e);
+        if (!TakeRequestHeader(name, value, remaining))
+          return base::Err(base::Error::InvalidArgument("invalid or oversized request header"));
+      }
     }
   }
   if (reader.Remaining() != 0) {

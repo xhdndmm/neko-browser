@@ -205,7 +205,9 @@ std::string TextControlValue(const Element& element)
 
 HTMLTemplateElement::HTMLTemplateElement()
     : Element("template"), content_(std::make_unique<DocumentFragment>())
-{}
+{
+  content_->host_ = this;
+}
 
 std::string HTMLTemplateElement::ToString() const
 {

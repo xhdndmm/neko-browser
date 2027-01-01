@@ -138,8 +138,6 @@ private:
   std::size_t pos_ = 0;
   State state_ = State::kData;
   bool eof_ = false;
-  bool reconsume_ = false;
-  char last_char_ = '\0';
   // Whether the adjusted current node is in a foreign namespace; set by the
   // tree constructor.  Controls the CDATA-section branch of the markup
   // declaration open state.

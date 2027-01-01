@@ -16,9 +16,8 @@ cd "$ROOT"
 cat > RELEASE-NOTES.md <<EOF
 ## neko-browser ${VERSION}
 
-由标签 \`${TAG}\` 触发 \`release\` workflow 构建：**Release + LTO**，
-构建前运行完整 CTest 套件（Windows ARM64 为 x64 宿主交叉编译产物，
-见「已知限制」）。
+标签 \`${TAG}\` 触发 \`release\` 工作流，以 **Release + LTO** 构建浏览器 CLI 和 GUI。
+发布流程校验产物架构和运行库依赖，测试套件由 CI 单独运行。
 
 | 平台 | 架构 | 产物 | GUI |
 | --- | --- | --- | --- |
@@ -46,8 +45,7 @@ cat > RELEASE-NOTES.md <<EOF
 
 ### 已知限制
 
-- Windows ARM64 为 x64 宿主交叉编译产物，未在 ARM64 机器上执行测试；
-  同一源码的测试完整运行于 windows x86_64 任务。
+- Windows ARM64 为 x64 宿主交叉编译产物，未在 ARM64 机器上运行。
 - Linux 产物的 glibc 基线为构建环境（Ubuntu 24.04），更旧的发行版不受支持。
 - Linux/macOS 捆绑的 FFmpeg 运行库来自发行版/Homebrew 构建（可能包含
   发行版启用的 GPL 组件）；后续计划为发布构建自有 LGPL 运行时（见 ADR 0019）。

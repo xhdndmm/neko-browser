@@ -110,21 +110,22 @@ void BoxBlurPass(const std::vector<uint8_t>& src,
     }
     return;
   }
-  for (int x = 0; x < width; ++x) {
+  const auto stride = static_cast<std::size_t>(width);
+  for (std::size_t x = 0; x < stride; ++x) {
     int sum = 0;
     for (int y = 0; y <= radius && y < height; ++y) {
-      sum += src[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + x];
+      sum += src[static_cast<std::size_t>(y) * stride + x];
     }
     for (int y = 0; y < height; ++y) {
-      dst[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + x] =
+      dst[static_cast<std::size_t>(y) * stride + x] =
           static_cast<uint8_t>((sum + window / 2) / window);
       const int add = y + radius + 1;
       const int sub = y - radius;
       if (add < height) {
-        sum += src[static_cast<std::size_t>(add) * static_cast<std::size_t>(width) + x];
+        sum += src[static_cast<std::size_t>(add) * stride + x];
       }
       if (sub >= 0) {
-        sum -= src[static_cast<std::size_t>(sub) * static_cast<std::size_t>(width) + x];
+        sum -= src[static_cast<std::size_t>(sub) * stride + x];
       }
     }
   }
@@ -133,13 +134,13 @@ void BoxBlurPass(const std::vector<uint8_t>& src,
 // Blends a source color onto a destination pixel using integer fixed-point
 // math (the floating-point reference algorithm produces the same result up to
 // rounding, without per-pixel float conversions).
-void BlendPixel(uint8_t& dr, uint8_t& dg, uint8_t& db, uint8_t& da, css::Color src)
+void BlendPixel(uint8_t* pixel, css::Color src)
 {
   const unsigned sa = src.a;
   if (sa == 0) {
     return;
   }
-  const unsigned da_val = da;
+  const unsigned da_val = pixel[3];
   const unsigned out_a = sa + ((da_val * (255 - sa) + 127) / 255);
   if (out_a == 0) {
     return;
@@ -149,10 +150,10 @@ void BlendPixel(uint8_t& dr, uint8_t& dg, uint8_t& db, uint8_t& da, css::Color s
     const unsigned d_part = (static_cast<unsigned>(dst) * da_val * (255 - sa) + 127) / 255;
     return static_cast<uint8_t>((s_part + d_part) / out_a);
   };
-  dr = blend(dr, src.r);
-  dg = blend(dg, src.g);
-  db = blend(db, src.b);
-  da = static_cast<uint8_t>(out_a);
+  pixel[0] = blend(pixel[0], src.r);
+  pixel[1] = blend(pixel[1], src.g);
+  pixel[2] = blend(pixel[2], src.b);
+  pixel[3] = static_cast<uint8_t>(out_a);
 }
 
 // 32-bit RGBA8888 pattern for a color (little-endian byte order r,g,b,a).
@@ -338,11 +339,14 @@ bool Rasterizer::RowRangeVisible(int doc_y0, int doc_y1) const
   return y1 > y0;
 }
 
-std::size_t Rasterizer::BandOffset(int x, int y) const
+uint8_t* Rasterizer::WritableRow(int y)
 {
-  return (static_cast<std::size_t>(y - band_origin_y_) * static_cast<std::size_t>(width_) +
-          static_cast<std::size_t>(x)) *
-         4;
+  const std::size_t stride = static_cast<std::size_t>(width_) * 4;
+  if (pixels_data_ == nullptr) {
+    pixels_.assign(static_cast<std::size_t>(band_y1_ - band_origin_y_) * stride, 0);
+    pixels_data_ = pixels_.data();
+  }
+  return pixels_data_ + (static_cast<std::size_t>(y - band_origin_y_) * stride);
 }
 
 float Rasterizer::TextWidth(std::string_view text, float font_size)
@@ -444,7 +448,7 @@ void Rasterizer::RenderGroup(const std::vector<DrawCommand>& commands,
                              std::size_t end,
                              float alpha)
 {
-  if (alpha <= 0.0f || width_ <= 0 || end <= begin) {
+  if (alpha <= 0.0F || width_ <= 0 || end <= begin || band_y0_ >= band_y1_) {
     return;
   }
   if (alpha >= 1.0f) {
@@ -452,39 +456,35 @@ void Rasterizer::RenderGroup(const std::vector<DrawCommand>& commands,
     return;
   }
 
-  // Transparent offscreen mirror.  It must cover exactly the rows this
-  // rasterizer may write ([band_origin_y_, band_y1_)) so draw commands land
-  // at the same byte index they would here.
+  // A band walks the entire display list, including groups far offscreen.
+  // Let the ordinary draw clips decide whether we need any storage at all.
   Rasterizer off(0, 0);
   off.width_ = width_;
   off.height_ = height_;
   off.band_y0_ = band_y0_;
   off.band_y1_ = band_y1_;
-  off.band_origin_y_ = band_origin_y_;
+  off.band_origin_y_ = band_y0_;
   off.scroll_offset_ = scroll_offset_;
   off.registry_ = registry_;
   off.clips_ = clips_;
-  off.pixels_.assign(static_cast<std::size_t>(std::max(0, band_y1_ - band_origin_y_)) *
-                         static_cast<std::size_t>(width_) * 4,
-                     0);
-  off.pixels_data_ = off.pixels_.data();
-
+  off.pixels_data_ = nullptr;
   off.ExecuteCommands(commands, begin, end);
+  if (off.pixels_.empty()) {
+    return;
+  }
 
   // Group compositing (CSS Color 4 §3.2): source-over of the group's already
   // composited pixels with alpha multiplied by the group's opacity.  Overlap
   // INSIDE the group was blended in |off| and therefore fades once, not per
   // command -- the whole point of group opacity.
   const unsigned group_alpha = static_cast<unsigned>(alpha * 255.0f + 0.5f);
+  uint8_t* destination = WritableRow(band_y0_);
   for (std::size_t i = 0; i + 3 < off.pixels_.size(); i += 4) {
     const unsigned sa = (static_cast<unsigned>(off.pixels_data_[i + 3]) * group_alpha) / 255;
     if (sa == 0) {
       continue;
     }
-    BlendPixel(pixels_data_[i],
-               pixels_data_[i + 1],
-               pixels_data_[i + 2],
-               pixels_data_[i + 3],
+    BlendPixel(destination + i,
                css::Color{off.pixels_data_[i],
                           off.pixels_data_[i + 1],
                           off.pixels_data_[i + 2],
@@ -599,13 +599,9 @@ void Rasterizer::FillRect(float x, float y, float width, float height, css::Colo
   int band_y1 = y1;
   ClampToBand(band_y0, band_y1);
   for (int py = band_y0; py < band_y1; ++py) {
+    uint8_t* destination = WritableRow(py);
     for (int px = x0; px < x1; ++px) {
-      const std::size_t offset = BandOffset(px, py);
-      BlendPixel(pixels_data_[offset],
-                 pixels_data_[offset + 1],
-                 pixels_data_[offset + 2],
-                 pixels_data_[offset + 3],
-                 color);
+      BlendPixel(destination + (static_cast<std::size_t>(px) * 4), color);
     }
   }
 }
@@ -636,6 +632,7 @@ void Rasterizer::FillRoundRect(
   int band_y1 = y1;
   ClampToBand(band_y0, band_y1);
   for (int py = band_y0; py < band_y1; ++py) {
+    uint8_t* destination = WritableRow(py);
     for (int px = x0; px < x1; ++px) {
       // Pixel centre: inside the rounded region unless it falls in a corner
       // outside the corner's quarter circle.
@@ -662,12 +659,7 @@ void Rasterizer::FillRoundRect(
       if (!inside) {
         continue;
       }
-      const std::size_t offset = BandOffset(px, py);
-      BlendPixel(pixels_data_[offset],
-                 pixels_data_[offset + 1],
-                 pixels_data_[offset + 2],
-                 pixels_data_[offset + 3],
-                 color);
+      BlendPixel(destination + (static_cast<std::size_t>(px) * 4), color);
     }
   }
 }
@@ -723,6 +715,7 @@ void Rasterizer::FillLinearGradient(const DrawCommand& command)
   const float bottom = box_y + box_h - radius;
 
   for (int py = band_y0; py < band_y1; ++py) {
+    uint8_t* destination = WritableRow(py);
     // Document-space pixel centre; |py| is screen space, shifted by scroll.
     const float doc_cy = static_cast<float>(py) + scroll_offset_ + 0.5F;
     for (int px = x0; px < x1; ++px) {
@@ -756,12 +749,7 @@ void Rasterizer::FillLinearGradient(const DrawCommand& command)
       if (color.a == 0) {
         continue;
       }
-      const std::size_t offset = BandOffset(px, py);
-      BlendPixel(pixels_data_[offset],
-                 pixels_data_[offset + 1],
-                 pixels_data_[offset + 2],
-                 pixels_data_[offset + 3],
-                 color);
+      BlendPixel(destination + (static_cast<std::size_t>(px) * 4), color);
     }
   }
 }
@@ -952,6 +940,7 @@ void Rasterizer::DrawImage(const DrawCommand& command)
     return;
   }
   for (int py = y0; py < y1; ++py) {
+    uint8_t* destination = WritableRow(py);
     const int src_y =
         std::min(img.height - 1, static_cast<int>((static_cast<float>(py) - dst_y) / dst_h * ih));
     const uint8_t* row =
@@ -961,19 +950,17 @@ void Rasterizer::DrawImage(const DrawCommand& command)
           std::min(img.width - 1, static_cast<int>((static_cast<float>(px) - dst_x) / dst_w * iw));
       const std::size_t so = static_cast<std::size_t>(src_x) * 4;
       const css::Color pixel{row[so], row[so + 1], row[so + 2], row[so + 3]};
-      const std::size_t offset = BandOffset(px, py);
-      BlendPixel(pixels_data_[offset],
-                 pixels_data_[offset + 1],
-                 pixels_data_[offset + 2],
-                 pixels_data_[offset + 3],
-                 pixel);
+      BlendPixel(destination + (static_cast<std::size_t>(px) * 4), pixel);
     }
   }
 }
 
 void Rasterizer::DrawBoxShadow(const DrawCommand& command)
 {
-  const float blur = std::max(0.0f, command.shadow_blur);
+  // The scratch mask extends outside the viewport. Bound the extra space
+  // independently of untrusted CSS lengths, including after device scaling.
+  constexpr float kMaxBlur = 512.0F;
+  const float blur = std::min(kMaxBlur, std::max(0.0F, command.shadow_blur));
   const float spread = command.shadow_spread;
   if (command.color.a == 0) {
     return;
@@ -997,35 +984,39 @@ void Rasterizer::DrawBoxShadow(const DrawCommand& command)
   // O(blur) per pixel.
   const int r = blur > 0.0f ? std::max(1, static_cast<int>(std::lround(blur / 2.0f))) : 0;
 
-  // Visible region in buffer coordinates: buffer ∩ band ∩ active clip.
-  int vx0 = 0;
-  int vy0 = 0;
-  int vx1 = width_;
-  int vy1 = height_;
+  // Each pass extends the support by r in both axes. Intersect the output
+  // with that footprint before allocating a mask, so a shadow far outside
+  // this band costs no per-pixel work. Bound coordinates before narrowing.
+  constexpr int kPasses = 3;
+  const int padding = kPasses * r;
+  const auto bound = [](float coordinate, int extent, int offset = 0) {
+    const double edge = static_cast<double>(coordinate) + offset;
+    return static_cast<int>(std::min<double>(extent, std::max(0.0, edge)));
+  };
+  int vx0 = bound(std::floor(sx), width_, -padding);
+  int vy0 = bound(std::floor(sy), height_, -padding);
+  int vx1 = bound(std::ceil(sx + sw), width_, padding);
+  int vy1 = bound(std::ceil(sy + sh), height_, padding);
   if (!clips_.empty()) {
     const ClipRect& c = clips_.back();
-    vx0 = std::max(vx0, static_cast<int>(std::ceil(c.x)));
-    vx1 = std::min(vx1, static_cast<int>(std::ceil(c.x2)));
-    vy0 = std::max(vy0, static_cast<int>(std::ceil(c.y - scroll_offset_)));
-    vy1 = std::min(vy1, static_cast<int>(std::ceil(c.y2 - scroll_offset_)));
+    vx0 = std::max(vx0, bound(std::ceil(c.x), width_));
+    vx1 = std::min(vx1, bound(std::ceil(c.x2), width_));
+    vy0 = std::max(vy0, bound(std::ceil(c.y - scroll_offset_), height_));
+    vy1 = std::min(vy1, bound(std::ceil(c.y2 - scroll_offset_), height_));
   }
   ClampToBand(vy0, vy1);
   if (vx0 >= vx1 || vy0 >= vy1) {
     return;
   }
 
-  // Mask covering the visible region plus the blur radius on every side: a
-  // blurred pixel only depends on sources within that distance, so pixels
-  // outside this window cannot contribute to anything visible.
-  const int mx0 = std::max(0, vx0 - r);
-  const int my0 = std::max(0, vy0 - r);
-  const int mx1 = std::min(width_, vx1 + r);
-  const int my1 = std::min(height_, vy1 + r);
+  // Clip writes only. Sources outside the band and even the viewport still
+  // contribute to visible pixels through all three passes.
+  const int mx0 = vx0 - padding;
+  const int my0 = vy0 - padding;
+  const int mx1 = vx1 + padding;
+  const int my1 = vy1 + padding;
   const int mw = mx1 - mx0;
   const int mh = my1 - my0;
-  if (mw <= 0 || mh <= 0) {
-    return;
-  }
   std::vector<uint8_t> mask(static_cast<std::size_t>(mw) * static_cast<std::size_t>(mh), 0);
 
   // Binary coverage of the rounded rect at pixel centres.
@@ -1065,13 +1056,14 @@ void Rasterizer::DrawBoxShadow(const DrawCommand& command)
 
   if (r > 0) {
     std::vector<uint8_t> scratch(mask.size(), 0);
-    for (int pass = 0; pass < 3; ++pass) {
+    for (int pass = 0; pass < kPasses; ++pass) {
       BoxBlurPass(mask, scratch, mw, mh, r, /*horizontal=*/true);
       BoxBlurPass(scratch, mask, mw, mh, r, /*horizontal=*/false);
     }
   }
 
   for (int py = vy0; py < vy1; ++py) {
+    uint8_t* destination = WritableRow(py);
     const uint8_t* row =
         mask.data() + static_cast<std::size_t>(py - my0) * static_cast<std::size_t>(mw);
     for (int px = vx0; px < vx1; ++px) {
@@ -1081,18 +1073,16 @@ void Rasterizer::DrawBoxShadow(const DrawCommand& command)
       }
       css::Color pixel = command.color;
       pixel.a = static_cast<uint8_t>((static_cast<unsigned>(pixel.a) * alpha + 127u) / 255u);
-      const std::size_t offset = BandOffset(px, py);
-      BlendPixel(pixels_data_[offset],
-                 pixels_data_[offset + 1],
-                 pixels_data_[offset + 2],
-                 pixels_data_[offset + 3],
-                 pixel);
+      BlendPixel(destination + (static_cast<std::size_t>(px) * 4), pixel);
     }
   }
 }
 
 void Rasterizer::BlendGlyph(int x, int y, const graphics::GlyphBitmap& glyph, css::Color color)
 {
+  if (width_ <= 0) {
+    return;
+  }
   const int scroll = static_cast<int>(std::round(scroll_offset_));
   // |y| is in document coordinates; convert to screen space for clipping.
   const int screen_top = y - scroll;
@@ -1101,6 +1091,7 @@ void Rasterizer::BlendGlyph(int x, int y, const graphics::GlyphBitmap& glyph, cs
   ClampToBand(py0, py1);
   for (int row = py0; row < py1; ++row) {
     const int py = row;
+    uint8_t* destination = WritableRow(py);
     const uint8_t* src = glyph.data + static_cast<std::size_t>(row - screen_top) *
                                           static_cast<std::size_t>(glyph.pitch);
     for (int col = 0; col < glyph.width; ++col) {
@@ -1124,12 +1115,7 @@ void Rasterizer::BlendGlyph(int x, int y, const graphics::GlyphBitmap& glyph, cs
       }
       const css::Color shaded{
           color.r, color.g, color.b, static_cast<uint8_t>((color.a * alpha) / 255)};
-      const std::size_t offset = BandOffset(px, py);
-      BlendPixel(pixels_data_[offset],
-                 pixels_data_[offset + 1],
-                 pixels_data_[offset + 2],
-                 pixels_data_[offset + 3],
-                 shaded);
+      BlendPixel(destination + (static_cast<std::size_t>(px) * 4), shaded);
     }
   }
 }

@@ -755,8 +755,7 @@ bool MatchOnElement(const dom::Element& element,
 // forward (anchor -> related) direction; stops at the first true result.
 // :has() is matched forwards from the anchor, unlike normal selectors, which
 // are matched backwards from their subject.
-template <typename Visit>
-bool AnyDescendant(const dom::Element& element, Visit&& visit)
+template <typename Visit> bool AnyDescendant(const dom::Element& element, Visit&& visit)
 {
   for (dom::Node* child : element.ChildNodes()) {
     if (child->node_type() != dom::NodeType::kElement) {
@@ -869,7 +868,7 @@ void CompoundSpecificity(const CompoundSelector& compound, Specificity& out)
     // :has() and :not() take the specificity of their most specific
     // argument (Selectors 4 §17), not one class like a plain pseudo-class.
     const bool functional = pseudo.size() >= 5 && pseudo.back() == ')' &&
-                             (pseudo.rfind("has(", 0) == 0 || pseudo.rfind("not(", 0) == 0);
+                            (pseudo.rfind("has(", 0) == 0 || pseudo.rfind("not(", 0) == 0);
     if (!functional) {
       ++out.b;
       continue;

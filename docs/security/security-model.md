@@ -26,8 +26,8 @@
 ## 长期安全子系统
 
 - **Origin / Same-Origin Policy**：所有跨源交互的基石 —— **M1 已落地**（见下）
-- **CORS / CSP**：内容与请求策略 —— 未开始
-- **Cookie 安全**：Secure / HttpOnly / SameSite —— 部分（存储已实现，强制未做）
+- **CORS** 实现了部分网络响应检查。CSP 未实现。
+- **Cookie 安全**已有 Secure、HttpOnly、公共后缀和 SameSite 检查，限制见下文。
 - **TLS 证书验证**：默认全量校验，禁止静默降级；信任库在运行时按运行主机
   发现（ADR 0010 修订），发现不到任何锚点时失败关闭 —— 已落地
 - **权限系统**：最小权限 —— 未开始
@@ -46,10 +46,23 @@
   `TabSnapshot::origin`），供后续 SOP 实施使用。
 - **测试**：8 个单元测试（同源/跨 host/跨 scheme/显式端口/默认端口等价/
   序列化/不透明）+ 1 个浏览器集成测试（origin 记录与快照暴露）。
-- **未实现（诚实标注）**：SOP 在网络读取上的实施（fetch/XHR 需 CORS）、
-  CORS 头解析与预检、CSP、secure context、权限系统 —— 均为后续里程碑。
-  经典 `<script>`/`<img>` 跨源加载在浏览器中是允许的（无需 CORS），
-  本引擎目前同样允许，与规范一致。
+- **网络读取（Partial）** 由绑定层 `FilterFetchResponse` 统一检查 fetch、XHR 和模块导入。
+  初始或最终 URL 跨源时，响应必须通过 [Fetch CORS 检查](https://fetch.spec.whatwg.org/#cors-check)。
+  重复的 Allow-Origin 不生效。带凭据的 XHR 要求精确来源和区分大小写的
+  `Access-Control-Allow-Credentials: true`。直接解析的 data URL 不联系外部站点。
+- **脚本可见的响应头** 按 [Fetch 过滤响应](https://fetch.spec.whatwg.org/#concept-filtered-response)
+  排除 Set-Cookie 和 Set-Cookie2，跨源时只保留安全列表和有效的 Expose-Headers 列表。
+  通配符仅在不含跨源凭据时生效。`FetchTest` 覆盖同步与异步 XHR、同源和跨源读取。
+- **逐跳请求** 浏览器用 `PageApis::request` 完成单次传输。默认仅同源携带和接收 Cookie。
+  XHR 的 `withCredentials` 显式选择携带凭据，仍受 SameSite 约束。重定向逐跳检查
+  CORS，跨源移除 Authorization，303 及 POST 收到 301/302 时转为 GET 并删除正文头。
+  拒绝 HTTPS 降级、携带用户信息的地址及非 HTTP(S) 的跳转目标。最多跟随 20 次。
+  参见 [HTTP-redirect fetch](https://fetch.spec.whatwg.org/#http-redirect-fetch)。
+  `NetworkProcessControllerTest.ScriptRequestsRecomputeCredentialsAndOriginAtEveryHop`
+  在同主机不同端口下覆盖进程内和网络子进程两条路径。
+- **限制** 需要预检的请求暂时按网络错误处理。独立嵌入者若继续使用旧版
+  `PageApis::fetch` 或 `xhr_request`，需自行管理传输端的凭据和重定向。
+  外部模块入口与依赖使用上述策略。经典脚本和图片仍有独立加载路径。
 
 ## Parser 安全基线（每个 parser 落地即生效）
 
@@ -96,9 +109,11 @@ file:/data: 永不参与）；不做跨 origin 建议、不做表单嵌套域的
 - Phase 0–9：URL/HTTP/HTML/CSS 等 parser 已按基线实现边界检查。
 - 内容解析：PNG 解码器（chunk 长度/CRC/尺寸上限/位深组合校验）、
   PDF 解析器（xref/对象/流长度与溢出检查）均含畸形输入测试。
-- Cookie 存储（RFC 6265 子集）：字段经百分号编码转义，防止注入；
-  域/路径匹配已实现。**已知限制**：未做 PSL 校验与 SameSite 强制实施，
-  跨域 Cookie 语义可能过宽 —— 已标注为限制，后续里程碑收紧。
+- Cookie 存储遵循 [RFC 6265 §5.3](https://www.rfc-editor.org/rfc/rfc6265#section-5.3)
+  的域与路径规则。导航按最终 HTTP(S) 响应的 URL 校验 Domain 并计算默认路径，
+  无法解析的目标不写入。公共后缀和跨站发送由 CookieStore 检查。
+  `BrowserControllerTest.NavigationCookiesBelongToFinalResponseUrl` 覆盖跨站跳转。
+  当前导航只处理最后一跳的 Set-Cookie，SameSite 对顶层导航的方法区分仍不完整。
 - HTTP 内容编码（gzip/deflate）：解压输出设 64 MiB 上限，防解压炸弹；
   截断/损坏流返回解析错误而非损坏内容。
 - Origin 模型（M1）：`neko::security::Origin` 提供三元组 origin 与同源判定，
@@ -119,5 +134,4 @@ file:/data: 永不参与）；不做跨 origin 建议、不做表单嵌套域的
   无 Origin 隔离（每个 engine 独立全局域）。
 - 多进程（Phase 12 M1+M2）：Renderer 子进程在独立地址空间运行页面管线，
   子进程崩溃不带走浏览器；**尚无沙箱与站点隔离**，子进程仍具备完整进程权限。
-- 未开始：SOP 实施（fetch/XHR 需 CORS）、CORS/CSP、SameSite/PSL 强制、
-  沙箱、权限系统、Network/GPU 进程隔离。
+- 尚缺完整的 SOP、CSP、沙箱、权限系统和 GPU 进程隔离。

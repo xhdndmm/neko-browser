@@ -126,6 +126,42 @@ TEST(ReplacedSvg, DefaultReplacedSizeIsThreeHundredByHundredFifty)
   EXPECT_FLOAT_EQ(icon->height, 150.0f);
 }
 
+TEST(ReplacedSvg, ViewBoxTransfersAspectRatioToTheAutoAxis)
+{
+  Page page = Build("<div style='width:48px'>"
+                    "<svg id=a style='display:block' viewBox='-1,0,3e1,20'></svg>"
+                    "<svg id=b style='display:block;width:20px' viewBox='0 0 5 10'></svg>"
+                    "<svg id=c style='display:block' height=15 viewBox='0 0 40 10'></svg>"
+                    "<svg id=d style='display:block;max-height:10px' viewBox='0 0 1 1'></svg>"
+                    "</div>");
+  const LayoutBox* a = FindBox(*page.root, "#a", *page.doc);
+  const LayoutBox* b = FindBox(*page.root, "#b", *page.doc);
+  const LayoutBox* c = FindBox(*page.root, "#c", *page.doc);
+  const LayoutBox* d = FindBox(*page.root, "#d", *page.doc);
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(c, nullptr);
+  ASSERT_NE(d, nullptr);
+  EXPECT_FLOAT_EQ(a->width, 48);
+  EXPECT_FLOAT_EQ(a->height, 32);
+  EXPECT_FLOAT_EQ(b->height, 40);
+  EXPECT_FLOAT_EQ(c->width, 60);
+  EXPECT_FLOAT_EQ(d->width, 10);
+  EXPECT_FLOAT_EQ(d->height, 10);
+}
+
+TEST(ReplacedSvg, InvalidViewBoxDoesNotSupplyARatio)
+{
+  for (const std::string value : {"0 0 3", "0 0 3 2 tail", "0 0 -3 2", "0 0 1e999 1", "0 0 0 2"}) {
+    SCOPED_TRACE(value);
+    Page page = Build("<svg id=s style='display:block' viewBox='" + value + "'></svg>");
+    const LayoutBox* svg = FindBox(*page.root, "#s", *page.doc);
+    ASSERT_NE(svg, nullptr);
+    EXPECT_FLOAT_EQ(svg->width, 300);
+    EXPECT_FLOAT_EQ(svg->height, 150);
+  }
+}
+
 TEST(ReplacedSvg, AbsolutelyPositionedSvgUsesItsAttributes)
 {
   Page page = Build("<div style=\"position:relative;width:500px;height:100px\">"

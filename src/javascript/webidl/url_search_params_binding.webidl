@@ -10,6 +10,10 @@ interface UrlSearchParamsBindingProto {
   [CFunction=GetAll] void getAll(any a0);
   [CFunction=Has] void has(any a0);
   [CFunction=Sort] void sort();
+  [CFunction=Keys] any keys();
+  [CFunction=Values] any values();
+  [CFunction=Entries] any entries();
+  [CFunction=ForEach] void forEach(any callback);
   [CFunction=ToString] void toString();
   [Getter=Size] readonly attribute any size;
 };

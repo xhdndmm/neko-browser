@@ -5,10 +5,19 @@
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace neko::dom {
 namespace {
+
+const Node* ParentOrHost(const Node& node)
+{
+  if (node.node_type() == NodeType::kDocumentFragment) {
+    return static_cast<const DocumentFragment&>(node).host();
+  }
+  return node.parent();
+}
 
 // Escapes text content for serialization.
 std::string EscapeText(std::string_view text)
@@ -73,24 +82,31 @@ Node* Node::child_at(std::size_t index) const
   return index < children_.size() ? children_[index].get() : nullptr;
 }
 
-bool Node::CanAcceptChild(const Node& child) const
+bool Node::IsHostIncludingInclusiveAncestorOf(const Node& node) const
 {
-  if (&child == this || child.parent() != nullptr) {
-    return false;
-  }
-  for (const Node* ancestor = this; ancestor != nullptr; ancestor = ancestor->parent_) {
-    if (ancestor == &child) {
-      return false;
+  for (const Node* ancestor = &node; ancestor != nullptr; ancestor = ParentOrHost(*ancestor)) {
+    if (ancestor == this) {
+      return true;
     }
   }
-  return !WouldExceedMaximumTreeDepth(child);
+  return false;
+}
+
+bool Node::CanAcceptChild(const Node& child) const
+{
+  return child.parent() == nullptr && !child.IsHostIncludingInclusiveAncestorOf(*this) &&
+         !WouldExceedMaximumTreeDepth(child);
 }
 
 bool Node::WouldExceedMaximumTreeDepth(const Node& child) const
 {
-  std::size_t insertion_depth = 0;
-  for (const Node* ancestor = this; ancestor != nullptr; ancestor = ancestor->parent_) {
-    ++insertion_depth;
+  // Template contents share the host's level. A fragment being inserted
+  // contributes its children only, so it does not consume an extra level.
+  std::size_t insertion_depth = child.node_type() == NodeType::kDocumentFragment ? 0 : 1;
+  for (const Node* ancestor = this; ancestor != nullptr; ancestor = ParentOrHost(*ancestor)) {
+    if (ancestor->parent() != nullptr) {
+      ++insertion_depth;
+    }
   }
 
   std::vector<std::pair<const Node*, std::size_t>> pending;
@@ -100,6 +116,11 @@ bool Node::WouldExceedMaximumTreeDepth(const Node& child) const
     pending.pop_back();
     if (depth > kMaximumTreeDepth) {
       return true;
+    }
+    if (node->node_type() == NodeType::kElement) {
+      if (const auto* host = static_cast<const Element*>(node)->AsTemplate()) {
+        pending.push_back({host->content(), depth});
+      }
     }
     for (const std::unique_ptr<Node>& descendant : node->children_) {
       pending.push_back({descendant.get(), depth + 1});
@@ -173,6 +194,43 @@ std::unique_ptr<Node> Node::RemoveChild(Node* child)
     }
   }
   return nullptr;
+}
+
+bool Node::IsEqualNode(const Node& other) const
+{
+  if (this == &other)
+    return true;
+  if (node_type_ != other.node_type_ || node_name() != other.node_name() ||
+      child_count() != other.child_count())
+    return false;
+
+  if (node_type_ == NodeType::kElement) {
+    const auto& a = static_cast<const Element&>(*this);
+    const auto& b = static_cast<const Element&>(other);
+    if (a.namespace_uri() != b.namespace_uri() || a.attributes().size() != b.attributes().size())
+      return false;
+    std::unordered_map<std::string_view, std::string_view> values;
+    for (const auto& attr : a.attributes())
+      values.emplace(attr.name, attr.value);
+    for (const auto& attr : b.attributes()) {
+      const auto match = values.find(attr.name);
+      if (match == values.end() || match->second != attr.value)
+        return false;
+    }
+  } else if (node_type_ == NodeType::kDocumentType) {
+    const auto& a = static_cast<const DocumentType&>(*this);
+    const auto& b = static_cast<const DocumentType&>(other);
+    if (a.public_id() != b.public_id() || a.system_id() != b.system_id())
+      return false;
+  } else if (const auto* data = NodeValue()) {
+    if (!other.NodeValue() || *data != *other.NodeValue())
+      return false;
+  }
+  for (std::size_t i = 0; i < child_count(); ++i) {
+    if (!child_at(i)->IsEqualNode(*other.child_at(i)))
+      return false;
+  }
+  return true;
 }
 
 std::string Node::TextContent() const

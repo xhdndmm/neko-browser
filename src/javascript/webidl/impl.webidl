@@ -67,6 +67,15 @@ interface ImplHtmlBaseElementProto {
 
 [Proto=html_anchor_element_proto]
 interface ImplHtmlAnchorElementProto {
+  [CFunction=AnchorToString] DOMString toString();
+  [Getter=ElementGetHref, Setter=ElementSetHref] attribute any href;
+  [Getter=ElementGetDownload, Setter=ElementSetDownload] attribute any download;
+  [Getter=ElementGetPing, Setter=ElementSetPing] attribute any ping;
+};
+
+[Proto=html_area_element_proto]
+interface ImplHtmlAreaElementProto {
+  [CFunction=AnchorToString] DOMString toString();
   [Getter=ElementGetHref, Setter=ElementSetHref] attribute any href;
   [Getter=ElementGetDownload, Setter=ElementSetDownload] attribute any download;
   [Getter=ElementGetPing, Setter=ElementSetPing] attribute any ping;

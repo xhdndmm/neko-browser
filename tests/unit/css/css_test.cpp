@@ -91,6 +91,19 @@ TEST(CssColorTest, NamedColors)
   EXPECT_FALSE(ParseColor("notacolor").has_value());
 }
 
+TEST(CssValueTest, AbsoluteLengthsUseCanonicalCssPixels)
+{
+  for (const auto unit : {"1in", "72pt", "6pc", "2.54cm", "25.4mm", "101.6Q"}) {
+    SCOPED_TRACE(unit);
+    const auto value = ParseCssValue(unit);
+    EXPECT_EQ(value.type, CssValue::Type::kLength);
+    EXPECT_EQ(value.unit, "px");
+    EXPECT_NEAR(value.value, 96.0f, 0.0001f);
+  }
+  EXPECT_FLOAT_EQ(ParseCssValue("-4.5PT").value, -6.0f);
+  EXPECT_NE(ParseCssValue("12pts").type, CssValue::Type::kLength);
+}
+
 TEST(CssValueTest, ParseValues)
 {
   CssValue v1 = ParseCssValue("red");
@@ -480,6 +493,48 @@ TEST(CssParserTest, SemicolonInsideQualifiedRulePreludeDoesNotStartANewRule)
   ASSERT_EQ(valid.rules.size(), 1u);
   ASSERT_EQ(valid.rules[0].selectors.size(), 1u);
   EXPECT_EQ(valid.rules[0].selectors[0].compounds.size(), 3u);
+}
+
+TEST(CssParserTest, DeclarationsKeepNestedDelimitersAndDetectOnlyTrailingPriority)
+{
+  auto declarations = ParseDeclarationBlock(
+      "background-image:url(data:image/png;base64,AAAA); --X: fn(a!b; [1;2]); "
+      "color: red ! /* note */ IMPORTANT ; --Y: { foo: x; bar: y }; width: 2px;");
+  ASSERT_EQ(declarations.size(), 5U);
+  EXPECT_EQ(declarations[0].value, "url(data:image/png;base64,AAAA)");
+  EXPECT_EQ(declarations[1].value, "fn(a!b; [1;2])");
+  EXPECT_FALSE(declarations[1].important);
+  EXPECT_EQ(declarations[2].value, "red");
+  EXPECT_TRUE(declarations[2].important);
+  EXPECT_EQ(declarations[3].value, "{ foo: x; bar: y }");
+  EXPECT_EQ(declarations[4].value, "2px");
+  const auto quoted = ParseDeclarationBlock("content: 'wow!important'; --data: thing(!important);");
+  ASSERT_EQ(quoted.size(), 2U);
+  EXPECT_FALSE(quoted[0].important);
+  EXPECT_FALSE(quoted[1].important);
+  EXPECT_EQ(quoted[1].value, "thing(!important)");
+}
+
+TEST(CssParserTest, SinglePropertyParsingRejectsDeclarationBoundariesAndPriority)
+{
+  for (const auto value : {"red; width:20px",
+                           "red;",
+                           "red}",
+                           "red !important",
+                           "red !important blue",
+                           "var(--broken",
+                           "red]"}) {
+    EXPECT_FALSE(ParseSingleProperty("color", value)) << value;
+  }
+  EXPECT_FALSE(ParseSingleProperty("color: blue; height", "10px"));
+  const auto prop = ParseSingleProperty("BACKGROUND-IMAGE", "url(data:image/png;base64,AAAA)");
+  ASSERT_TRUE(prop);
+  EXPECT_EQ(prop->property, "background-image");
+  EXPECT_EQ(prop->value, "url(data:image/png;base64,AAAA)");
+  const auto variable = ParseSingleProperty("--Case", "'a;b'");
+  ASSERT_TRUE(variable);
+  EXPECT_EQ(variable->property, "--Case");
+  EXPECT_EQ(variable->value, "\"a;b\"");
 }
 
 TEST(CssParserTest, DeclarationBlock)

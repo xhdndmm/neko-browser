@@ -52,6 +52,48 @@ std::string BrowserController::SearchUrlFor(std::string_view query) const
   return BuildSearchUrl(DefaultSearchEngine(id).url_template, query);
 }
 
+namespace {
+
+std::string InitiatorSite(const Tab& tab)
+{
+  const auto previous = url::Url::Parse(tab.url);
+  return previous ? security::SiteForCookies(previous.value()) : std::string{};
+}
+
+void PushHistory(Tab& tab, const std::string& target)
+{
+  // Push onto the back/forward stack (truncating any forward entries).
+  // The history stack is worker-thread only, so it needs no lock.
+  if (!tab.history.empty() && tab.history_index >= 0 &&
+      tab.history[static_cast<size_t>(tab.history_index)] == target)
+    return; // reload of the current entry
+  if (tab.history_index >= 0 && tab.history_index + 1 < static_cast<int>(tab.history.size())) {
+    tab.history.resize(static_cast<size_t>(tab.history_index) + 1);
+  }
+  tab.history.push_back(target);
+  tab.history_index = static_cast<int>(tab.history.size()) - 1;
+}
+
+} // namespace
+
+void BrowserController::BeginDocument(Tab& tab, const std::string& target, bool loading)
+{
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++tab.navigation_generation;
+    tab.pending_url.clear();
+    tab.error.reset();
+    tab.url = target;
+    tab.loading = loading;
+  }
+  tab.pending_scripts = {};
+  tab.pending_script_navigation = {};
+  tab.focused_element = nullptr;
+  tab.autofocus_processed.clear();
+  tab.hovered_element = nullptr;
+  tab.pending_form_submission = {};
+}
+
 void BrowserController::NavigateToUrl(Tab& tab,
                                       const std::string& url_string,
                                       std::string method,
@@ -63,27 +105,9 @@ void BrowserController::NavigateToUrl(Tab& tab,
   // See base::ReleaseFreeMemory and HeapTrimOnExit.
   [[maybe_unused]] const HeapTrimOnExit trim_heap_on_exit;
 
-  // Record the requested URL up front (under the controller mutex, like every
-  // other Tab field write).  A navigation triggered from inside LoadBytes
-  // (a page script assigning window.location) runs synchronously through this
-  // function again; tracking the URL here — instead of in the callers — keeps
-  // the final address bar correct no matter how deep the chain goes.
-  // The document that initiated this navigation is the current one: its site
-  // decides the SameSite filter for the navigation request (RFC 6265bis
-  // §5.4.2).  Captured before |tab.url| moves to the new document below.
-  std::string navigation_initiator_site;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (const base::Result<url::Url> previous = url::Url::Parse(tab.url); previous.has_value()) {
-      navigation_initiator_site = security::SiteForCookies(previous.value());
-    }
-    tab.url = url_string;
-  }
-  // A fresh document replaces the old one; any focused element is stale.
-  tab.focused_element = nullptr;
-  tab.autofocus_processed.clear();
-  // A form submission requested against the old document is stale too.
-  tab.pending_form_submission = {};
+  // Capture the previous site for SameSite before replacing the URL.
+  const std::string navigation_initiator_site = InitiatorSite(tab);
+  BeginDocument(tab, url_string);
 #ifdef _WIN32
   // Windows local paths are also valid URLs: "C:\dir\page.html" parses as the
   // one-letter scheme "c".  They belong to the filesystem, so route them before
@@ -114,16 +138,31 @@ void BrowserController::NavigateToUrl(Tab& tab,
     LoadLocalPath(tab, parsed.value().path());
     return;
   }
+  NavigationDepthGuard guard(20);
+  if (guard.Exceeded()) {
+    NEKO_LOG_WARNING("navigation chain too deep; stopped at " + parsed.value().Serialize());
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      tab.content_type = ContentType::kError;
+      tab.error = std::make_shared<std::string>("navigation loop detected");
+      tab.title = "Navigation loop";
+    }
+    return;
+  }
   {
     std::lock_guard<std::mutex> lock(mutex_);
     tab.loading = true;
   }
-  FetchAndLoad(tab,
-               parsed.value(),
-               navigation_initiator_site,
-               std::move(method),
-               std::move(body),
-               std::move(content_type));
+  RequestContext context;
+  context.initiator_site = navigation_initiator_site;
+  context.top_level_navigation = true;
+  context.method = std::move(method);
+  context.body = std::move(body);
+  context.content_type = std::move(content_type);
+  auto fetched = FetchDocument(parsed.value(), context);
+  if (FindTab(tab.id)) {
+    LoadResponse(tab, std::move(fetched));
+  }
   {
     std::lock_guard<std::mutex> lock(mutex_);
     tab.loading = false;
@@ -161,12 +200,63 @@ void BrowserController::LoadLocalPath(Tab& tab, const std::string& path)
   LoadBytes(tab, maybe_bytes.value(), "", "file://" + path);
 }
 
-base::Result<void> BrowserController::Navigate(int tab_id, const std::string& input)
+base::Result<void>
+BrowserController::Navigate(int tab_id, const std::string& input, PostToWorker post)
 {
   const std::string target = ResolveInput(input);
   if (target.empty())
     return base::Err(base::Error::InvalidArgument("empty URL"));
-  return NavigateWithRequestBody(tab_id, target, "GET", {}, {});
+  if (!post) {
+    return NavigateWithRequestBody(tab_id, target, "GET", {}, {});
+  }
+  auto parsed = url::Url::Parse(target);
+  if (!parsed || (parsed.value().scheme() != "http" && parsed.value().scheme() != "https")) {
+    return NavigateWithRequestBody(tab_id, target, "GET", {}, {});
+  }
+  Tab* tab = FindTab(tab_id);
+  if (!tab)
+    return base::Err(base::Error::InvalidArgument("no such tab"));
+
+  // Leave the previous page, its origin and session history intact until
+  // the winning request commits. A subsequent navigation supersedes this one.
+  RequestContext context;
+  context.top_level_navigation = true;
+  context.initiator_site = InitiatorSite(*tab);
+  tab->pending_scripts = {};
+  const auto generation = ++tab->navigation_generation;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    tab->pending_url = target;
+    tab->loading = true;
+  }
+  pool_->Post([this,
+               tab_id,
+               generation,
+               target,
+               url = std::move(parsed.value()),
+               context = std::move(context),
+               post = std::move(post)] {
+    auto fetched = FetchDocument(url, context);
+    post([this, tab_id, generation, target, post, fetched = std::move(fetched)]() mutable {
+      Tab* current = FindTab(tab_id);
+      if (!current || current->navigation_generation != generation) {
+        // Keep the transport record, without applying cookies or tab state.
+        std::lock_guard<std::mutex> lock(mutex_);
+        network_log_.push_back(std::move(fetched.entry));
+        return;
+      }
+      [[maybe_unused]] const HeapTrimOnExit trim_heap_on_exit;
+      // The worker starts a new top-level chain. Count this first hop against
+      // the same limit used for synchronous script and form navigations.
+      NavigationDepthGuard guard(20);
+      PushHistory(*current, target);
+      BeginDocument(*current, target, /*loading=*/true);
+      LoadResponse(*current, std::move(fetched), std::move(post));
+      std::lock_guard<std::mutex> lock(mutex_);
+      current->loading = static_cast<bool>(current->pending_scripts.resume);
+    });
+  });
+  return base::Ok();
 }
 
 base::Result<void> BrowserController::NavigateWithRequestBody(int tab_id,
@@ -179,19 +269,7 @@ base::Result<void> BrowserController::NavigateWithRequestBody(int tab_id,
   if (tab == nullptr)
     return base::Err(base::Error::InvalidArgument("no such tab"));
 
-  // Push onto the back/forward stack (truncating any forward entries).
-  // The history stack is worker-thread only, so it needs no lock.
-  if (!tab->history.empty() && tab->history_index >= 0 &&
-      tab->history[static_cast<size_t>(tab->history_index)] == target) {
-    // Reload of the current entry.
-  } else {
-    if (tab->history_index >= 0 && tab->history_index + 1 < static_cast<int>(tab->history.size())) {
-      tab->history.resize(static_cast<size_t>(tab->history_index) + 1);
-    }
-    tab->history.push_back(target);
-    tab->history_index = static_cast<int>(tab->history.size()) - 1;
-  }
-
+  PushHistory(*tab, target);
   NavigateToUrl(*tab, target, std::move(method), std::move(body), std::move(content_type));
 
   return base::Ok();
@@ -284,11 +362,6 @@ bool BrowserController::DispatchPointerClickInner(int tab_id, float doc_x, float
   if (element == nullptr) {
     return false;
   }
-  // Inert subtrees are not clickable (HTML §6.6.1): the pointer events below
-  // still dispatch (documented approximation -- a conforming inert subtree
-  // would swallow them), but the element does not take focus and its default
-  // action (toggle / navigation) does not run.
-  const bool inert = InInertSubtree(*element);
   // Run the page's cancelable pointer events (mousedown -> mouseup -> click)
   // when a script runtime exists; a page with no scripts skips straight to the
   // default action.  The document owns the element, so const_cast is safe.

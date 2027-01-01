@@ -510,11 +510,12 @@ struct ComputedStyle
   // flat color.
   bool background_repeat_x = true;
   bool background_repeat_y = true;
-  // background-position keywords resolved to fractions of the leftover space
-  // (left/top = 0, center = 0.5, right/bottom = 1); default left top.  Only
-  // keyword and percentage forms are modelled; lengths fall back to left/top.
+  // Each background-position axis is a fraction of the space left by
+  // the tile (center = 0.5) plus a signed offset in CSS pixels.
   float background_position_x = 0.0F;
   float background_position_y = 0.0F;
+  float background_offset_x = 0.0F;
+  float background_offset_y = 0.0F;
 
   // CSS background-image linear-gradient() layers, in declaration order:
   // background_gradients[0] is the TOP layer (CSS Backgrounds 3 §2.1).  Only
@@ -568,6 +569,9 @@ struct ComputedStyle
 
   // Text (inherited).
   TextAlign text_align = TextAlign::kLeft;
+  // HTML <center> and align also align in-flow descendants with spare
+  // horizontal space. A plain CSS text-align only aligns inline content.
+  bool align_descendants = false;
   std::optional<css::Color> color;
   bool text_decoration_underline = false;
 
@@ -651,8 +655,11 @@ struct ComputedStyle
   CustomProperties custom_properties;
 };
 
-// String forms of the style enums / SizeSpec, used by DevTools and debug
-// output.  Not CSS serialization — human-readable labels.
+// CSSOM declaration values, keyed by CSS property name. Layout-dependent
+// lengths can still contain percentages or math functions at this stage.
+std::map<std::string, std::string> SerializeForCssom(const ComputedStyle& style);
+
+// Human-readable labels for DevTools and diagnostic output.
 std::string_view ToString(Display display);
 std::string_view ToString(Position position);
 std::string_view ToString(TextAlign align);

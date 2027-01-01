@@ -84,6 +84,10 @@ std::optional<Charset> CharsetFromHttpHeader(std::string_view content_type);
 // algorithm.  kUnknown behaves as UTF-8.
 std::string DecodeToUtf8(std::string_view bytes, Charset charset);
 
+// Encoding Standard "UTF-8 decode without BOM". Embedded protocol fields
+// (e.g. URL-encoded form components) keep U+FEFF and never switch encodings.
+std::string DecodeUtf8WithoutBom(std::string_view bytes);
+
 // Sniffs a leading byte-order mark.  Returns nullopt when there is no BOM.
 std::optional<Charset> SniffBom(std::string_view bytes);
 

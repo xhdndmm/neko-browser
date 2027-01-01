@@ -4,6 +4,16 @@
 
 ## 已实现
 
+- HTTP 跳转完成后，地址栏和当前历史项记录最终地址，前进、后退、刷新
+  使用该地址。命令行按最终响应地址设置脚本来源、文档位置和相对资源基准。
+  覆盖见 `BrowserControllerTest.HttpRedirectCommitsOneFinalNavigationEntry`
+  和使用本地 HTTP 服务的 `HeadlessNavigation.RedirectedDocument`。
+- URL 解析遵循 [URL 标准的查询和片段状态](https://url.spec.whatwg.org/#query-state)
+  与 [RFC 3986 §5.2](https://www.rfc-editor.org/rfc/rfc3986#section-5.2)。
+  绝对 URL、相对引用和网络路径均先分离片段，再处理查询。HTTP 请求目标只包含
+  路径和片段前的查询，`#` 之后的客户端路由参数不会发给服务器。空引用保留原有
+  查询并移除片段。原生解析器拒绝 authority 中的 ASCII 控制字符，包括用户信息。
+  `HttpTest.RequestTargetOmitsClientSideRoutingState` 在本机回环服务上检查请求行。
 - TCP Socket 抽象（POSIX + Windows/Winsock；平台差异集中在模块内
   `src/socket_platform.{h,cpp}`；连接超时、完整收发）
 - **DNS 客户端（ADR 0018）**：自研 RFC 1035 报文编解码（A/AAAA/CNAME、
@@ -12,13 +22,24 @@
   `Socket::Connect` 顺序 = 数字地址 → hosts → 内置 DNS → getaddrinfo 回退
 - HTTP/1.1 GET：请求构建、响应解析（状态行/头/体）、Content-Length、
   chunked 传输、重定向跟随（301/302/303/307/308）
-- **HTTPS/TLS**：`TlsSocket` 封装 OpenSSL（ADR 0010）——证书+主机名校验、
-  SNI、TLS≥1.2；`HttpGet` 对 https:// 自动启用
+- 按 [RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)
+  在响应头结束处完成 204 和 304。即使没有长度字段，客户端也能立即复用干净的
+  持久连接。普通 HTTP 请求收到 100、103 等临时响应后继续读取最终响应，不合并
+  临时响应头。单次交换最多允许 16 个临时响应，所有响应头合计不超过 256 KiB。
+  普通客户端拒绝意外的 101，WebSocket 使用独立的升级握手。
+- **HTTPS/TLS**：`TlsSocket` 封装 OpenSSL（ADR 0010），`HttpGet` 对 HTTPS
+  启用 TLS≥1.2 和证书验证。DNS 名称用于 [SNI](https://www.rfc-editor.org/rfc/rfc6066#section-3)
+  及证书主机名校验。IP 地址不发送 SNI，必须匹配证书中的
+  [iPAddress SAN](https://www.rfc-editor.org/rfc/rfc9525#section-6.4)。
+  在 OpenSSL 3 和 4 上都用 [X509_VERIFY_PARAM](https://docs.openssl.org/4.0/man3/X509_VERIFY_PARAM_set_flags/)
+  分别设置两种校验。空名称和包含 NUL 的名称在连接前即被拒绝。
 - **信任库发现**（`src/system_trust_store.{h,cpp}`）：按**运行主机**的 CA 布局
   定位信任锚——PEM 包（Debian/Ubuntu/Arch 的 `/etc/ssl/certs/ca-certificates.crt`、
   Fedora/RHEL 的 `/etc/pki/...`、openSUSE/Alpine/BSD 的 `/etc/ssl/*.pem`、
   macOS 的 `/etc/ssl/cert.pem`）、hashed 目录（仅在确实含 `c_rehash` 条目时
   计入）、平台 store（Windows `org.openssl.winstore://` 系统 ROOT 库）；
+  解析 PEM 时用 [X509_STORE_get1_all_certs](https://docs.openssl.org/3.0/man3/X509_STORE_get0_param/)
+  取得独立的证书列表，缓存中的锚点共享列表的生命周期。
   `SSL_CERT_FILE` / `SSL_CERT_DIR` 按 OpenSSL 语义**替换**平台默认。一个锚点
   都没有时**失败关闭**并给出可操作报错（安装 `ca-certificates` 或设置
   `SSL_CERT_FILE`），绝不拿空信任库去校验。**不用**

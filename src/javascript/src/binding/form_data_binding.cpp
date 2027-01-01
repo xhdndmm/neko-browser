@@ -159,7 +159,7 @@ void InstallFormDataGlobal(JSContext* ctx, JSValue global)
   JSRuntime* runtime = JS_GetRuntime(ctx);
   {
     std::lock_guard<std::mutex> lock(g_form_data_class_mutex);
-    JS_NewClassID(runtime, &g_form_data_class_id);
+    EnsureNativeClassId(runtime, g_form_data_class_id);
     // A reused JSRuntime address must not skip registration (see
     // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
     if (!JS_IsRegisteredClass(runtime, g_form_data_class_id)) {

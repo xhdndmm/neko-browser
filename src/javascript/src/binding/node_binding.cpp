@@ -15,147 +15,6 @@
 
 namespace neko::javascript {
 
-namespace {
-
-// Inserts |owned| before |reference| (or appends when reference is null),
-// applying DOM DocumentFragment semantics: a fragment's children are inserted
-// instead of the fragment itself.  The emptied fragment is then retained by
-// the binder instead of the DOM's AppendChild/InsertBefore freeing it — a
-// consumed fragment can still be held by JS and can be the root of a live
-// childNodes/children collection, so it must not be destroyed (freed roots
-// would leave live collections and node wrappers dangling).
-//
-// |added| collects the nodes actually inserted (the fragment's children for a
-// fragment, otherwise the node itself) for mutation-record reporting.
-void InsertNodeWithFragmentSemantics(Impl& impl,
-                                     dom::Node* parent,
-                                     std::unique_ptr<dom::Node> owned,
-                                     dom::Node* reference,
-                                     std::vector<dom::Node*>& added)
-{
-  if (owned->node_type() == dom::NodeType::kDocumentFragment) {
-    dom::Node* fragment = owned.get();
-    while (fragment->first_child() != nullptr) {
-      dom::Node* child = fragment->first_child();
-      std::unique_ptr<dom::Node> detached = fragment->RemoveChild(child);
-      added.push_back(child);
-      if (reference != nullptr) {
-        parent->InsertBefore(std::move(detached), reference);
-      } else {
-        parent->AppendChild(std::move(detached));
-      }
-    }
-    // Keep the (now empty) fragment alive under binder ownership.  Live
-    // collections rooted at the fragment see its children move out: the
-    // caller refreshes the insertion parent, the source needs its own pass.
-    impl.MarkDomDirty(fragment);
-    impl.TakeOwnership(fragment, std::move(owned));
-    return;
-  }
-  dom::Node* previous_parent = owned->parent();
-  added.push_back(owned.get());
-  if (reference != nullptr) {
-    parent->InsertBefore(std::move(owned), reference);
-  } else {
-    parent->AppendChild(std::move(owned));
-  }
-  if (previous_parent != nullptr && previous_parent != parent) {
-    // A live collection rooted at the node's old parent sees it leave.
-    impl.MarkDomDirty(previous_parent);
-  }
-}
-
-// Handles a DocumentFragment the binder does NOT own: HTMLTemplateElement's
-// contents fragment is kept alive by its template element (unique_ptr inside
-// the DOM object), so ReleaseOwned() cannot adopt it.  Browsers happily
-// insert such a fragment — inserting template.content is Vue's standard
-// hydration path (insertStaticContent does parent.insertBefore(container
-// .content, anchor)) — moving its children out and leaving the (now empty)
-// fragment in place, owned by whoever owns it today.
-//
-// Returns false when |child| is not a fragment (the caller then reports the
-// real ownership error).
-bool InsertBorrowedFragment(Impl& impl,
-                            dom::Node* parent,
-                            dom::Node* child,
-                            dom::Node* reference,
-                            std::vector<dom::Node*>& added)
-{
-  if (child->node_type() != dom::NodeType::kDocumentFragment) {
-    return false;
-  }
-  while (child->first_child() != nullptr) {
-    dom::Node* moving = child->first_child();
-    std::unique_ptr<dom::Node> detached = child->RemoveChild(moving);
-    added.push_back(moving);
-    if (reference != nullptr) {
-      parent->InsertBefore(std::move(detached), reference);
-    } else {
-      parent->AppendChild(std::move(detached));
-    }
-  }
-  // Live collections rooted at the fragment see its children move out.
-  impl.MarkDomDirty(child);
-  return true;
-}
-
-} // namespace
-
-// Shared insertion core: see binding_internal.h.  The ancestor check is part of
-// the spec's "ensure pre-insertion validity" and used to be missing from
-// insertBefore: inserting an ancestor into its own descendant left the tree
-// cyclic, which no later traversal survives.
-JSValue InsertNodeChecked(JSContext* ctx,
-                          Impl* impl,
-                          dom::Node* parent,
-                          dom::Node* child,
-                          dom::Node* reference,
-                          const char* operation)
-{
-  const std::string where(operation);
-  if (child == parent) {
-    return ThrowDomException(
-        ctx, "HierarchyRequestError", where + ": cannot insert a node into itself");
-  }
-  if (child->node_type() == dom::NodeType::kDocument) {
-    return ThrowDomException(
-        ctx, "HierarchyRequestError", where + ": cannot insert a Document node");
-  }
-  if (IsAncestorOf(child, parent)) {
-    return ThrowDomException(ctx, "HierarchyRequestError", where + ": cannot insert an ancestor");
-  }
-  if (parent->WouldExceedMaximumTreeDepth(*child)) {
-    return ThrowDomException(ctx, "HierarchyRequestError", where + ": maximum tree depth exceeded");
-  }
-  if (child->parent() != nullptr) {
-    dom::Node* previous_parent = child->parent();
-    std::unique_ptr<dom::Node> removed = previous_parent->RemoveChild(child);
-    impl->TakeOwnership(child, std::move(removed));
-    // A live collection rooted at the previous parent sees the node leave.
-    impl->MarkDomDirty(previous_parent);
-  }
-  std::unique_ptr<dom::Node> owned = impl->ReleaseOwned(child);
-  if (owned == nullptr) {
-    std::vector<dom::Node*> added;
-    if (InsertBorrowedFragment(*impl, parent, child, reference, added)) {
-      impl->RecordChildListMutation(parent, added, {});
-      impl->MarkDomDirty(parent);
-      // A newly connected <script> (or a subtree containing one) is prepared
-      // now; detached insertions are skipped until their tree is connected.
-      impl->PrepareConnectedScripts(added);
-      return impl->WrapNode(child);
-    }
-    return JS_ThrowTypeError(ctx, "insertion: internal ownership error");
-  }
-  std::vector<dom::Node*> added;
-  InsertNodeWithFragmentSemantics(*impl, parent, std::move(owned), reference, added);
-  impl->RecordChildListMutation(parent, added, {});
-  impl->MarkDomDirty(parent);
-  // WHATWG HTML §4.12.1: prepare dynamically inserted scripts once connected.
-  impl->PrepareConnectedScripts(added);
-  return impl->WrapNode(child);
-}
-
 JSValue NodeAppendChild(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
   Impl* impl = ImplFor(ctx, this_val);
@@ -166,179 +25,42 @@ JSValue NodeAppendChild(JSContext* ctx, JSValueConst this_val, int argc, JSValue
   if (argc < 1) {
     return JS_ThrowTypeError(ctx, "appendChild requires one argument");
   }
-  dom::Node* child = UnwrapNode(ctx, argv[0]);
+  dom::Node* child = UnwrapNodeArgument(ctx, argv[0]);
   if (child == nullptr) {
     return JS_ThrowTypeError(ctx, "appendChild: argument is not a node");
   }
   return InsertNodeChecked(ctx, impl, parent, child, nullptr, "appendChild");
 }
 
-// DOM Node.append(...children): appends each argument as the last child, in
-// order.  Node arguments go through the same validated/adopting path as
-// appendChild; string arguments are not converted to text nodes yet
-// (documented limitation) and are skipped.
+// ParentNode and ChildNode share the conversion and adoption algorithm.
 JSValue NodeAppend(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
-  Impl* impl = ImplFor(ctx, this_val);
-  dom::Node* parent = UnwrapNode(ctx, this_val);
-  if (impl == nullptr || parent == nullptr) {
-    return JS_ThrowTypeError(ctx, "append: detached node");
-  }
-  for (int i = 0; i < argc; ++i) {
-    if (UnwrapNode(ctx, argv[i]) == nullptr) {
-      continue; // non-node argument (string): not supported, skip
-    }
-    JSValue result = NodeAppendChild(ctx, this_val, 1, &argv[i]);
-    if (JS_IsException(result)) {
-      return result;
-    }
-    JS_FreeValue(ctx, result);
-  }
-  impl->MarkDomDirty(parent);
-  return JS_UNDEFINED;
+  return InsertVariadic(ctx, this_val, argc, argv, InsertionMethod::kAppend);
 }
 
-// DOM Node.replaceChildren(...children): removes every current child, then
-// appends the given children (none when called with no arguments).  Removed
-// nodes stay alive in the binder's registry, so JS references remain valid.
 JSValue NodeReplaceChildren(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
-  Impl* impl = ImplFor(ctx, this_val);
-  dom::Node* node = UnwrapNode(ctx, this_val);
-  if (impl == nullptr || node == nullptr) {
-    return JS_ThrowTypeError(ctx, "replaceChildren: detached node");
-  }
-  while (node->first_child() != nullptr) {
-    dom::Node* child = node->first_child();
-    std::unique_ptr<dom::Node> removed = node->RemoveChild(child);
-    impl->TakeOwnership(child, std::move(removed));
-  }
-  if (argc > 0) {
-    JSValue result = NodeAppend(ctx, this_val, argc, argv);
-    if (JS_IsException(result)) {
-      return result;
-    }
-    JS_FreeValue(ctx, result);
-  }
-  impl->MarkDomDirty(node);
-  return JS_UNDEFINED;
+  return InsertVariadic(ctx, this_val, argc, argv, InsertionMethod::kReplaceChildren);
 }
 
-// DOM ParentNode.prepend(...nodes): inserts each argument before the node's
-// current first child, in argument order.  Node arguments only, like append (a
-// string argument is skipped: text conversion is a documented limitation).
 JSValue NodePrepend(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
-  Impl* impl = ImplFor(ctx, this_val);
-  dom::Node* parent = UnwrapNode(ctx, this_val);
-  if (impl == nullptr || parent == nullptr) {
-    return JS_ThrowTypeError(ctx, "prepend: detached node");
-  }
-  // The original first child stays the anchor: inserting every argument before
-  // it yields argument order followed by the previous content.
-  dom::Node* anchor = parent->first_child();
-  for (int i = 0; i < argc; ++i) {
-    dom::Node* child = UnwrapNode(ctx, argv[i]);
-    if (child == nullptr) {
-      continue; // string argument: documented limitation
-    }
-    JSValue result = InsertNodeChecked(ctx, impl, parent, child, anchor, "prepend");
-    if (JS_IsException(result)) {
-      return result;
-    }
-    JS_FreeValue(ctx, result);
-  }
-  impl->MarkDomDirty(parent);
-  return JS_UNDEFINED;
+  return InsertVariadic(ctx, this_val, argc, argv, InsertionMethod::kPrepend);
 }
 
-// DOM ChildNode.before(...nodes): inserts each argument before this node.
 JSValue NodeBefore(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
-  Impl* impl = ImplFor(ctx, this_val);
-  dom::Node* node = UnwrapNode(ctx, this_val);
-  if (impl == nullptr || node == nullptr) {
-    return JS_ThrowTypeError(ctx, "before: detached node");
-  }
-  dom::Node* parent = node->parent();
-  if (parent == nullptr) {
-    return JS_UNDEFINED; // no parent: nothing to do
-  }
-  for (int i = 0; i < argc; ++i) {
-    dom::Node* child = UnwrapNode(ctx, argv[i]);
-    if (child == nullptr || child == node) {
-      continue; // string argument, or this node: nothing to do
-    }
-    JSValue result = InsertNodeChecked(ctx, impl, parent, child, node, "before");
-    if (JS_IsException(result)) {
-      return result;
-    }
-    JS_FreeValue(ctx, result);
-  }
-  impl->MarkDomDirty(parent);
-  return JS_UNDEFINED;
+  return InsertVariadic(ctx, this_val, argc, argv, InsertionMethod::kBefore);
 }
 
-// DOM ChildNode.after(...nodes): inserts each argument after this node.
 JSValue NodeAfter(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
-  Impl* impl = ImplFor(ctx, this_val);
-  dom::Node* node = UnwrapNode(ctx, this_val);
-  if (impl == nullptr || node == nullptr) {
-    return JS_ThrowTypeError(ctx, "after: detached node");
-  }
-  dom::Node* parent = node->parent();
-  if (parent == nullptr) {
-    return JS_UNDEFINED;
-  }
-  // The original next sibling is the anchor, so several arguments keep their
-  // order (and nullptr appends when this node is the last child).
-  dom::Node* anchor = SiblingOf(node, +1);
-  for (int i = 0; i < argc; ++i) {
-    dom::Node* child = UnwrapNode(ctx, argv[i]);
-    if (child == nullptr || child == node) {
-      continue;
-    }
-    JSValue result = InsertNodeChecked(ctx, impl, parent, child, anchor, "after");
-    if (JS_IsException(result)) {
-      return result;
-    }
-    JS_FreeValue(ctx, result);
-  }
-  impl->MarkDomDirty(parent);
-  return JS_UNDEFINED;
+  return InsertVariadic(ctx, this_val, argc, argv, InsertionMethod::kAfter);
 }
 
-// DOM ChildNode.replaceWith(...nodes): inserts the arguments where this node is,
-// then removes it.
 JSValue NodeReplaceWith(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
-  Impl* impl = ImplFor(ctx, this_val);
-  dom::Node* node = UnwrapNode(ctx, this_val);
-  if (impl == nullptr || node == nullptr) {
-    return JS_ThrowTypeError(ctx, "replaceWith: detached node");
-  }
-  dom::Node* parent = node->parent();
-  if (parent == nullptr) {
-    return JS_UNDEFINED;
-  }
-  for (int i = 0; i < argc; ++i) {
-    dom::Node* child = UnwrapNode(ctx, argv[i]);
-    if (child == nullptr || child == node) {
-      continue; // string argument, or this node (replacing with itself)
-    }
-    JSValue result = InsertNodeChecked(ctx, impl, parent, child, node, "replaceWith");
-    if (JS_IsException(result)) {
-      return result;
-    }
-    JS_FreeValue(ctx, result);
-  }
-  // Remove this node last: the arguments above used it as the insertion anchor.
-  std::unique_ptr<dom::Node> removed = parent->RemoveChild(node);
-  impl->TakeOwnership(node, std::move(removed));
-  impl->RecordChildListMutation(parent, {}, {node});
-  impl->MarkDomDirty(parent);
-  return JS_UNDEFINED;
+  return InsertVariadic(ctx, this_val, argc, argv, InsertionMethod::kReplaceWith);
 }
 
 JSValue NodeInsertBefore(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
@@ -348,17 +70,16 @@ JSValue NodeInsertBefore(JSContext* ctx, JSValueConst this_val, int argc, JSValu
   if (impl == nullptr || parent == nullptr) {
     return JS_ThrowTypeError(ctx, "insertBefore: detached node");
   }
-  if (argc < 1) {
-    return JS_ThrowTypeError(ctx, "insertBefore requires at least one argument");
+  if (argc < 2) {
+    return JS_ThrowTypeError(ctx, "insertBefore requires a node and a reference");
   }
-  dom::Node* child = UnwrapNode(ctx, argv[0]);
+  dom::Node* child = UnwrapNodeArgument(ctx, argv[0]);
   if (child == nullptr) {
     return JS_ThrowTypeError(ctx, "insertBefore: argument is not a node");
   }
-  dom::Node* reference = argc >= 2 ? UnwrapNode(ctx, argv[1]) : nullptr;
-  if (reference != nullptr && reference->parent() != parent) {
-    return ThrowDomException(
-        ctx, "NotFoundError", "insertBefore: reference is not a child of this node");
+  dom::Node* reference = UnwrapNodeArgument(ctx, argv[1]);
+  if (reference == nullptr && !JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1])) {
+    return JS_ThrowTypeError(ctx, "insertBefore: reference must be a node or null");
   }
   return InsertNodeChecked(ctx, impl, parent, child, reference, "insertBefore");
 }
@@ -373,14 +94,14 @@ JSValue NodeRemoveChild(JSContext* ctx, JSValueConst this_val, int argc, JSValue
   if (argc < 1) {
     return JS_ThrowTypeError(ctx, "removeChild requires one argument");
   }
-  dom::Node* child = UnwrapNode(ctx, argv[0]);
-  if (child == nullptr || child->parent() != parent) {
+  dom::Node* child = UnwrapNodeArgument(ctx, argv[0]);
+  if (child == nullptr)
+    return JS_ThrowTypeError(ctx, "removeChild: argument is not a node");
+  if (child->parent() != parent) {
     return ThrowDomException(
         ctx, "NotFoundError", "removeChild: argument is not a child of this node");
   }
-  std::unique_ptr<dom::Node> removed = parent->RemoveChild(child);
-  impl->TakeOwnership(child, std::move(removed));
-  impl->RecordChildListMutation(parent, {}, {child});
+  impl->TakeOwnership(child, impl->DetachChild(*child));
   impl->MarkDomDirty(parent);
   return impl->WrapNode(child);
 }
@@ -602,32 +323,19 @@ JSValue NodeSetTextContent(JSContext* ctx, JSValueConst this_val, JSValueConst v
   if (impl == nullptr || node == nullptr) {
     return JS_ThrowTypeError(ctx, "detached node");
   }
-  bool ok = false;
-  const std::string text = ArgString(ctx, value, &ok);
+  if (node->NodeValue() != nullptr) {
+    return CharacterDataSetData(ctx, this_val, value);
+  }
+  if (node->node_type() == dom::NodeType::kDocument ||
+      node->node_type() == dom::NodeType::kDocumentType)
+    return JS_UNDEFINED;
+  bool ok = true;
+  const std::string text = JS_IsNull(value) ? std::string() : ArgString(ctx, value, &ok);
   if (!ok) {
     return JS_EXCEPTION;
   }
-  // Per DOM spec, setting textContent on a Text or Comment node replaces its
-  // data; it must not create child nodes (which a Text/Comment cannot have).
-  if (node->node_type() == dom::NodeType::kText) {
-    static_cast<dom::Text*>(node)->SetData(text);
-    impl->MarkDomDirty(node);
-    return JS_UNDEFINED;
-  }
-  if (node->node_type() == dom::NodeType::kComment) {
-    static_cast<dom::Comment*>(node)->SetData(text);
-    impl->MarkDomDirty(node);
-    return JS_UNDEFINED;
-  }
-  while (node->first_child() != nullptr) {
-    std::unique_ptr<dom::Node> removed = node->RemoveChild(node->first_child());
-    impl->TakeOwnership(removed.get(), std::move(removed));
-  }
-  if (!text.empty()) {
-    node->AppendChild(std::make_unique<dom::Text>(text));
-  }
-  impl->MarkDomDirty(node);
-  return JS_UNDEFINED;
+  return InsertFreshContent(
+      *impl, node, text.empty() ? nullptr : std::make_unique<dom::Text>(text), nullptr, true);
 }
 
 JSValue NodeGetNodeValue(JSContext* ctx, JSValueConst this_val)
@@ -649,18 +357,7 @@ JSValue NodeSetNodeValue(JSContext* ctx, JSValueConst this_val, JSValueConst val
   if (node == nullptr) {
     return JS_ThrowTypeError(ctx, "detached node");
   }
-  bool ok = false;
-  const std::string text = ArgString(ctx, value, &ok);
-  if (!ok) {
-    return JS_EXCEPTION;
-  }
-  if (node->node_type() == dom::NodeType::kText) {
-    static_cast<dom::Text*>(node)->SetData(text);
-  } else if (node->node_type() == dom::NodeType::kComment) {
-    static_cast<dom::Comment*>(node)->SetData(text);
-  }
-  ImplFor(ctx, this_val)->MarkDomDirty(node);
-  return JS_UNDEFINED;
+  return node->NodeValue() == nullptr ? JS_UNDEFINED : CharacterDataSetData(ctx, this_val, value);
 }
 
 // CharacterData.data getter/setter (DOM spec §4.7): only Text and Comment
@@ -685,11 +382,11 @@ JSValue CharacterDataSetData(JSContext* ctx, JSValueConst this_val, JSValueConst
   if (node == nullptr) {
     return JS_ThrowTypeError(ctx, "detached node");
   }
-  bool ok = false;
-  const std::string text = ArgString(ctx, value, &ok);
-  if (!ok) {
+  bool ok = true;
+  const std::string text = JS_IsNull(value) ? std::string() : ArgString(ctx, value, &ok);
+  if (!ok)
     return JS_EXCEPTION;
-  }
+  ImplFor(ctx, this_val)->RecordCharacterDataMutation(node);
   if (node->node_type() == dom::NodeType::kText) {
     static_cast<dom::Text*>(node)->SetData(text);
   } else if (node->node_type() == dom::NodeType::kComment) {
@@ -786,37 +483,13 @@ JSValue NodeGetBaseURI(JSContext* ctx, JSValueConst this_val)
 // Returns the sibling at |offset| (+1 next, -1 previous), or nullptr.
 dom::Node* SiblingOf(dom::Node* node, int offset)
 {
-  if (node == nullptr || node->parent() == nullptr) {
+  if (node == nullptr || node->parent() == nullptr)
     return nullptr;
-  }
   dom::Node* parent = node->parent();
-  for (dom::Node* child : parent->ChildNodes()) {
-    if (child == node) {
-      // Walk from the located child.
-      dom::Node* current = node;
-      while (offset > 0) {
-        bool found = false;
-        for (dom::Node* n : parent->ChildNodes()) {
-          if (found) {
-            return n;
-          }
-          if (n == current) {
-            found = true;
-          }
-        }
-        return nullptr; // no more siblings
-      }
-      while (offset < 0) {
-        dom::Node* prev = nullptr;
-        for (dom::Node* n : parent->ChildNodes()) {
-          if (n == current) {
-            return prev;
-          }
-          prev = n;
-        }
-        return nullptr;
-      }
-      return current;
+  for (std::size_t i = 0; i < parent->child_count(); ++i) {
+    if (parent->child_at(i) == node) {
+      const auto target = static_cast<std::ptrdiff_t>(i) + offset;
+      return target < 0 ? nullptr : parent->child_at(static_cast<std::size_t>(target));
     }
   }
   return nullptr;
@@ -863,24 +536,99 @@ JSValue NodeGetOwnerDocument(JSContext* ctx, JSValueConst this_val)
   if (node->node_type() == dom::NodeType::kDocument) {
     return JS_NULL;
   }
-  return impl->WrapNode(&impl->document);
+  dom::Node* root = RangeRootNode(node);
+  return impl->WrapNode(root->node_type() == dom::NodeType::kDocument ? root : &impl->document);
 }
 
 JSValue NodeGetIsConnected(JSContext* ctx, JSValueConst this_val)
 {
-  Impl* impl = ImplFor(ctx, this_val);
-  dom::Node* node = UnwrapNode(ctx, this_val);
-  if (impl == nullptr || node == nullptr) {
-    return JS_ThrowTypeError(ctx, "detached node");
+  auto* node = UnwrapNodeArgument(ctx, this_val);
+  if (!node)
+    return JS_ThrowTypeError(ctx, "isConnected requires a node");
+  return JS_NewBool(ctx, RangeRootNode(node)->node_type() == dom::NodeType::kDocument);
+}
+
+JSValue NodeGetRootNode(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+{
+  auto* impl = ImplFor(ctx, this_val);
+  auto* node = UnwrapNodeArgument(ctx, this_val);
+  if (!impl || !node)
+    return JS_ThrowTypeError(ctx, "getRootNode requires a node");
+  if (argc && !JS_IsNull(argv[0]) && !JS_IsUndefined(argv[0])) {
+    if (!JS_IsObject(argv[0]))
+      return JS_ThrowTypeError(ctx, "getRootNode options must be a dictionary");
+    // Web IDL converts the dictionary first. Its getter can move the node.
+    JSValue composed = JS_GetPropertyStr(ctx, argv[0], "composed");
+    if (JS_IsException(composed))
+      return JS_EXCEPTION;
+    JS_FreeValue(ctx, composed);
   }
-  bool connected = false;
-  for (dom::Node* p = node; p != nullptr; p = p->parent()) {
-    if (p == &impl->document) {
-      connected = true;
-      break;
-    }
+  // Without shadow roots the composed and ordinary roots coincide. A
+  // template's content is an ordinary fragment even for composed traversal.
+  return impl->WrapNode(RangeRootNode(node));
+}
+
+namespace {
+
+JSValue CompareNodes(JSContext* ctx, JSValueConst receiver, int argc, JSValueConst* argv, bool deep)
+{
+  auto* node = UnwrapNodeArgument(ctx, receiver);
+  if (!node || argc < 1)
+    return JS_ThrowTypeError(ctx, "node comparison needs a node and an argument");
+  if (JS_IsNull(argv[0]) || JS_IsUndefined(argv[0]))
+    return JS_FALSE;
+  auto* other = UnwrapNodeArgument(ctx, argv[0]);
+  if (!other)
+    return JS_ThrowTypeError(ctx, "expected a node or null");
+  return JS_NewBool(ctx, deep ? node->IsEqualNode(*other) : node == other);
+}
+
+enum Position : int
+{
+  kDisconnected = 1,
+  kPreceding = 2,
+  kFollowing = 4,
+  kContains = 8,
+  kContainedBy = 16,
+  kImplementationSpecific = 32
+};
+
+} // namespace
+
+JSValue NodeIsSameNode(JSContext* ctx, JSValueConst receiver, int argc, JSValueConst* argv)
+{
+  return CompareNodes(ctx, receiver, argc, argv, false);
+}
+
+JSValue NodeIsEqualNode(JSContext* ctx, JSValueConst receiver, int argc, JSValueConst* argv)
+{
+  return CompareNodes(ctx, receiver, argc, argv, true);
+}
+
+JSValue
+NodeCompareDocumentPosition(JSContext* ctx, JSValueConst receiver, int argc, JSValueConst* argv)
+{
+  auto* impl = ImplFor(ctx, receiver);
+  auto* a = UnwrapNodeArgument(ctx, receiver);
+  auto* b = argc > 0 ? UnwrapNodeArgument(ctx, argv[0]) : nullptr;
+  if (!impl || !a || !b)
+    return JS_ThrowTypeError(ctx, "compareDocumentPosition requires nodes");
+  if (a == b)
+    return JS_NewInt32(ctx, 0);
+  auto* left = RangeRootNode(a);
+  auto* right = RangeRootNode(b);
+  if (left != right) {
+    auto& order = impl->root_order;
+    const auto first = order.try_emplace(left, order.size()).first->second;
+    const auto second = order.try_emplace(right, order.size()).first->second;
+    return JS_NewInt32(
+        ctx, kDisconnected | kImplementationSpecific | (first < second ? kFollowing : kPreceding));
   }
-  return JS_NewBool(ctx, connected);
+  if (IsAncestorOf(a, b))
+    return JS_NewInt32(ctx, kFollowing | kContainedBy);
+  if (IsAncestorOf(b, a))
+    return JS_NewInt32(ctx, kPreceding | kContains);
+  return JS_NewInt32(ctx, CompareRangeBoundaryPoints(a, 0, b, 0) < 0 ? kFollowing : kPreceding);
 }
 
 JSValue NodeContains(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
@@ -912,38 +660,13 @@ JSValue NodeReplaceChild(JSContext* ctx, JSValueConst this_val, int argc, JSValu
   if (argc < 2) {
     return JS_ThrowTypeError(ctx, "replaceChild requires (newChild, oldChild)");
   }
-  dom::Node* new_child = UnwrapNode(ctx, argv[0]);
-  dom::Node* old_child = UnwrapNode(ctx, argv[1]);
+  dom::Node* new_child = UnwrapNodeArgument(ctx, argv[0]);
+  dom::Node* old_child = UnwrapNodeArgument(ctx, argv[1]);
   if (new_child == nullptr || old_child == nullptr) {
     return JS_ThrowTypeError(ctx, "replaceChild: arguments are not nodes");
   }
-  if (old_child->parent() != parent) {
-    return ThrowDomException(
-        ctx, "NotFoundError", "replaceChild: oldChild is not a child of this node");
-  }
-  if (new_child == parent || new_child->node_type() == dom::NodeType::kDocument ||
-      IsAncestorOf(new_child, parent)) {
-    return ThrowDomException(ctx, "HierarchyRequestError", "replaceChild: invalid newChild");
-  }
-  // Insert the new child before the old one, then remove the old one.
-  if (new_child->parent() != nullptr) {
-    std::unique_ptr<dom::Node> removed = new_child->parent()->RemoveChild(new_child);
-    impl->TakeOwnership(new_child, std::move(removed));
-  }
-  std::unique_ptr<dom::Node> owned = impl->ReleaseOwned(new_child);
-  if (owned == nullptr) {
-    return JS_ThrowTypeError(ctx, "replaceChild: internal ownership error");
-  }
-  std::vector<dom::Node*> added;
-  InsertNodeWithFragmentSemantics(*impl, parent, std::move(owned), old_child, added);
-  std::unique_ptr<dom::Node> removed_old = parent->RemoveChild(old_child);
-  impl->TakeOwnership(old_child, std::move(removed_old));
-  impl->RecordChildListMutation(parent, added, {old_child});
-  impl->MarkDomDirty(parent);
-  // replaceChild is one of the DOM insertion APIs that prepares a newly
-  // connected <script> (HTML §4.12.1), like appendChild/insertBefore.
-  impl->PrepareConnectedScripts(added);
-  return impl->WrapNode(new_child);
+  return InsertNodeChecked(
+      ctx, impl, parent, new_child, SiblingOf(old_child, 1), "replaceChild", old_child);
 }
 
 JSValue NodeNormalize(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
@@ -1005,8 +728,33 @@ JSValue NodeNormalize(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSVal
 
 void DefineNodePrototype(JSContext* ctx, Impl& impl)
 {
-
   DefineGeneratedNodeBindingNodeProto(ctx, impl);
+  static constexpr std::pair<const char*, int> constants[] = {
+      {"ELEMENT_NODE", 1},
+      {"ATTRIBUTE_NODE", 2},
+      {"TEXT_NODE", 3},
+      {"CDATA_SECTION_NODE", 4},
+      {"ENTITY_REFERENCE_NODE", 5},
+      {"ENTITY_NODE", 6},
+      {"PROCESSING_INSTRUCTION_NODE", 7},
+      {"COMMENT_NODE", 8},
+      {"DOCUMENT_NODE", 9},
+      {"DOCUMENT_TYPE_NODE", 10},
+      {"DOCUMENT_FRAGMENT_NODE", 11},
+      {"NOTATION_NODE", 12},
+      {"DOCUMENT_POSITION_DISCONNECTED", kDisconnected},
+      {"DOCUMENT_POSITION_PRECEDING", kPreceding},
+      {"DOCUMENT_POSITION_FOLLOWING", kFollowing},
+      {"DOCUMENT_POSITION_CONTAINS", kContains},
+      {"DOCUMENT_POSITION_CONTAINED_BY", kContainedBy},
+      {"DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC", kImplementationSpecific}};
+  JSValue ctor = JS_GetPropertyStr(ctx, impl.node_proto, "constructor");
+  for (const auto& [name, value] : constants) {
+    JS_DefinePropertyValueStr(ctx, ctor, name, JS_NewInt32(ctx, value), JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValueStr(
+        ctx, impl.node_proto, name, JS_NewInt32(ctx, value), JS_PROP_ENUMERABLE);
+  }
+  JS_FreeValue(ctx, ctor);
 }
 
 JSValue NodeListItem(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)

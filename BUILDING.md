@@ -53,12 +53,17 @@ cmake --workflow --preset debug
 | Preset | 构建类型 | 说明 |
 | --- | --- | --- |
 | `debug` | Debug | 快速、无优化、断言全开 |
-| `release` | Release | 优化 + LTO |
+| `release` | Release | 优化 + LTO，仅浏览器 CLI 和可选 GUI |
 | `relwithdebinfo` | RelWithDebInfo | 优化 + 调试信息 |
 | `asan` | RelWithDebInfo | AddressSanitizer + UBSan |
 | `ubsan` | RelWithDebInfo | 仅 UBSan |
 | `tsan` | RelWithDebInfo | ThreadSanitizer |
 | `coverage` | Debug | gcov 覆盖率插桩 |
+
+`cmake --workflow --preset release` 只配置和构建浏览器。该预设关闭
+`NEKO_BUILD_TESTS`，不拉取 GoogleTest。默认目标只构建 CLI（兼作子进程入口）、
+开启 `NEKO_BUILD_UI` 时的 GUI 和两者所需的依赖。需要执行测试时，
+使用 `cmake --workflow --preset debug` 或带优化的 `relwithdebinfo` 配置与构建预设。
 
 ## 多线程编译
 
@@ -84,7 +89,7 @@ cmake --preset debug -DNEKO_BUILD_TESTS=OFF         # 跳过测试
 
 | 选项 | 默认 | 说明 |
 | --- | --- | --- |
-| `NEKO_BUILD_TESTS` | ON | 构建单元测试（拉取 GoogleTest） |
+| `NEKO_BUILD_TESTS` | ON（`release` 预设为 OFF） | 构建单元测试（拉取 GoogleTest） |
 | `NEKO_WARNINGS_AS_ERRORS` | OFF | 警告提升为错误 |
 | `NEKO_ENABLE_LTO` | OFF | 链接期优化 |
 | `NEKO_ENABLE_COVERAGE` | OFF | 覆盖率插桩（`--coverage`） |
@@ -105,6 +110,12 @@ CC=clang CXX=clang++ cmake --preset debug
 - **GoogleTest**（单元测试）：FetchContent 从 GitHub 拉取，固定版本与 SHA256。
 - **QuickJS / quickjs-ng**（JavaScript runtime）：FetchContent 从 GitHub 拉取
   `v0.16.1` tarball，固定 SHA256；配置时自动下载。
+  MSVC Debug 下，未优化的解释器在遍历 65 个节点时就会耗尽 QuickJS 的 1 MiB
+  栈预算，因此 `qjs` 使用 [`/O1`](https://learn.microsoft.com/en-us/cpp/build/reference/o1-o2-minimize-size-maximize-speed)
+  并保留调试符号及 Debug CRT。[`/RTC` 与优化不兼容](https://learn.microsoft.com/en-us/cpp/build/reference/rtc-run-time-error-checks)，
+  因此在 QuickJS 子目录内移除 CMake 旧版默认的 `/RTC1`，新版
+  [CMP0184](https://cmake.org/cmake/help/latest/policy/CMP0184.html) 下单独设置 `qjs`
+  的运行时检查属性。浏览器和测试代码保留原有 Debug 选项。脚本栈上限不变。
 - **系统包**：zlib、libjpeg、libwebp、libavif（图像解码）、FreeType（字体光栅化）、
   OpenSSL（HTTPS/TLS）、FFmpeg（视频解码，`neko::media` 使用，必需）、
   Qt6 Widgets（GUI，可选；`NEKO_BUILD_UI=OFF` 可跳过）。
@@ -113,7 +124,7 @@ CC=clang CXX=clang++ cmake --preset debug
     （Qt 只需 `qtbase`：GUI 只用 Qt6 Widgets。不要装聚合包 `qt`——它会拖入
     qtsvg/qtvirtualkeyboard/qtwebengine 等模块，macOS 发布打包时 macdeployqt
     会部署这些模块的插件却解析不到其 framework，见 ADR 0019。）
-  - Windows（vcpkg）：`vcpkg install zlib libjpeg-turbo 'libavif[dav1d]' libwebp freetype openssl ffmpeg`，配置时传入
+  - Windows（vcpkg）：`vcpkg install zlib libjpeg-turbo 'libyuv[jpeg]' 'libavif[dav1d]' libwebp freetype openssl ffmpeg`，配置时传入
     `-DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake`。
     libavif 自身不含 AV1 解码器且 vcpkg 端口没有默认特性，**必须显式选择
     `dav1d`（或 `aom`）**，否则 AVIF 解码在运行期失败（见
@@ -145,12 +156,13 @@ CC=clang CXX=clang++ cmake --preset debug
 **Windows（除 Qt / FFmpeg 外全部静态链接）**
 
 ```powershell
-vcpkg install zlib libjpeg-turbo libwebp freetype openssl 'libavif[dav1d]' --triplet x64-windows-static-md
+vcpkg install zlib libjpeg-turbo libwebp freetype openssl 'libyuv[jpeg]' 'libavif[dav1d]' --triplet x64-windows-static-md
 vcpkg install ffmpeg --triplet x64-windows
 cmake --preset release -DNEKO_WARNINGS_AS_ERRORS=ON `
   -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake `
   -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
   -DFFMPEG_ROOT=<vcpkg>/installed/x64-windows
+cmake --build --preset release
 ```
 
 - `*-windows-static-md` = 静态库 + 动态 CRT（与官方 Qt 的 /MD 一致）；

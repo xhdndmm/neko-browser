@@ -138,8 +138,8 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "error: --click takes X,Y\n");
         return 2;
       }
-      options.click_point = std::make_pair(std::stof(value->substr(0, comma)),
-                                           std::stof(value->substr(comma + 1)));
+      options.click_point =
+          std::make_pair(std::stof(value->substr(0, comma)), std::stof(value->substr(comma + 1)));
       continue;
     }
     if (arg == "--click-rounds") {
@@ -210,8 +210,8 @@ int main(int argc, char** argv)
   report.counters.connections_discarded = network.connections_discarded;
   report.counters.bytes = network.bytes;
 
-  const auto summarize = [](const neko::ui::SteadyStateResult::InteractionLatency& latency)
-      -> std::string {
+  const auto summarize =
+      [](const neko::ui::SteadyStateResult::InteractionLatency& latency) -> std::string {
     if (latency.samples.empty() && latency.missing == 0) {
       return "none";
     }

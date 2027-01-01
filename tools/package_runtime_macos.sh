@@ -115,15 +115,17 @@ macho_rpaths() {
     want && $1 == "path"            { print $2; want=0 }'
 }
 
-# The minimum OS version recorded in one Mach-O file: LC_BUILD_VERSION minos
-# on modern binaries, the legacy LC_VERSION_MIN_MACOSX version otherwise.
+# The strictest minimum OS version across all slices of a Mach-O file.
+# With universal Qt frameworks otool prints one version per architecture.
+# Use LC_BUILD_VERSION minos, or LC_VERSION_MIN_MACOSX on legacy binaries.
 # Prints nothing when neither load command exists.
 macho_min_os() {
   otool -l "$1" 2>/dev/null | awk '
     $1 == "cmd" && $2 == "LC_BUILD_VERSION"       { build=1; next }
     build && $1 == "minos"                         { print $2; build=0; next }
     $1 == "cmd" && $2 == "LC_VERSION_MIN_MACOSX"  { legacy=1; next }
-    legacy && $1 == "version"                      { print $2; legacy=0; next }'
+    legacy && $1 == "version"                      { print $2; legacy=0; next }' |
+    sort -V | tail -n 1
 }
 
 # True when version $1 <= version $2 (dotted numeric, sort -V semantics).
@@ -623,7 +625,7 @@ verify_min_os() {
     mach_o "$f" || continue
     declared="$(macho_min_os "$f")"
     [ -n "$declared" ] || continue
-    if [ -z "$highest" ] || ! version_le "$highest" "$declared"; then
+    if [ -z "$highest" ] || ! version_le "$declared" "$highest"; then
       highest="$declared"
       highest_file="$f"
     fi

@@ -112,16 +112,8 @@ int DatasetSetProperty(JSContext* ctx,
   if (!ok) {
     return 0; // exception pending
   }
-  if (value_str.empty()) {
-    el->RemoveAttribute(attr);
-  } else {
-    el->SetAttribute(attr, value_str);
-  }
-  // data-* attributes are styled through [data-x] selectors on real sites:
-  // the mutation must mark the DOM dirty like setAttribute does.  They are
-  // style-only, so the batch stays on the scoped-restyle path.
   if (w->impl != nullptr) {
-    w->impl->MarkAttrDirty(el, attr);
+    w->impl->SetReflectedAttribute(*el, attr, value_str);
   }
   return 1;
 }
@@ -165,8 +157,21 @@ int DatasetGetOwnPropertyNames(JSContext* ctx,
   return 0;
 }
 
-// Reads the 'type' of an event-like value: the opaque wrapper's type for a
-// real Event, else the JS 'type' property (for plain {type: ...} objects,
+void Impl::SetReflectedAttribute(dom::Element& element,
+                                 std::string_view name,
+                                 std::optional<std::string_view> value)
+{
+  if (!value && !element.HasAttribute(name)) {
+    return;
+  }
+  RecordAttributeMutation(&element, name);
+  if (value) {
+    element.SetAttribute(name, *value);
+  } else {
+    element.RemoveAttribute(name);
+  }
+  MarkAttrDirty(&element, name);
+}
 
 JSValue ElementGetTagName(JSContext* ctx, JSValueConst this_val)
 {
@@ -212,12 +217,7 @@ JSValue ElementSetId(JSContext* ctx, JSValueConst this_val, JSValueConst value)
   if (!ok) {
     return JS_EXCEPTION;
   }
-  if (id.empty()) {
-    element->RemoveAttribute("id");
-  } else {
-    element->SetAttribute("id", id);
-  }
-  ImplFor(ctx, this_val)->MarkDomDirty(element);
+  ImplFor(ctx, this_val)->SetReflectedAttribute(*element, "id", id);
   return JS_UNDEFINED;
 }
 
@@ -245,12 +245,7 @@ JSValue ElementSetClassName(JSContext* ctx, JSValueConst this_val, JSValueConst 
   if (!ok) {
     return JS_EXCEPTION;
   }
-  if (cls.empty()) {
-    element->RemoveAttribute("class");
-  } else {
-    element->SetAttribute("class", cls);
-  }
-  ImplFor(ctx, this_val)->MarkAttrDirty(element, "class");
+  ImplFor(ctx, this_val)->SetReflectedAttribute(*element, "class", cls);
   return JS_UNDEFINED;
 }
 
@@ -529,8 +524,7 @@ JSValue ElementRemove(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSVal
   if (impl == nullptr || node == nullptr || parent == nullptr) {
     return JS_UNDEFINED;
   }
-  std::unique_ptr<dom::Node> removed = parent->RemoveChild(node);
-  impl->TakeOwnership(node, std::move(removed));
+  impl->TakeOwnership(node, impl->DetachChild(*node));
   impl->MarkDomDirty(parent);
   return JS_UNDEFINED;
 }
@@ -639,15 +633,10 @@ JSValue ElementClick(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValu
   // Hyperlinks navigate to their resolved href.
   if ((tag == "a" || tag == "area") && impl->apis.navigate) {
     const std::optional<std::string_view> href = element->GetAttribute("href");
-    if (href.has_value() && !href->empty()) {
-      std::string resolved(*href);
-      if (impl->apis.resolve_url) {
-        const std::string from_page = impl->apis.resolve_url(resolved);
-        if (!from_page.empty()) {
-          resolved = from_page;
-        }
-      }
-      impl->apis.navigate(resolved);
+    if (href) {
+      const auto resolved = impl->ResolvePageUrl(std::string(*href));
+      if (!resolved.empty())
+        impl->apis.navigate(resolved);
     }
   }
   return JS_UNDEFINED;
@@ -898,8 +887,9 @@ void ApplyClassTokens(JSContext* ctx,
                       dom::Element& element,
                       const std::vector<std::string>& tokens)
 {
-  SetClassTokens(element, tokens);
   if (Impl* impl = ImplFor(ctx, this_val); impl != nullptr) {
+    impl->RecordAttributeMutation(&element, "class");
+    SetClassTokens(element, tokens);
     impl->MarkAttrDirty(&element, "class");
   }
 }
@@ -1190,8 +1180,9 @@ JSValue ElementSetInnerHTML(JSContext* ctx, JSValueConst this_val, JSValueConst 
   if (impl == nullptr || element == nullptr) {
     return JS_ThrowTypeError(ctx, "not an element");
   }
-  bool ok = false;
-  const std::string html = ArgString(ctx, value, &ok);
+  // innerHTML is [LegacyNullToEmptyString].
+  bool ok = true;
+  const std::string html = JS_IsNull(value) ? std::string() : ArgString(ctx, value, &ok);
   if (!ok) {
     return JS_EXCEPTION;
   }
@@ -1209,38 +1200,9 @@ JSValue ElementSetInnerHTML(JSContext* ctx, JSValueConst this_val, JSValueConst 
   // content.  Scripts in the fragment are not executed (the parser only
   // builds elements; it never runs them).
   std::unique_ptr<dom::DocumentFragment> fragment = html::Parser(html, *element).ParseFragment();
-  // Scripts created by fragment parsing never execute, wherever the parsed
-  // nodes are later moved: flag them "already started" (HTML §4.12.1) so the
-  // dynamic-insertion hook leaves them inert.
-  impl->MarkScriptsAlreadyStarted(*fragment);
-  while (target->first_child() != nullptr) {
-    std::unique_ptr<dom::Node> removed = target->RemoveChild(target->first_child());
-    impl->TakeOwnership(removed.get(), std::move(removed));
-  }
-  while (fragment->first_child() != nullptr) {
-    target->AppendChild(fragment->RemoveChild(fragment->first_child()));
-  }
-  impl->MarkDomDirty(target);
-  return JS_UNDEFINED;
+  return InsertFreshContent(*impl, target, std::move(fragment), nullptr, true);
 }
 
-// Parses |html| as a fragment with |context| as the fragment context element
-// (WHATWG HTML 13.4) and returns the parsed nodes in document order (scripts
-// are not run).
-std::vector<std::unique_ptr<dom::Node>> TakeFragmentChildren(std::string_view html,
-                                                             const dom::Element& context)
-{
-  std::unique_ptr<dom::DocumentFragment> fragment = html::Parser(html, context).ParseFragment();
-  std::vector<std::unique_ptr<dom::Node>> out;
-  while (fragment->first_child() != nullptr) {
-    out.push_back(fragment->RemoveChild(fragment->first_child()));
-  }
-  return out;
-}
-
-// Element.insertAdjacentHTML(position, html): parses the fragment and inserts
-// it relative to the element — beforebegin/afterend outside (sibling) and
-// afterbegin/beforeend inside.
 namespace {
 
 // Resolves an insertAdjacent* position to its insertion point.  Returns false
@@ -1307,17 +1269,9 @@ ElementInsertAdjacentHTML(JSContext* ctx, JSValueConst this_val, int argc, JSVal
   if (parent == nullptr) {
     return JS_UNDEFINED; // detached element: nothing to do
   }
-  std::vector<std::unique_ptr<dom::Node>> nodes = TakeFragmentChildren(html, *element);
-  // insertAdjacentHTML is fragment parsing: its <script> children must never
-  // execute, even if moved into the document later (HTML §4.12.1).
-  for (auto& node : nodes) {
-    impl->MarkScriptsAlreadyStarted(*node);
-  }
-  for (auto& node : nodes) {
-    parent->InsertBefore(std::move(node), reference);
-  }
-  impl->MarkDomDirty(element);
-  return JS_UNDEFINED;
+  const auto* context = AsElement(parent);
+  auto fragment = html::Parser(html, context ? *context : *element).ParseFragment();
+  return InsertFreshContent(*impl, parent, std::move(fragment), reference, false);
 }
 
 // Element.insertAdjacentElement(position, element): inserts an existing element
@@ -1338,7 +1292,7 @@ ElementInsertAdjacentElement(JSContext* ctx, JSValueConst this_val, int argc, JS
   if (!ok) {
     return JS_EXCEPTION;
   }
-  dom::Element* inserted = AsElement(UnwrapNode(ctx, argv[1]));
+  dom::Element* inserted = AsElement(UnwrapNodeArgument(ctx, argv[1]));
   if (inserted == nullptr) {
     return JS_ThrowTypeError(ctx, "insertAdjacentElement: argument is not an element");
   }
@@ -1383,27 +1337,15 @@ ElementInsertAdjacentText(JSContext* ctx, JSValueConst this_val, int argc, JSVal
   if (parent == nullptr) {
     return JS_UNDEFINED;
   }
-  // The new Text node goes straight into the DOM: JS gets no reference to it, so
-  // it needs no wrapper registry entry.
-  parent->InsertBefore(std::make_unique<dom::Text>(text), reference);
-  impl->MarkDomDirty(parent);
-  return JS_UNDEFINED;
+  return InsertFreshContent(*impl, parent, std::make_unique<dom::Text>(text), reference, false);
 }
 
-JSValue ElementGetStyle(JSContext* ctx, JSValueConst this_val)
+JSValue ElementHasAttributes(JSContext* ctx, JSValueConst this_val, int, JSValueConst*)
 {
-  Impl* impl = ImplFor(ctx, this_val);
-  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
-  if (impl == nullptr || element == nullptr) {
-    return JS_ThrowTypeError(ctx, "not an element");
-  }
-  // A fresh style object per access; its opaque carries the element so the
-  // style methods can read/write the element's style attribute.
-  auto* w = new NodeWrapper{impl, element};
-  JSValue style = JS_NewObjectClass(ctx, g_node_class_id);
-  JS_SetOpaque(style, w);
-  JS_SetPrototype(ctx, style, impl->style_proto);
-  return style;
+  auto* element = AsElement(UnwrapNodeArgument(ctx, this_val));
+  if (!element)
+    return JS_ThrowTypeError(ctx, "hasAttributes requires an element");
+  return JS_NewBool(ctx, !element->attributes().empty());
 }
 
 JSValue ElementGetAttribute(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
@@ -1465,6 +1407,7 @@ JSValue ElementScrollIntoView(JSContext* ctx, JSValueConst this_val, int argc, J
   if (impl == nullptr || !impl->apis.scroll_to || !impl->apis.element_geometry) {
     return JS_UNDEFINED;
   }
+  impl->EnsureLayoutForRead();
   const auto geometry = impl->apis.element_geometry(*element);
   if (geometry.has_value()) {
     impl->apis.scroll_to(0.0, static_cast<double>(geometry->y));
@@ -1496,8 +1439,8 @@ JSValue ElementSetAttribute(JSContext* ctx, JSValueConst this_val, int argc, JSV
   const std::string old_type = is_input ? html::InputTypeKeyword(*element) : std::string();
   const std::string old_value =
       is_input && name == "type" ? html::InputValue(*element) : std::string();
-  element->SetAttribute(name, value);
   impl->RecordAttributeMutation(element, name);
+  element->SetAttribute(name, value);
   // Media-loading attributes (src/srcset/...) only need the late-fetch pass;
   // style-only names take the scoped-restyle path; anything else can affect
   // geometry outside the cascade and takes the full restyle path.
@@ -1538,8 +1481,10 @@ JSValue ElementRemoveAttribute(JSContext* ctx, JSValueConst this_val, int argc, 
   const std::string old_type = is_input ? html::InputTypeKeyword(*element) : std::string();
   const std::string old_value =
       is_input && name == "type" ? html::InputValue(*element) : std::string();
-  element->RemoveAttribute(name);
+  if (!element->HasAttribute(name))
+    return JS_UNDEFINED;
   impl->RecordAttributeMutation(element, name);
+  element->RemoveAttribute(name);
   impl->MarkAttrDirty(element, name);
   if (is_input) {
     if (name == "value") {
@@ -1597,12 +1542,12 @@ JSValue ElementToggleAttribute(JSContext* ctx, JSValueConst this_val, int argc, 
   const std::string old_type = is_input ? html::InputTypeKeyword(*element) : std::string();
   const std::string old_value =
       is_input && name == "type" ? html::InputValue(*element) : std::string();
+  impl->RecordAttributeMutation(element, name);
   if (force) {
     element->SetAttribute(name, "");
   } else {
     element->RemoveAttribute(name);
   }
-  impl->RecordAttributeMutation(element, name);
   impl->MarkDomDirty(element);
   if (is_input && (name == "value" || name == "type")) {
     if (name == "value") {
@@ -1804,23 +1749,6 @@ void DefineElementPrototype(JSContext* ctx, Impl& impl)
 
   // Form controls (input/textarea/select/option/button).
 
-  // Links (<a>).
-
-  for (const auto& [name, part] :
-       std::array<std::pair<const char*, AnchorUrlPart>, 7>{{{"protocol", AnchorUrlPart::kProtocol},
-                                                             {"host", AnchorUrlPart::kHost},
-                                                             {"hostname", AnchorUrlPart::kHostname},
-                                                             {"port", AnchorUrlPart::kPort},
-                                                             {"pathname", AnchorUrlPart::kPathname},
-                                                             {"search", AnchorUrlPart::kSearch},
-                                                             {"hash", AnchorUrlPart::kHash}}}) {
-    DefineAccessor(ctx,
-                   impl.element_proto,
-                   name,
-                   MakeGetterMagic(ctx, name, ElementGetAnchorUrlPart, static_cast<int>(part)),
-                   JS_UNDEFINED);
-  }
-
   // Images (<img>) and script src.
 
   // Media (<video>): duration/currentTime/paused + play()/pause() (methods
@@ -1836,7 +1764,7 @@ void DefineElementPrototype(JSContext* ctx, Impl& impl)
 void EnsureDatasetClassRegistered(JSRuntime* rt)
 {
   std::lock_guard<std::mutex> lock(g_dataset_class_mutex);
-  JS_NewClassID(rt, &g_dataset_class_id);
+  EnsureNativeClassId(rt, g_dataset_class_id);
   // A reused JSRuntime address must not skip registration (see
   // xhr_binding.cpp); JS_IsRegisteredClass is the authoritative check.
   if (!JS_IsRegisteredClass(rt, g_dataset_class_id)) {

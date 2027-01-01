@@ -311,7 +311,7 @@ void EnsureCanvasClassRegistered(JSRuntime* runtime)
 {
   std::lock_guard<std::mutex> lock(g_canvas_class_mutex);
   if (g_canvas_class_id == 0) {
-    JS_NewClassID(runtime, &g_canvas_class_id);
+    EnsureNativeClassId(runtime, g_canvas_class_id);
   }
   if (g_webgl_class_id == 0) {
     JS_NewClassID(runtime, &g_webgl_class_id);

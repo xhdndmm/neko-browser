@@ -243,100 +243,119 @@ bool FindCaretGeometry(const layout::LayoutBox& box,
   return false;
 }
 
-// Depth-first hit-test over the layout tree.  Returns the innermost element
-// whose content contains (x, y): block children and inline runs are searched
-// before the box's own border box so deeper content wins.
-//
-// |scroll_y| is the viewport scroll offset the caller's y was taken at.
-// position: fixed boxes are laid out at their scroll-0 viewport position and
-// pinned out of the scroll shift at paint time, so a fixed subtree is
-// compared in viewport space (y - scroll_y) to match what is on screen.
-const dom::Element* ElementAt(const layout::LayoutBox& box,
-                              float x,
-                              float y,
-                              float scroll_y,
-                              bool in_fixed,
-                              const style::StyleEngine& styles)
+// Walk the same units as Painter in reverse. In particular a fixed
+// background with negative z-index must not intercept an in-flow control.
+struct HitTest
 {
-  // pointer-events: none (CSS UI 4 §6.6) makes the element transparent to
-  // hit testing: decorative overlays (baidu.com's chat-input wrapper layers)
-  // cover real controls and rely on clicks passing through.  The property is
-  // inherited, so checking each candidate's computed value also honours a
-  // descendant's pointer-events:auto re-enable.
-  const auto hittable = [&styles](const dom::Element* element) -> bool {
+  const style::StyleEngine& styles;
+  float x;
+  float y;
+  float scroll_y;
+
+  bool Hittable(const dom::Element* element) const
+  {
     if (element == nullptr) {
       return false;
     }
-    return styles.StyleFor(*element).pointer_events != style::PointerEvents::kNone;
-  };
-  if (!in_fixed && box.style.position == style::Position::kFixed) {
-    y -= scroll_y;
-    in_fixed = true;
+    const auto& style = styles.StyleFor(*element);
+    return style.pointer_events != style::PointerEvents::kNone &&
+           style.visibility != style::Visibility::kHidden;
   }
-  // Positioned descendants paint on top of the in-flow content (CSS 2.1
-  // Appendix E; the painter emits them last), so they are hit-tested first —
-  // topmost (last painted) wins.  Without this an expanded dropdown menu was
-  // visible but unclickable.
-  for (auto it = box.positioned_children.rbegin(); it != box.positioned_children.rend(); ++it) {
-    if (const dom::Element* hit = ElementAt(**it, x, y, scroll_y, in_fixed, styles)) {
-      return hit;
+
+  bool Inside(float left, float top, float width, float height) const
+  {
+    return x >= left && x < left + width && y >= top && y < top + height;
+  }
+
+  const dom::Element* Units(const std::vector<const layout::LayoutBox*>& units) const
+  {
+    for (auto it = units.rbegin(); it != units.rend(); ++it) {
+      const layout::LayoutBox& unit = **it;
+      HitTest point = *this;
+      if (unit.style.position == style::Position::kFixed) {
+        point.y -= scroll_y;
+        point.scroll_y = 0;
+      }
+      if (const auto* hit = point.Box(unit, paint::CreatesStackingContext(unit))) {
+        return hit;
+      }
     }
+    return nullptr;
   }
-  for (const auto& child : box.children) {
-    if (const dom::Element* hit = ElementAt(*child, x, y, scroll_y, in_fixed, styles)) {
-      return hit;
+
+  const dom::Element* InFlowChild(const layout::LayoutBox& child) const
+  {
+    if (paint::IsPositioned(child)) {
+      return nullptr; // handled by the enclosing context
     }
+    return Box(child, paint::CreatesStackingContext(child));
   }
-  for (const layout::Line& line : box.lines) {
-    // Atomic inline boxes (replaced <img>, inline-block) sit in line.boxes;
-    // an inline-block's inner box is translated to absolute coordinates, so
-    // recurse into it to resolve clicks on its content too.
-    for (const layout::InlineBox& ib : line.boxes) {
-      if (ib.block_box != nullptr) {
-        // Recurse into the inline-block even when the point is outside its
-        // border box: a positioned descendant may overflow it (an expanded
-        // dropdown menu extends below its trigger, and hovering the menu must
-        // keep the ancestor's :hover true so the menu stays open).
-        if (const dom::Element* hit = ElementAt(*ib.block_box, x, y, scroll_y, in_fixed, styles)) {
-          return hit;
-        }
-      } else if (ib.image != nullptr) {
-        if (x >= ib.x && x < ib.x + ib.width && y >= ib.y && y < ib.y + ib.height &&
-            hittable(ib.element)) {
-          return ib.element;
+
+  const dom::Element* Content(const layout::LayoutBox& box) const
+  {
+    // Match PaintInFlowContent's clip. Positioned units are painted separately.
+    if (box.style.overflow != style::Overflow::kVisible &&
+        !Inside(box.content_x(), box.content_y(), box.content_width(), box.content_height())) {
+      return nullptr;
+    }
+    for (auto line = box.lines.rbegin(); line != box.lines.rend(); ++line) {
+      for (auto run = line->runs.rbegin(); run != line->runs.rend(); ++run) {
+        const float width =
+            run->width > 0 ? run->width : static_cast<float>(run->text.size()) * run->font_size;
+        if (Inside(run->x, run->y, width, run->font_size) && Hittable(run->element)) {
+          return run->element;
         }
       }
     }
-    for (const layout::TextRun& run : line.runs) {
-      // Prefer the measured width; fall back to the monospace model for runs
-      // built without a font (width stays 0 only in that case).
-      const float width =
-          run.width > 0 ? run.width : static_cast<float>(run.text.size()) * run.font_size;
-      if (x >= run.x && x < run.x + width && y >= run.y && y < run.y + run.font_size &&
-          hittable(run.element)) {
-        return run.element;
+    for (auto line = box.lines.rbegin(); line != box.lines.rend(); ++line) {
+      for (auto ib = line->boxes.rbegin(); ib != line->boxes.rend(); ++ib) {
+        if (ib->block_box != nullptr) {
+          if (const auto* hit = InFlowChild(*ib->block_box)) {
+            return hit;
+          }
+        } else if (Inside(ib->x, ib->y, ib->width, ib->height) && Hittable(ib->element)) {
+          return ib->element;
+        }
       }
     }
+    for (auto it = box.floats.rbegin(); it != box.floats.rend(); ++it) {
+      if (const auto* hit = InFlowChild(**it)) {
+        return hit;
+      }
+    }
+    for (auto it = box.children.rbegin(); it != box.children.rend(); ++it) {
+      if (const auto* hit = InFlowChild(**it)) {
+        return hit;
+      }
+    }
+    return nullptr;
   }
-  // Floats paint after in-flow block content and before the box's own
-  // background is hit (CSS 2.1 Appendix E).  The page's search form places the
-  // logo and the AI input wrapper in floats, so omitting them made those
-  // controls visible but unclickable (clicks fell through to the form
-  // wrapper).  Text runs are checked above so inline content still wins over
-  // an overlapping float.
-  for (const auto& floating : box.floats) {
-    if (const dom::Element* hit = ElementAt(*floating, x, y, scroll_y, in_fixed, styles)) {
+
+  const dom::Element* Box(const layout::LayoutBox& box, bool context) const
+  {
+    std::optional<paint::StackingOrder> order;
+    if (context) {
+      order.emplace(box);
+      if (const auto* hit = Units(order->positive)) {
+        return hit;
+      }
+      if (const auto* hit = Units(order->zero)) {
+        return hit;
+      }
+    }
+    if (const auto* hit = Content(box)) {
       return hit;
     }
+    if (order) {
+      if (const auto* hit = Units(order->negative)) {
+        return hit;
+      }
+    }
+    // Descendants can opt back in to visibility and pointer events.
+    return Inside(box.x, box.y, box.width, box.height) && Hittable(box.element) ? box.element
+                                                                                : nullptr;
   }
-  // A click on the box's own border box (padding/background, or an empty
-  // block-level element) resolves to the box itself.
-  if (x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height &&
-      hittable(box.element)) {
-    return box.element;
-  }
-  return nullptr;
-}
+};
 
 } // namespace
 
@@ -374,11 +393,11 @@ void Page::LoadHtmlImpl(std::string_view bytes, base::encoding::Charset charset)
   // matching :hover/:active).
   styles_.SetHoveredElement(nullptr);
   styles_.SetActiveElement(nullptr);
+  styles_.SetExternalStylesheets({});
   focused_element_ = nullptr;
   styles_.ApplyStyles(*document_);
   styles_current_ = true;
   root_.reset();
-  InvalidateLayout();
   // The old DOM is gone; image entries keyed by element address are stale.
   images_.clear();
   claimed_image_sources_.clear();
@@ -458,9 +477,11 @@ bool Page::TryGetComputedStyle(const dom::Element* element,
   while (!stack.empty()) {
     const dom::Node* node = stack.back();
     stack.pop_back();
-    if (node == element) {
-      style = styles_.StyleFor(*element);
-      tag_name = std::string(element->tag_name());
+    // A removed node's old address might now belong to a different node type.
+    if (node == element && node->node_type() == dom::NodeType::kElement) {
+      const auto* live = static_cast<const dom::Element*>(node);
+      style = styles_.StyleFor(*live);
+      tag_name = std::string(live->tag_name());
       return true;
     }
     for (const dom::Node* child : node->ChildNodes()) {
@@ -587,8 +608,6 @@ void Page::ReapplyStylesLocked()
   }
   styles_.ApplyStyles(*document_);
   styles_current_ = true;
-  // The cascade just changed the computed styles the tree was built from.
-  InvalidateLayout();
   // Rebuild the layout tree right away so the document/root stays consistent
   // for hit-testing and geometry queries even before the UI repaints (which
   // would otherwise see a null root and defer everything to its own pass).
@@ -612,7 +631,6 @@ bool Page::ReapplyStylesFor(const std::vector<const dom::Element*>& roots)
     return false; // no computed style changed: layout and display list stay
   }
   styles_current_ = true;
-  InvalidateLayout(); // computed styles changed under the tree
   LayoutLocked(viewport_width_, viewport_height_, false);
   display_list_.reset();
   BumpVersion();
@@ -627,8 +645,7 @@ float Page::SetUserZoom(float factor)
     return user_zoom_;
   }
   user_zoom_ = requested;
-  // The viewport is unchanged; only the CSS-pixel mapping moves, so the
-  // cascade does not need to run again.
+  // LayoutLocked also refreshes viewport-dependent styles when zoom changes.
   LayoutLocked(viewport_width_, viewport_height_, /*apply_styles=*/false);
   return user_zoom_;
 }
@@ -787,6 +804,11 @@ std::unique_lock<std::recursive_mutex> Page::AcquireDomLock()
   return std::unique_lock<std::recursive_mutex>(mutex_);
 }
 
+std::unique_lock<std::recursive_mutex> Page::TryAcquireDomLock() const
+{
+  return std::unique_lock<std::recursive_mutex>(mutex_, std::try_to_lock);
+}
+
 void Page::Layout(float viewport_width, float viewport_height)
 {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -802,8 +824,11 @@ void Page::LayoutLocked(float viewport_width, float viewport_height, bool apply_
   }
   viewport_width_ = viewport_width;
   viewport_height_ = viewport_height;
-  styles_.SetViewport(viewport_width_, viewport_height_);
-  if (apply_styles && !styles_current_) {
+  // The frame is in physical pixels. Page zoom and device scale affect the
+  // CSS viewport. The body's own CSS zoom is a result of the cascade.
+  const float scale = user_zoom_ * device_scale_;
+  const bool resized = styles_.SetViewport(viewport_width_ / scale, viewport_height_ / scale);
+  if (resized || (apply_styles && !styles_current_)) {
     styles_.ApplyStyles(*document_);
     styles_current_ = true;
   }
@@ -1115,7 +1140,6 @@ void Page::SetElementImage(const dom::Element* element,
   const image::Image* stored = &images_.find(element)->second;
   if (LayoutSizeDependsOnImage(*element, styles_)) {
     root_.reset(); // the replaced box's intrinsic size may have changed
-    InvalidateLayout();
   } else if (root_ != nullptr) {
     UpdateAttachedImageInTree(*root_, *element, stored, IsReplacedMediaElement(*element));
   }
@@ -1192,7 +1216,6 @@ void Page::SetElementImagesMoving(std::vector<const dom::Element*> elements,
   }
   if (layout_affected) {
     root_.reset(); // an intrinsic-sized replaced box may have a new size
-    InvalidateLayout();
   } else if (root_ != nullptr) {
     for (const auto& [element, replaced] : in_place) {
       UpdateAttachedImageInTree(*root_, *element, &images_.find(element)->second, replaced);
@@ -1268,7 +1291,6 @@ void Page::FillCanvasRect(const dom::Element& element,
     canvas.height = 150;
     canvas.rgba.assign(300U * 150U * 4U, 0);
     root_.reset();
-    InvalidateLayout();
   }
 
   const int left = std::clamp(static_cast<int>(std::floor(x)), 0, canvas.width);
@@ -1339,7 +1361,6 @@ bool Page::LoadWebFont(const std::string& family,
     return false;
   }
   root_.reset(); // text metrics may change everywhere
-  InvalidateLayout();
   display_list_.reset();
   BumpVersion();
   return true;
@@ -1380,7 +1401,6 @@ void Page::SetElementVideo(const dom::Element* element,
   state.autoplay = autoplay;
   video_states_[element] = std::move(state);
   root_.reset();
-  InvalidateLayout();
   display_list_.reset();
   BumpVersion();
 }
@@ -1610,6 +1630,13 @@ void Page::RasterizeFull(paint::Rasterizer& raster, float y_offset, base::Thread
   }
 }
 
+bool Page::CanScrollBlit(std::uint64_t frame_layout_version) const
+{
+  std::scoped_lock lock(mutex_);
+  return frame_layout_version == version_ && display_list_.has_value() &&
+         display_list_version_ == version_ && !display_list_->has_fixed_content();
+}
+
 void Page::RasterizeInto(paint::Rasterizer& raster,
                          int band_y0,
                          int band_y1,
@@ -1711,8 +1738,8 @@ const dom::Element* Page::ElementAt(float x, float y) const
   if (root_ == nullptr) {
     return nullptr;
   }
-  return renderer::ElementAt(
-      *root_, x / frame_scale(), y / frame_scale(), viewport_scroll_y_, false, styles_);
+  const HitTest point{styles_, x / frame_scale(), y / frame_scale(), viewport_scroll_y_};
+  return point.Box(*root_, /*context=*/true);
 }
 
 std::optional<ElementGeometry> Page::ElementBoxGeometry(const dom::Element& element)

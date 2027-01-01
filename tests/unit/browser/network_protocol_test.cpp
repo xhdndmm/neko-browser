@@ -66,6 +66,35 @@ TEST(NetworkProtocolTest, PostRequestCarriesMethodAndBody)
   EXPECT_EQ(decoded.value().content_type, request.content_type);
 }
 
+TEST(NetworkProtocolTest, SingleHopRequestCarriesBoundedHeaders)
+{
+  NetworkRequest request;
+  request.op = NetworkOp::kFetchOnce;
+  request.url = "https://api.test/lookup";
+  request.extra_headers = {{"origin", "https://page.test"}, {"X-Page", "next"}};
+  const auto encoded = EncodeNetworkRequest(request);
+  ASSERT_TRUE(encoded.has_value());
+  const auto decoded = DecodeNetworkRequest(encoded.value());
+  ASSERT_TRUE(decoded.has_value());
+  EXPECT_EQ(decoded.value().op, NetworkOp::kFetchOnce);
+  EXPECT_EQ(decoded.value().extra_headers, request.extra_headers);
+  auto truncated = encoded.value();
+  truncated.pop_back();
+  EXPECT_FALSE(DecodeNetworkRequest(truncated));
+  auto invalid = encoded.value();
+  invalid.back() = '\n';
+  EXPECT_FALSE(DecodeNetworkRequest(invalid));
+  request.extra_headers[0].first = "invalid name";
+  EXPECT_FALSE(EncodeNetworkRequest(request));
+  request.extra_headers.assign(4097, {"name", "value"});
+  EXPECT_FALSE(EncodeNetworkRequest(request));
+  request.extra_headers.assign(3, {"name", std::string(512 * 1024, 'x')});
+  EXPECT_FALSE(EncodeNetworkRequest(request));
+  request.op = NetworkOp::kFetch;
+  request.extra_headers = {{"origin", "https://page.test"}};
+  EXPECT_FALSE(EncodeNetworkRequest(request));
+}
+
 TEST(NetworkProtocolTest, ShutdownRequestRoundTrips)
 {
   NetworkRequest request;

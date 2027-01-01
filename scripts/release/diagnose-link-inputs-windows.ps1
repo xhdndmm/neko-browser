@@ -8,7 +8,7 @@
 # 诊断步骤本身不应再制造失败：所有解析错误都只是打印，最后不抛异常。
 $ErrorActionPreference = 'Continue'
 
-foreach ($project in @('build/release/tests/unit/neko_ui_tests.vcxproj',
+foreach ($project in @('build/release/src/ui/neko_browser_gui.vcxproj',
                        'build/release/src/browser/neko_browser.vcxproj')) {
   if (-not (Test-Path $project)) {
     Write-Host "no project at $project"

@@ -1,9 +1,10 @@
-# release.yml（windows-arm64 任务）：打包「Windows ARM64 测试载荷」。
+# 可选的 Windows ARM64 交叉测试工具，发布流程不调用。
+# 如需单独测试，请显式打开 NEKO_BUILD_TESTS 并构建全部目标
+# （cmake --build build/release --config Release）。
 #
 # Windows ARM64 由 x64 runner 用 MSVC 交叉编译完成，产物无法在 x64 上执行，
 # 因此把运行 ctest 所需的部分连同运行库（全部为 ARM64 二进制）打成一个
-# 自包含载荷上传 artifact，由 test-windows-arm64 任务在原生 ARM64 runner
-# （windows-11-vs2026-arm）上还原并运行；还原逻辑见 test-windows-arm64.ps1。
+# 自包含载荷，在原生 ARM64 runner 上用 test-windows-arm64.ps1 还原并运行。
 #
 # 为什么载荷里必须保留构建树的相对布局：ctest 的 GoogleTest PRE_TEST 发现
 # 脚本与 add_test 命令把构建机绝对路径写进了生成文件（测试可执行文件、工作

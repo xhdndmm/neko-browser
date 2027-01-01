@@ -30,8 +30,11 @@ struct CssValue
   std::optional<Color> color;
 };
 
-// Parses a declaration value into a typed value.  Colors, lengths (px/em/rem/%)
-// and numbers are recognized; anything else becomes a keyword or unparsed.
+// Converts a lower-case absolute CSS unit to CSS pixels, including in
+// mathematical expressions. Relative lengths require a style context.
+std::optional<float> AbsoluteLengthInPixels(float value, std::string_view unit);
+
+// Absolute lengths are normalized to px. Relative lengths keep their units.
 CssValue ParseCssValue(std::string_view text);
 
 // True when |keyword| equals |text| case-insensitively.

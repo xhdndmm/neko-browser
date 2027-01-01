@@ -33,6 +33,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 
@@ -357,7 +358,7 @@ struct TestCert
   EVP_PKEY* key = nullptr;
 };
 
-TestCert GenerateLocalhostCert()
+TestCert GenerateLocalhostCert(const char* subject_alt_name = "DNS:localhost")
 {
   TestCert out;
   out.key = EVP_PKEY_Q_keygen(nullptr, nullptr, "RSA", 2048);
@@ -377,7 +378,7 @@ TestCert GenerateLocalhostCert()
   X509V3_CTX ctx;
   X509V3_set_ctx_nodb(&ctx);
   X509V3_set_ctx(&ctx, out.cert, out.cert, nullptr, nullptr, 0);
-  X509_EXTENSION* ext = X509V3_EXT_conf_nid(nullptr, &ctx, NID_subject_alt_name, "DNS:localhost");
+  X509_EXTENSION* ext = X509V3_EXT_conf_nid(nullptr, &ctx, NID_subject_alt_name, subject_alt_name);
   if (ext != nullptr) {
     X509_add_ext(out.cert, ext, -1);
     X509_EXTENSION_free(ext);
@@ -398,6 +399,21 @@ TestCert GenerateLocalhostCert()
 // ---------------------------------------------------------------------------
 
 #ifndef _WIN32
+// Return a bare EOF during the handshake. Closing with unread ClientHello
+// bytes can send a TCP reset instead, which exercises a different SSL error.
+// Half-close first and drain until the client observes the EOF and hangs up.
+void CloseDuringHandshake(int fd)
+{
+  const timeval timeout{2, 0};
+  if (::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
+      ::shutdown(fd, SHUT_WR) == 0) {
+    char buffer[4096];
+    while (::recv(fd, buffer, sizeof(buffer), 0) > 0) {
+    }
+  }
+  ::close(fd);
+}
+
 // A minimal single-page TLS server (self-signed certificate) for tests.
 class TestTlsServer
 {
@@ -407,8 +423,11 @@ public:
   // one-request-per-connection behaviour the other TLS tests rely on.
   // |abort_first| makes the server close the very first connection without a
   // TLS alert, like the server edges that reject an offered TLS 1.3.
-  explicit TestTlsServer(bool keep_alive = false, bool abort_first = false)
-      : cert_(GenerateLocalhostCert()), keep_alive_(keep_alive), abort_first_(abort_first)
+  explicit TestTlsServer(bool keep_alive = false,
+                         bool abort_first = false,
+                         const char* subject_alt_name = "DNS:localhost")
+      : cert_(GenerateLocalhostCert(subject_alt_name)), keep_alive_(keep_alive),
+        abort_first_(abort_first)
   {
     listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
     if (listen_fd_ < 0) {
@@ -511,7 +530,7 @@ private:
       }
       if (abort_first_ && !aborted_first_) {
         aborted_first_ = true;
-        ::close(cfd); // no ServerHello, no alert: the client must retry
+        CloseDuringHandshake(cfd);
         continue;
       }
       std::lock_guard<std::mutex> lock(mutex_);
@@ -770,6 +789,18 @@ TEST(HttpTest, ParseChunkedResponse)
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result.value().status_code, 200);
   EXPECT_EQ(result.value().body, "hello world");
+}
+
+TEST(HttpTest, BodylessResponsesEndAtTheHeaderBoundary)
+{
+  for (const std::string header : {"HTTP/1.1 204 No Content\r\n",
+                                   "HTTP/1.1 304 Not Modified\r\n",
+                                   "HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n",
+                                   "HTTP/1.1 103 Early Hints\r\n"}) {
+    const auto result = ParseHttpResponse(header + "\r\nextra bytes");
+    ASSERT_TRUE(result.has_value()) << header;
+    EXPECT_TRUE(result.value().body.empty()) << header;
+  }
 }
 
 TEST(HttpTest, ParseMalformed)
@@ -1040,7 +1071,7 @@ public:
         if (cfd < 0) {
           return;
         }
-        ::close(cfd); // no TLS ServerHello, no close_notify: just gone
+        CloseDuringHandshake(cfd);
       }
     });
   }
@@ -1321,6 +1352,27 @@ TEST(TlsTest, UntrustedCertificateIsRejected)
   EXPECT_EQ(result.error().category(), base::ErrorCategory::kNetwork);
 }
 
+TEST(TlsTest, InvalidPeerNamesAreRejectedBeforeConnecting)
+{
+  for (auto host : {std::string_view{}, std::string_view{"localhost\0.example", 18}}) {
+    const auto result = TlsSocket::Connect(host, 443);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().message(), "TLS: invalid peer name");
+  }
+}
+
+TEST(TlsTest, IpLiteralRequiresAnIpSubjectAlternativeName)
+{
+  for (const bool ip_san : {false, true}) {
+    TestTlsServer server(false, false, ip_san ? "IP:127.0.0.1" : "DNS:127.0.0.1");
+    ASSERT_TRUE(server.IsValid());
+    TlsOptions options;
+    options.extra_ca_cert_pem = server.cert_pem();
+    const auto connected = TlsSocket::Connect("127.0.0.1", server.port(), options);
+    EXPECT_EQ(connected.has_value(), ip_san);
+  }
+}
+
 TEST(TlsTest, HostnameMismatchIsRejected)
 {
   // The certificate is valid for "localhost" only; connecting by IP must fail
@@ -1433,8 +1485,10 @@ TEST(TrustStoreTest, LoadsEveryCertificateOfAPemBundle)
   EXPECT_EQ(loaded.value().certificates, 2u);
   EXPECT_FALSE(loaded.value().empty());
   // The anchors really are in the store the handshake verifies against.
-  ASSERT_NE(X509_STORE_get0_objects(store.get()), nullptr);
-  EXPECT_EQ(sk_X509_OBJECT_num(X509_STORE_get0_objects(store.get())), 2);
+  auto* certificates = X509_STORE_get1_all_certs(store.get());
+  ASSERT_NE(certificates, nullptr);
+  EXPECT_EQ(sk_X509_num(certificates), 2);
+  sk_X509_pop_free(certificates, X509_free);
 }
 
 TEST(TrustStoreTest, AcceptsOnlyDirectoriesThatHoldHashedCertificates)
@@ -1802,6 +1856,25 @@ TEST(HttpTest, ExtraHeadersRecomputedPerRedirectHop)
   ASSERT_EQ(requests.size(), 2u);
   // The cookie header on the redirected request targets the final host.
   EXPECT_NE(requests[1].find("cookie: host="), std::string::npos);
+}
+
+TEST(HttpTest, RequestTargetOmitsClientSideRoutingState)
+{
+  TestHttpServer server;
+  ASSERT_TRUE(server.IsValid());
+  const auto base = url::Url::Parse("http://127.0.0.1:" + std::to_string(server.port()) + "/page");
+  ASSERT_TRUE(base.has_value());
+  for (const auto* reference : {"/page#tab?mode=local", "?q=visible#tab?mode=local"}) {
+    const auto target = url::Url::Parse(reference, base.value());
+    ASSERT_TRUE(target.has_value());
+    ASSERT_TRUE(HttpGet(target.value()).has_value());
+  }
+  const auto requests = server.Requests();
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_TRUE(requests[0].starts_with("GET /page HTTP/1.1\r\n"));
+  EXPECT_TRUE(requests[1].starts_with("GET /page?q=visible HTTP/1.1\r\n"));
+  for (const auto& request : requests)
+    EXPECT_EQ(request.find("mode=local"), std::string::npos);
 }
 
 TEST(HttpTest, RequestTargetIsPercentEncoded)

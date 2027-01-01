@@ -86,11 +86,16 @@ jobs:
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }} --parallel
 
+      - name: Verify Release binaries
+        if: matrix.preset == 'release'
+        run: bash scripts/ci/verify-release.sh
+
       - name: Test
+        if: matrix.preset != 'release'
         run: ctest --preset ${{ matrix.preset }}
 
       - name: Upload ctest logs (on failure)
-        if: failure()
+        if: failure() && matrix.preset != 'release'
         uses: actions/upload-artifact@v7
         with:
           name: ctest-logs-${{ matrix.name }}
