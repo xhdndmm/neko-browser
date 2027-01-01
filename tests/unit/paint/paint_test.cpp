@@ -1608,5 +1608,69 @@ TEST(PainterTest, RelativeZIndexJoinsParentZOrder)
   EXPECT_EQ(Pixel(raster, 10, 10), (css::Color{255, 0, 0, 255}));
 }
 
+// <progress> / <meter> gauge painting: the content box is a light track and a
+// bar shows the fraction (WHATWG HTML §15.5.14/§15.5.15 leave the widget
+// appearance to the UA; this engine paints blue for progress and colours
+// meters by gauge region: optimum green, suboptimal amber, poor red).  An
+// indeterminate progress paints a fixed 30% bar starting at a quarter.
+TEST(PainterTest, ProgressAndMeterPaintGaugeBars)
+{
+  auto doc = html::Parser(
+                 "<body style=\"margin:0\">"
+                 "<progress id=\"p\" value=\"50\" max=\"100\" "
+                 "style=\"width:100px;height:10px\"></progress>"
+                 "<meter id=\"m\" value=\"0.5\" min=\"0\" max=\"1\" "
+                 "style=\"width:100px;height:10px\"></meter>"
+                 "<progress id=\"ind\" style=\"width:100px;height:10px\"></progress>"
+                 "<meter id=\"poor\" value=\"0.9\" min=\"0\" max=\"1\" low=\"0.5\" high=\"0.7\" "
+                 "optimum=\"0.2\" style=\"width:100px;height:10px\"></meter>"
+                 "<meter id=\"sub\" value=\"0.6\" min=\"0\" max=\"1\" low=\"0.5\" high=\"0.7\" "
+                 "optimum=\"0.2\" style=\"width:100px;height:10px\"></meter>"
+                 "</body>")
+                 .Parse();
+  style::StyleEngine styles;
+  styles.ApplyStyles(*doc);
+  layout::LayoutEngine layout(styles);
+  std::unique_ptr<layout::LayoutBox> root = layout.BuildLayoutTree(*doc, 800);
+  Painter painter(root.get());
+  const DisplayList list = painter.Paint();
+
+  const css::Color blue{0x1a, 0x73, 0xe8, 255};
+  const css::Color green{0x2e, 0x9d, 0x47, 255};
+  const css::Color amber{0xf0, 0xa0, 0x20, 255};
+  const css::Color red{0xd9, 0x30, 0x30, 255};
+  bool progress_half = false;
+  bool meter_optimum = false;
+  bool progress_indeterminate = false;
+  bool meter_poor = false;
+  bool meter_suboptimal = false;
+  for (const DrawCommand& command : list.commands()) {
+    if (command.type != CommandType::kFillRect || command.height < 9.9f ||
+        command.height > 10.1f) {
+      continue;
+    }
+    if (command.color == blue && std::fabs(command.width - 50.0f) < 0.01f) {
+      progress_half = true;
+    }
+    if (command.color == green && std::fabs(command.width - 50.0f) < 0.01f) {
+      meter_optimum = true;
+    }
+    if (command.color == blue && std::fabs(command.width - 30.0f) < 0.01f) {
+      progress_indeterminate = true;
+    }
+    if (command.color == red && std::fabs(command.width - 90.0f) < 0.01f) {
+      meter_poor = true;
+    }
+    if (command.color == amber && std::fabs(command.width - 60.0f) < 0.01f) {
+      meter_suboptimal = true;
+    }
+  }
+  EXPECT_TRUE(progress_half) << "determinate progress: value/max of the track width";
+  EXPECT_TRUE(meter_optimum) << "meter value inside [low, high] with optimum inside: green";
+  EXPECT_TRUE(progress_indeterminate) << "indeterminate progress: 30% bar";
+  EXPECT_TRUE(meter_poor) << "meter value in the poor region (optimum below low): red";
+  EXPECT_TRUE(meter_suboptimal) << "meter value in the suboptimal region: amber";
+}
+
 } // namespace
 } // namespace neko::paint

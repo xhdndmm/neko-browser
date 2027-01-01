@@ -4174,5 +4174,189 @@ TEST(LayoutTest, FractionalBorderWidthsSnapToDevicePixels)
   EXPECT_FLOAT_EQ(border_left("#none"), 0.0f) << "border-style: none means zero used width";
 }
 
+// Text runs carry text-decoration-line (line-through) and the dotted style so
+// the paint layer can draw del/s strikethroughs and abbr[title] dotted
+// underlines (WHATWG HTML §15.3.4).
+TEST(LayoutTest, ModAbbrAndStrikethroughReachTextRuns)
+{
+  Page page = Build(R"(<body style="margin: 0">
+<p id="p"><del>gone</del> <ins>new</ins> <s>old</s> <u>under</u>
+<abbr title="tip">ab</abbr></p></body>)");
+  const LayoutBox* p = FindBox(*page.root, "#p", *page.doc);
+  ASSERT_NE(p, nullptr);
+  const TextRun* gone = nullptr;
+  const TextRun* added = nullptr;
+  const TextRun* old = nullptr;
+  const TextRun* under = nullptr;
+  const TextRun* abbr = nullptr;
+  for (const Line& line : p->lines) {
+    for (const TextRun& run : line.runs) {
+      if (run.text == "gone") {
+        gone = &run;
+      } else if (run.text == "new") {
+        added = &run;
+      } else if (run.text == "old") {
+        old = &run;
+      } else if (run.text == "under") {
+        under = &run;
+      } else if (run.text == "ab") {
+        abbr = &run;
+      }
+    }
+  }
+  ASSERT_NE(gone, nullptr);
+  EXPECT_TRUE(gone->line_through);
+  EXPECT_FALSE(gone->underline);
+  ASSERT_NE(added, nullptr);
+  EXPECT_TRUE(added->underline);
+  EXPECT_FALSE(added->line_through);
+  ASSERT_NE(old, nullptr);
+  EXPECT_TRUE(old->line_through);
+  ASSERT_NE(under, nullptr);
+  EXPECT_TRUE(under->underline);
+  ASSERT_NE(abbr, nullptr);
+  EXPECT_TRUE(abbr->underline);
+  EXPECT_TRUE(abbr->underline_dotted);
+}
+
+// <menu> is a block list (WHATWG HTML §15.3.7): the menu box is block-level
+// with 40px inline-start padding and disc markers; its <li> children are list
+// items reserving the marker gutter.
+TEST(LayoutTest, MenuIsABlockListWithMarkers)
+{
+  Page page = Build(R"(<style>body { margin: 0; }</style>
+<body><menu id="menu"><li id="item">entry</li></menu></body>)");
+  const LayoutBox* menu = FindBox(*page.root, "#menu", *page.doc);
+  const LayoutBox* item = FindBox(*page.root, "#item", *page.doc);
+  ASSERT_NE(menu, nullptr);
+  ASSERT_NE(item, nullptr);
+  EXPECT_FLOAT_EQ(menu->padding_left, 40.0f);
+  EXPECT_EQ(item->style.display, style::Display::kListItem);
+  EXPECT_GT(item->padding_left, 0.0f) << "list items reserve the marker gutter";
+}
+
+// width: fit-content (CSS Sizing 3 §5.1): the box shrink-to-fits its content
+// and `margin: 0 auto` centers it in the containing block.
+TEST(LayoutTest, FitContentWidthShrinkToFitsAndCentersWithAutoMargins)
+{
+  Page page = Build(R"(<body style="margin: 0">
+<div id="fit" style="width: fit-content; margin: 0 auto">short</div></body>)", 800);
+  const LayoutBox* fit = FindBox(*page.root, "#fit", *page.doc);
+  ASSERT_NE(fit, nullptr);
+  EXPECT_GT(fit->width, 0.0f);
+  EXPECT_LT(fit->width, 200.0f) << "width: fit-content must not fill the 800px viewport";
+  EXPECT_NEAR(fit->x + fit->width / 2.0f, 400.0f, 1.0f);
+}
+
+// <dialog> is hidden unless [open] (UA `dialog:not([open]) { display: none }`),
+// and an open dialog is absolutely positioned, horizontally centered by
+// `margin: auto` with `left: 0; right: 0`, and shrink-to-fits its content.
+TEST(LayoutTest, DialogHiddenUntilOpenThenCenteredShrinkToFit)
+{
+  Page page = Build(R"(<body style="margin: 0">
+<dialog id="closed">hidden</dialog>
+<dialog id="open" open>hi</dialog></body>)", 800);
+  EXPECT_EQ(FindBox(*page.root, "#closed", *page.doc), nullptr);
+
+  // Absolutely positioned boxes live in positioned_children, which FindBox
+  // does not walk.
+  const auto find_any = [&](const auto& self, const LayoutBox& box, const dom::Element* el)
+      -> const LayoutBox* {
+    if (box.element == el) {
+      return &box;
+    }
+    for (const auto& child : box.children) {
+      if (const LayoutBox* found = self(self, *child, el)) {
+        return found;
+      }
+    }
+    for (const auto& child : box.positioned_children) {
+      if (const LayoutBox* found = self(self, *child, el)) {
+        return found;
+      }
+    }
+    for (const auto& f : box.floats) {
+      if (const LayoutBox* found = self(self, *f, el)) {
+        return found;
+      }
+    }
+    return nullptr;
+  };
+  dom::Element* open_element = dom::QuerySelector(*page.doc, "#open");
+  ASSERT_NE(open_element, nullptr);
+  const LayoutBox* open = find_any(find_any, *page.root, open_element);
+  ASSERT_NE(open, nullptr);
+  EXPECT_LT(open->width, 400.0f) << "width: fit-content keeps the dialog content-sized";
+  EXPECT_NEAR(open->x + open->width / 2.0f, 400.0f, 1.0f) << "margin: auto centers the dialog";
+}
+
+// <progress> and <meter> are replaced inline boxes: their fallback children
+// do not render, the UA default size is 10em x 1em (160x16 at 16px), and a
+// decorated gauge carries a border box for the painter.
+TEST(LayoutTest, ProgressAndMeterAreReplacedGauges)
+{
+  Page page = Build(R"(<body style="margin: 0">
+<div id="host"><progress id="p" value="25" max="100">fallback</progress><meter id="m">low</meter></div>
+<progress id="decorated" style="border: 2px solid #000">hidden</progress></body>)");
+  const LayoutBox* host = FindBox(*page.root, "#host", *page.doc);
+  ASSERT_NE(host, nullptr);
+
+  const auto find_inline = [&](const dom::Element* el) -> const InlineBox* {
+    for (const Line& line : host->lines) {
+      for (const InlineBox& ib : line.boxes) {
+        if (ib.element == el) {
+          return &ib;
+        }
+      }
+    }
+    return nullptr;
+  };
+  const auto count_fallback_text = [](const LayoutBox& box, const auto& self) -> int {
+    int found = 0;
+    for (const Line& line : box.lines) {
+      for (const TextRun& run : line.runs) {
+        if (run.text.find("fallback") != std::string::npos ||
+            run.text.find("low") != std::string::npos || run.text.find("hidden") != std::string::npos) {
+          ++found;
+        }
+      }
+    }
+    for (const auto& child : box.children) {
+      found += self(*child, self);
+    }
+    for (const auto& child : box.positioned_children) {
+      found += self(*child, self);
+    }
+    return found;
+  };
+  EXPECT_EQ(count_fallback_text(*page.root, count_fallback_text), 0)
+      << "gauge fallback children must not be laid out as text";
+
+  dom::Element* p = dom::QuerySelector(*page.doc, "#p");
+  dom::Element* m = dom::QuerySelector(*page.doc, "#m");
+  ASSERT_NE(p, nullptr);
+  ASSERT_NE(m, nullptr);
+  const InlineBox* p_box = find_inline(p);
+  const InlineBox* m_box = find_inline(m);
+  ASSERT_NE(p_box, nullptr);
+  ASSERT_NE(m_box, nullptr);
+  EXPECT_FLOAT_EQ(p_box->width, 160.0f);
+  EXPECT_FLOAT_EQ(p_box->height, 16.0f);
+  EXPECT_EQ(p_box->image, nullptr);
+  EXPECT_FLOAT_EQ(m_box->width, 160.0f);
+  EXPECT_FLOAT_EQ(m_box->height, 16.0f);
+
+  // A gauge with its own border/background gets a layout box (like a
+  // decorated <img>); its content box stays the 160x16 replaced size.
+  dom::Element* decorated = dom::QuerySelector(*page.doc, "#decorated");
+  ASSERT_NE(decorated, nullptr);
+  const InlineBox* holder = nullptr;
+  const LayoutBox* decorated_box = FindInlineBlock(*page.root, decorated, holder);
+  ASSERT_NE(decorated_box, nullptr);
+  EXPECT_FLOAT_EQ(decorated_box->content_width(), 160.0f);
+  EXPECT_FLOAT_EQ(decorated_box->content_height(), 16.0f);
+  EXPECT_FLOAT_EQ(decorated_box->width, 164.0f);
+}
+
 } // namespace
 } // namespace neko::layout

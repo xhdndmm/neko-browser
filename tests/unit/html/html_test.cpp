@@ -1826,5 +1826,41 @@ TEST(HtmlTest, SvgAttributeNamesAreAdjusted)
   EXPECT_FALSE(svg->GetAttribute("viewbox").has_value());
 }
 
+// <dialog> elements are DOM HTMLDialogElements (their returnValue and modal
+// state live on the element), while the HTML parser keeps their children and
+// attributes intact.
+TEST(HtmlTest, DialogElementsUseHTMLDialogElement)
+{
+  auto doc = ParseDoc("<dialog id=\"d\" open><p>Hello</p></dialog>");
+  dom::Element* dialog = dom::QuerySelector(*doc, "#d");
+  ASSERT_NE(dialog, nullptr);
+  EXPECT_NE(dialog->AsDialog(), nullptr);
+  EXPECT_TRUE(dialog->HasAttribute("open"));
+  EXPECT_EQ(dialog->TextContent(), "Hello");
+  // Ordinary elements are not dialog elements.
+  auto other = ParseDoc("<div id=\"d\">x</div>");
+  dom::Element* div = dom::QuerySelector(*other, "#d");
+  ASSERT_NE(div, nullptr);
+  EXPECT_EQ(div->AsDialog(), nullptr);
+}
+
+// <progress> and <meter> are ordinary element trees in the DOM: their fallback
+// children stay in the tree (layout/replaced sizing hides them), and the tags
+// parse as written.
+TEST(HtmlTest, GaugeElementsKeepFallbackContent)
+{
+  auto doc = ParseDoc("<progress id=\"p\" value=\"1\">fallback</progress>"
+                      "<meter id=\"m\">fallback</meter>");
+  dom::Element* progress = dom::QuerySelector(*doc, "#p");
+  dom::Element* meter = dom::QuerySelector(*doc, "#m");
+  ASSERT_NE(progress, nullptr);
+  ASSERT_NE(meter, nullptr);
+  EXPECT_EQ(progress->tag_name(), "progress");
+  EXPECT_EQ(meter->tag_name(), "meter");
+  EXPECT_EQ(progress->TextContent(), "fallback");
+  EXPECT_EQ(meter->TextContent(), "fallback");
+  EXPECT_EQ(progress->GetAttribute("value"), "1");
+}
+
 } // namespace
 } // namespace neko::html

@@ -2504,5 +2504,149 @@ TEST(StyleTest, BorderRadiusInheritCopiesParentComputedValue)
   EXPECT_FLOAT_EQ(child.border_radius->value, 19.0F);
   EXPECT_FALSE(child.border_radius->percent);
 }
+
+// WHATWG HTML §15.3.4 Text-level semantics: ins/u are underlined, del/s/strike
+// are struck through, abbr[title] gets a dotted underline.  The engine models
+// text-decoration-line as the underline / line-through flags and
+// text-decoration-style as solid / dotted (a shorthand value lists the line
+// keywords in any order, optionally with the style keyword).
+TEST(StyleTest, TextDecorationLineThroughAndDottedFromUaAndShorthand)
+{
+  auto doc = MakeDoc(
+      "<body>"
+      "<del id=\"del\">d</del><ins id=\"ins\">i</ins><s id=\"s\">s</s><u id=\"u\">u</u>"
+      "<abbr id=\"abbr\" title=\"tip\">a</abbr><abbr id=\"abbr2\">a</abbr>"
+      "<span id=\"lt\" style=\"text-decoration: line-through\">x</span>"
+      "<span id=\"both\" style=\"text-decoration: underline line-through\">x</span>"
+      "<span id=\"both2\" style=\"text-decoration: line-through underline\">x</span>"
+      "<span id=\"solid\" style=\"text-decoration: line-through solid\">x</span>"
+      "<span id=\"none\" style=\"text-decoration: none\">x</span>"
+      "<span id=\"over\" style=\"text-decoration: overline\">x</span>"
+      "<span id=\"plain\">x</span>"
+      "</body>");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+
+  const ComputedStyle& del = Style(engine, *doc, "#del");
+  EXPECT_TRUE(del.text_decoration_line_through);
+  EXPECT_FALSE(del.text_decoration_underline);
+  EXPECT_EQ(del.text_decoration_style, TextDecorationStyle::kSolid);
+
+  const ComputedStyle& ins = Style(engine, *doc, "#ins");
+  EXPECT_TRUE(ins.text_decoration_underline);
+  EXPECT_FALSE(ins.text_decoration_line_through);
+
+  EXPECT_TRUE(Style(engine, *doc, "#s").text_decoration_line_through);
+  EXPECT_TRUE(Style(engine, *doc, "#u").text_decoration_underline);
+
+  const ComputedStyle& abbr = Style(engine, *doc, "#abbr");
+  EXPECT_TRUE(abbr.text_decoration_underline);
+  EXPECT_EQ(abbr.text_decoration_style, TextDecorationStyle::kDotted);
+  // Only an abbr carrying a title gets the UA underline.
+  EXPECT_FALSE(Style(engine, *doc, "#abbr2").text_decoration_underline);
+
+  EXPECT_TRUE(Style(engine, *doc, "#lt").text_decoration_line_through);
+  EXPECT_FALSE(Style(engine, *doc, "#lt").text_decoration_underline);
+  // Shorthand order is free; both line flags combine.
+  for (const char* id : {"#both", "#both2"}) {
+    EXPECT_TRUE(Style(engine, *doc, id).text_decoration_underline) << id;
+    EXPECT_TRUE(Style(engine, *doc, id).text_decoration_line_through) << id;
+  }
+  const ComputedStyle& solid = Style(engine, *doc, "#solid");
+  EXPECT_TRUE(solid.text_decoration_line_through);
+  EXPECT_EQ(solid.text_decoration_style, TextDecorationStyle::kSolid);
+
+  const ComputedStyle& none = Style(engine, *doc, "#none");
+  EXPECT_FALSE(none.text_decoration_underline);
+  EXPECT_FALSE(none.text_decoration_line_through);
+  // overline is NOT IMPLEMENTED: the keyword is ignored.
+  EXPECT_FALSE(Style(engine, *doc, "#over").text_decoration_underline);
+  EXPECT_FALSE(Style(engine, *doc, "#over").text_decoration_line_through);
+
+  // CSSOM serializes the decoration back out (and always includes the key).
+  EXPECT_EQ(SerializeForCssom(del).at("text-decoration"), "line-through");
+  EXPECT_EQ(SerializeForCssom(abbr).at("text-decoration"), "underline dotted");
+  EXPECT_EQ(SerializeForCssom(ins).at("text-decoration"), "underline");
+  EXPECT_EQ(SerializeForCssom(Style(engine, *doc, "#plain")).at("text-decoration"), "none");
+
+  // Decoration propagates to inline descendants (the engine models
+  // text-decoration as inherited; see the resolver comment in style_engine).
+  auto nested = MakeDoc("<body><del id=\"outer\"><span id=\"inner\">x</span></del></body>");
+  StyleEngine nested_engine;
+  nested_engine.ApplyStyles(*nested);
+  EXPECT_TRUE(Style(nested_engine, *nested, "#inner").text_decoration_line_through);
+}
+
+TEST(StyleTest, AuthorTextDecorationOverridesUaModRules)
+{
+  auto doc = MakeDoc("<body><style>del { text-decoration: none; }</style>"
+                     "<del id=\"d\">x</del></body>");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+  const ComputedStyle& d = Style(engine, *doc, "#d");
+  EXPECT_FALSE(d.text_decoration_line_through);
+  EXPECT_FALSE(d.text_decoration_underline);
+}
+
+// WHATWG HTML §15.3.3/§15.3.7/§15.5.14/§15.5.15 UA rules added for <menu>,
+// <search>, <dialog>, <progress> and <meter>.
+TEST(StyleTest, UaRulesForMenuSearchDialogProgressAndMeter)
+{
+  auto doc = MakeDoc(
+      "<body>"
+      "<menu id=\"menu\"><li id=\"item\"><menu id=\"nested\"><li id=\"nested-item\">b</li>"
+      "</menu></li></menu>"
+      "<search id=\"search\">x</search>"
+      "<dialog id=\"closed\">hidden</dialog>"
+      "<dialog id=\"open\" open>visible</dialog>"
+      "<progress id=\"progress\"></progress>"
+      "<meter id=\"meter\"></meter>"
+      "<span id=\"fit\" style=\"width: fit-content\">f</span>"
+      "</body>");
+  StyleEngine engine;
+  engine.ApplyStyles(*doc);
+
+  const ComputedStyle& menu = Style(engine, *doc, "#menu");
+  EXPECT_EQ(menu.display, Display::kBlock);
+  EXPECT_EQ(menu.list_style_type, ListStyleType::kDisc);
+  EXPECT_FLOAT_EQ(menu.padding_left.value, 40.0f);
+  EXPECT_FLOAT_EQ(menu.margin_top.value, 16.0f);
+  EXPECT_EQ(Style(engine, *doc, "#item").display, Display::kListItem);
+  // Nested menu lists switch to a circle at depth two.
+  EXPECT_EQ(Style(engine, *doc, "#nested").list_style_type, ListStyleType::kCircle);
+  EXPECT_EQ(Style(engine, *doc, "#nested-item").display, Display::kListItem);
+
+  EXPECT_EQ(Style(engine, *doc, "#search").display, Display::kBlock);
+
+  // dialog is hidden until [open]; open dialogs are absolutely positioned,
+  // shrink-to-fit and horizontally centered through auto margins.
+  EXPECT_EQ(Style(engine, *doc, "#closed").display, Display::kNone);
+  const ComputedStyle& open = Style(engine, *doc, "#open");
+  EXPECT_EQ(open.display, Display::kBlock);
+  EXPECT_EQ(open.position, Position::kAbsolute);
+  EXPECT_TRUE(open.margin_left_auto);
+  EXPECT_TRUE(open.margin_right_auto);
+  ASSERT_TRUE(open.width.has_value());
+  EXPECT_TRUE(open.width->fit_content);
+  EXPECT_FLOAT_EQ(open.padding_left.value, 16.0f);  // padding: 1em
+  EXPECT_FLOAT_EQ(open.border_left.value, 3.0f);    // border: solid = medium
+
+  // progress/meter are inline-block replaced boxes with this engine's
+  // 10em x 1em native gauge size.
+  for (const char* id : {"#progress", "#meter"}) {
+    const ComputedStyle& gauge = Style(engine, *doc, id);
+    EXPECT_EQ(gauge.display, Display::kInlineBlock);
+    ASSERT_TRUE(gauge.width.has_value());
+    ASSERT_TRUE(gauge.height.has_value());
+    EXPECT_FLOAT_EQ(gauge.width->value, 160.0f);
+    EXPECT_FLOAT_EQ(gauge.height->value, 16.0f);
+  }
+
+  // width: fit-content parses (and serializes) for ordinary elements too.
+  const ComputedStyle& fit = Style(engine, *doc, "#fit");
+  ASSERT_TRUE(fit.width.has_value());
+  EXPECT_TRUE(fit.width->fit_content);
+  EXPECT_EQ(SerializeForCssom(fit).at("width"), "fit-content");
+}
 } // namespace
 } // namespace neko::style
