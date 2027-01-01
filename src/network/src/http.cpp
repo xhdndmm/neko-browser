@@ -1063,7 +1063,8 @@ std::string BuildRequest(std::string_view method,
 #else
   request += "Sec-CH-UA-Platform: \"Linux\"\r\n";
 #endif
-  request += "Sec-CH-UA: \"Not_A Brand\";v=\"24\", \"Chromium\";v=\"131\", \"Google Chrome\";v=\"131\"\r\n";
+  request += "Sec-CH-UA: \"Not_A Brand\";v=\"24\", \"Chromium\";v=\"131\", \"Google "
+             "Chrome\";v=\"131\"\r\n";
   request += "Sec-CH-UA-Mobile: ?0\r\n";
   request += "Upgrade-Insecure-Requests: 1\r\n";
   if (method == "POST") {

@@ -2512,18 +2512,18 @@ TEST(StyleTest, BorderRadiusInheritCopiesParentComputedValue)
 // keywords in any order, optionally with the style keyword).
 TEST(StyleTest, TextDecorationLineThroughAndDottedFromUaAndShorthand)
 {
-  auto doc = MakeDoc(
-      "<body>"
-      "<del id=\"del\">d</del><ins id=\"ins\">i</ins><s id=\"s\">s</s><u id=\"u\">u</u>"
-      "<abbr id=\"abbr\" title=\"tip\">a</abbr><abbr id=\"abbr2\">a</abbr>"
-      "<span id=\"lt\" style=\"text-decoration: line-through\">x</span>"
-      "<span id=\"both\" style=\"text-decoration: underline line-through\">x</span>"
-      "<span id=\"both2\" style=\"text-decoration: line-through underline\">x</span>"
-      "<span id=\"solid\" style=\"text-decoration: line-through solid\">x</span>"
-      "<span id=\"none\" style=\"text-decoration: none\">x</span>"
-      "<span id=\"over\" style=\"text-decoration: overline\">x</span>"
-      "<span id=\"plain\">x</span>"
-      "</body>");
+  auto doc =
+      MakeDoc("<body>"
+              "<del id=\"del\">d</del><ins id=\"ins\">i</ins><s id=\"s\">s</s><u id=\"u\">u</u>"
+              "<abbr id=\"abbr\" title=\"tip\">a</abbr><abbr id=\"abbr2\">a</abbr>"
+              "<span id=\"lt\" style=\"text-decoration: line-through\">x</span>"
+              "<span id=\"both\" style=\"text-decoration: underline line-through\">x</span>"
+              "<span id=\"both2\" style=\"text-decoration: line-through underline\">x</span>"
+              "<span id=\"solid\" style=\"text-decoration: line-through solid\">x</span>"
+              "<span id=\"none\" style=\"text-decoration: none\">x</span>"
+              "<span id=\"over\" style=\"text-decoration: overline\">x</span>"
+              "<span id=\"plain\">x</span>"
+              "</body>");
   StyleEngine engine;
   engine.ApplyStyles(*doc);
 
@@ -2592,17 +2592,17 @@ TEST(StyleTest, AuthorTextDecorationOverridesUaModRules)
 // <search>, <dialog>, <progress> and <meter>.
 TEST(StyleTest, UaRulesForMenuSearchDialogProgressAndMeter)
 {
-  auto doc = MakeDoc(
-      "<body>"
-      "<menu id=\"menu\"><li id=\"item\"><menu id=\"nested\"><li id=\"nested-item\">b</li>"
-      "</menu></li></menu>"
-      "<search id=\"search\">x</search>"
-      "<dialog id=\"closed\">hidden</dialog>"
-      "<dialog id=\"open\" open>visible</dialog>"
-      "<progress id=\"progress\"></progress>"
-      "<meter id=\"meter\"></meter>"
-      "<span id=\"fit\" style=\"width: fit-content\">f</span>"
-      "</body>");
+  auto doc =
+      MakeDoc("<body>"
+              "<menu id=\"menu\"><li id=\"item\"><menu id=\"nested\"><li id=\"nested-item\">b</li>"
+              "</menu></li></menu>"
+              "<search id=\"search\">x</search>"
+              "<dialog id=\"closed\">hidden</dialog>"
+              "<dialog id=\"open\" open>visible</dialog>"
+              "<progress id=\"progress\"></progress>"
+              "<meter id=\"meter\"></meter>"
+              "<span id=\"fit\" style=\"width: fit-content\">f</span>"
+              "</body>");
   StyleEngine engine;
   engine.ApplyStyles(*doc);
 
@@ -2628,8 +2628,8 @@ TEST(StyleTest, UaRulesForMenuSearchDialogProgressAndMeter)
   EXPECT_TRUE(open.margin_right_auto);
   ASSERT_TRUE(open.width.has_value());
   EXPECT_TRUE(open.width->fit_content);
-  EXPECT_FLOAT_EQ(open.padding_left.value, 16.0f);  // padding: 1em
-  EXPECT_FLOAT_EQ(open.border_left.value, 3.0f);    // border: solid = medium
+  EXPECT_FLOAT_EQ(open.padding_left.value, 16.0f); // padding: 1em
+  EXPECT_FLOAT_EQ(open.border_left.value, 3.0f);   // border: solid = medium
 
   // progress/meter are inline-block replaced boxes with this engine's
   // 10em x 1em native gauge size.

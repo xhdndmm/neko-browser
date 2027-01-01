@@ -961,9 +961,8 @@ float ResolveSpec(const SizeSpec& spec, float containing)
 // and vw/vh against the viewport; calc()/min()/max()/clamp() are kept for
 // layout-time resolution).  |allow_fit_content| admits the `fit-content`
 // keyword (width only; the `<width>` production of CSS Sizing 3 accepts it).
-std::optional<SizeSpec> ParseSize(const std::string& text,
-                                  const SizeContext& ctx,
-                                  bool allow_fit_content = false)
+std::optional<SizeSpec>
+ParseSize(const std::string& text, const SizeContext& ctx, bool allow_fit_content = false)
 {
   if (allow_fit_content && base::ToLower(std::string(base::Trim(text))) == "fit-content") {
     SizeSpec spec;
@@ -2362,9 +2361,8 @@ void StyleEngine::ComputeElement(dom::Element& element,
           (action == 3 || action == 4) ? false : inherited.text_decoration_underline;
       out.text_decoration_line_through =
           (action == 3 || action == 4) ? false : inherited.text_decoration_line_through;
-      out.text_decoration_style = (action == 3 || action == 4)
-                                      ? TextDecorationStyle::kSolid
-                                      : inherited.text_decoration_style;
+      out.text_decoration_style = (action == 3 || action == 4) ? TextDecorationStyle::kSolid
+                                                               : inherited.text_decoration_style;
     } else if (property == "list-style-type") {
       out.list_style_type =
           (action == 3 || action == 4) ? ListStyleType::kDisc : inherited.list_style_type;

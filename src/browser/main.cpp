@@ -58,10 +58,10 @@ namespace {
 // The caller's RequestContext (CORS Origin, method) MUST reach the wire:
 // dropping it here made every cross-origin script fetch fail its CORS check
 // against Origin-gated APIs (Bilibili playurl and many others).
-neko::base::Result<neko::network::HttpResponse> FetchAny(
-    const neko::url::Url& url,
-    std::string_view /*cookie_header*/,
-    const neko::browser::RequestContext& context)
+neko::base::Result<neko::network::HttpResponse>
+FetchAny(const neko::url::Url& url,
+         std::string_view /*cookie_header*/,
+         const neko::browser::RequestContext& context)
 {
   if (url.scheme() == "file") {
     auto bytes = neko::storage::ReadFile(url.path());
@@ -74,15 +74,14 @@ neko::base::Result<neko::network::HttpResponse> FetchAny(
     return response;
   }
   const auto& extra = context.extra_headers;
-  const neko::network::HeaderProvider provider =
-      [extra](const neko::url::Url&) {
-        std::vector<neko::network::HttpHeader> headers;
-        headers.reserve(extra.size());
-        for (const auto& [name, value] : extra) {
-          headers.push_back({name, value});
-        }
-        return headers;
-      };
+  const neko::network::HeaderProvider provider = [extra](const neko::url::Url&) {
+    std::vector<neko::network::HttpHeader> headers;
+    headers.reserve(extra.size());
+    for (const auto& [name, value] : extra) {
+      headers.push_back({name, value});
+    }
+    return headers;
+  };
   if (context.method == "POST") {
     return neko::network::HttpPost(url, context.body, context.content_type, 5, provider);
   }
@@ -310,11 +309,7 @@ neko::base::Result<void> LoadTarget(
       phase(&phases.document);
       neko::base::ThreadPool pool;
       // Fetch and apply external <link rel=stylesheet> sheets before scripts.
-      neko::browser::FetchExternalStylesheets(
-          page,
-          url.Serialize(),
-          FetchAny,
-          pool);
+      neko::browser::FetchExternalStylesheets(page, url.Serialize(), FetchAny, pool);
       phase(&phases.stylesheets1);
       // Fetch and register @font-face web fonts so layout/paint see them.
       neko::browser::FetchWebFonts(page, url.Serialize(), FetchAny, pool);
@@ -392,27 +387,15 @@ neko::base::Result<void> LoadTarget(
       // Scripts may have injected <link rel=stylesheet> (e.g. Bing's
       // as-css-link) after the initial stylesheet pass; fetch those so the
       // fully styled cascade (wallpaper/theme rules) applies.
-      neko::browser::FetchExternalStylesheets(
-          page,
-          url.Serialize(),
-          FetchAny,
-          pool);
+      neko::browser::FetchExternalStylesheets(page, url.Serialize(), FetchAny, pool);
       phase(&phases.stylesheets2);
       // Fonts declared by script-injected sheets load here too.
       neko::browser::FetchWebFonts(page, url.Serialize(), FetchAny, pool);
       phase(&phases.fonts2);
       // Fetch and decode the page's <img>/<video> subresources (headless path).
-      neko::browser::FetchPageImages(
-          page,
-          url.Serialize(),
-          FetchAny,
-          pool);
+      neko::browser::FetchPageImages(page, url.Serialize(), FetchAny, pool);
       phase(&phases.images);
-      neko::browser::FetchPageVideos(
-          page,
-          url.Serialize(),
-          FetchAny,
-          pool);
+      neko::browser::FetchPageVideos(page, url.Serialize(), FetchAny, pool);
       // Deliver the queued image load/error events: page onload="..."
       // attributes and listeners flip placeholder/fallback state off them.
       phase(&phases.videos);

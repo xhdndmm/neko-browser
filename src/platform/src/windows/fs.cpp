@@ -51,9 +51,9 @@ base::Result<std::vector<DirEntry>> ListDirectory(const std::string& path)
     return base::Error::Io("FindNextFile(" + path + ") failed (windows error " +
                            std::to_string(win_err) + ")");
   }
-  std::sort(entries.begin(),
-            entries.end(),
-            [](const DirEntry& a, const DirEntry& b) { return a.name < b.name; });
+  std::sort(entries.begin(), entries.end(), [](const DirEntry& a, const DirEntry& b) {
+    return a.name < b.name;
+  });
   return entries;
 }
 

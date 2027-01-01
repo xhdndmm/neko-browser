@@ -879,8 +879,7 @@ RunPageScripts(renderer::Page& page,
               object_url.rfind("blob:", 0) != 0) {
             // fallthrough (non-blob srcs never reach MSE)
           }
-          if ((element.tag_name() == "video") &&
-              element.GetAttribute("src") == object_url) {
+          if ((element.tag_name() == "video") && element.GetAttribute("src") == object_url) {
             target = &element;
             return;
           }
@@ -1429,8 +1428,8 @@ int PumpScriptTimersUntilQuiet(javascript::DomBinder& binder,
       // bootstrap fallback at +2500 ms): do not settle past it just because
       // polling callbacks are not touching the DOM.
       const auto pending_next = binder.NextOneShotTimerDeadline();
-      const bool awaiting_timer =
-          pending_next.has_value() && *pending_next - std::chrono::steady_clock::now() <= kQuietBudget;
+      const bool awaiting_timer = pending_next.has_value() &&
+                                  *pending_next - std::chrono::steady_clock::now() <= kQuietBudget;
       if (!awaiting_timer && idle_turns >= settle_idle_turns &&
           std::chrono::steady_clock::now() - pump_start >= kSettleMin) {
         break;

@@ -1432,43 +1432,47 @@ TEST_F(DomBinderTest, HtmlVideoElementInheritsHtmlMediaElement)
 TEST_F(DomBinderTest, MediaCanPlayTypeAndMseProbe)
 {
   EXPECT_TRUE(EvalBool("typeof document.createElement('video').canPlayType === 'function'"));
-  EXPECT_EQ(EvalString("document.createElement('video').canPlayType('video/mp4; codecs=\"avc1.64001F\"')"), "probably");
+  EXPECT_EQ(EvalString(
+                "document.createElement('video').canPlayType('video/mp4; codecs=\"avc1.64001F\"')"),
+            "probably");
   EXPECT_EQ(EvalString("document.createElement('audio').canPlayType('audio/mpeg')"), "probably");
   EXPECT_EQ(EvalString("document.createElement('video').canPlayType('video/x-flv')"), "probably");
-  EXPECT_EQ(EvalString("document.createElement('video').canPlayType('application/octet-stream')"), "");
+  EXPECT_EQ(EvalString("document.createElement('video').canPlayType('application/octet-stream')"),
+            "");
   EXPECT_TRUE(EvalBool("typeof document.createElement('video').load === 'function'"));
-  EXPECT_TRUE(EvalBool("(function(){ var v = document.createElement('video'); v.load(); return true; })()"));
+  EXPECT_TRUE(EvalBool(
+      "(function(){ var v = document.createElement('video'); v.load(); return true; })()"));
   EXPECT_TRUE(EvalBool("typeof window.MediaSource === 'function'"));
   EXPECT_TRUE(EvalBool("window.MediaSource.isTypeSupported('video/mp4; codecs=\"avc1.42E01E\"')"));
   EXPECT_TRUE(EvalBool("!window.MediaSource.isTypeSupported('application/octet-stream')"));
   // Minimal MSE flow: construct, addSourceBuffer, createObjectURL, append.
-  EXPECT_TRUE(EvalBool(
-      "(function(){"
-      " var ms = new MediaSource();"
-      " if (ms.readyState !== 'open') return false;"
-      " var sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.64001F, mp4a.40.2\"');"
-      " if (!sb || typeof sb.appendBuffer !== 'function') return false;"
-      " var url = URL.createObjectURL(ms);"
-      " if (typeof url !== 'string' || url.indexOf('blob:') !== 0) return false;"
-      " var v = document.createElement('video'); v.src = url;"
-      " var ended = false; sb.addEventListener ? null : null;"
-      " sb.appendBuffer(new Uint8Array([0,0,0,1]));"
-      " ms.endOfStream();"
-      " return ms.readyState === 'ended';"
-      "})()"));
-  EXPECT_TRUE(EvalBool(
-      "(function(){ try { new MediaSource().addSourceBuffer('application/octet-stream');"
-      " return false; } catch (e) { return true; } })()"));
+  EXPECT_TRUE(
+      EvalBool("(function(){"
+               " var ms = new MediaSource();"
+               " if (ms.readyState !== 'open') return false;"
+               " var sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.64001F, mp4a.40.2\"');"
+               " if (!sb || typeof sb.appendBuffer !== 'function') return false;"
+               " var url = URL.createObjectURL(ms);"
+               " if (typeof url !== 'string' || url.indexOf('blob:') !== 0) return false;"
+               " var v = document.createElement('video'); v.src = url;"
+               " var ended = false; sb.addEventListener ? null : null;"
+               " sb.appendBuffer(new Uint8Array([0,0,0,1]));"
+               " ms.endOfStream();"
+               " return ms.readyState === 'ended';"
+               "})()"));
+  EXPECT_TRUE(
+      EvalBool("(function(){ try { new MediaSource().addSourceBuffer('application/octet-stream');"
+               " return false; } catch (e) { return true; } })()"));
   // MediaSource/SourceBuffer are EventTargets (dash.js attaches
   // 'sourceopen'/'updateend' listeners; a plain object threw here).
-  EXPECT_TRUE(EvalBool(
-      "(function(){ var ms = new MediaSource();"
-      " if (typeof ms.addEventListener !== 'function') return false;"
-      " var got = ''; ms.addEventListener('sourceopen', function(){ got = 'open'; });"
-      " ms.dispatchEvent(new Event('sourceopen'));"
-      " var sb = ms.addSourceBuffer('video/mp4');"
-      " return got === 'open' && typeof sb.addEventListener === 'function';"
-      "})()"));
+  EXPECT_TRUE(
+      EvalBool("(function(){ var ms = new MediaSource();"
+               " if (typeof ms.addEventListener !== 'function') return false;"
+               " var got = ''; ms.addEventListener('sourceopen', function(){ got = 'open'; });"
+               " ms.dispatchEvent(new Event('sourceopen'));"
+               " var sb = ms.addSourceBuffer('video/mp4');"
+               " return got === 'open' && typeof sb.addEventListener === 'function';"
+               "})()"));
 }
 
 TEST_F(DomBinderTest, HtmlIFrameElementReflectsSrcAndSrcDoc)
@@ -4077,7 +4081,8 @@ TEST_F(DomBinderTest, NavigatorGlobal)
   EXPECT_EQ(EvalString("navigator.languages.join(',')"), "zh-CN,en");
   EXPECT_EQ(EvalString("navigator.vendor"), "Google Inc.");
   EXPECT_TRUE(EvalBool("navigator.maxTouchPoints === 0"));
-  EXPECT_TRUE(EvalBool("navigator.hardwareConcurrency >= 1 && navigator.hardwareConcurrency <= 16"));
+  EXPECT_TRUE(
+      EvalBool("navigator.hardwareConcurrency >= 1 && navigator.hardwareConcurrency <= 16"));
   EXPECT_TRUE(EvalBool("!!navigator.userAgentData"));
   EXPECT_TRUE(EvalBool("navigator.userAgentData.mobile === false"));
   EXPECT_TRUE(EvalBool(
@@ -4088,7 +4093,8 @@ TEST_F(DomBinderTest, NavigatorGlobal)
   EXPECT_TRUE(EvalBool("navigator.webdriver === false"));
   EXPECT_TRUE(EvalBool("navigator.deviceMemory === 8"));
   EXPECT_TRUE(EvalBool("typeof navigator.getBattery === 'function'"));
-  EXPECT_TRUE(EvalBool("typeof Notification === 'function' && Notification.permission === 'denied'"));
+  EXPECT_TRUE(
+      EvalBool("typeof Notification === 'function' && Notification.permission === 'denied'"));
   EXPECT_TRUE(EvalNumber("navigator.hardwareConcurrency") >= 1.0);
   // Web APIs pages feature-detect: these exist as documented stubs (see the
   // compatibility matrix), so feature detection takes the supported branch.

@@ -304,7 +304,8 @@ JSValue RoTakeRecords(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSVal
   return records;
 }
 
-JSValue ResizeObserverConstructor(JSContext* ctx, JSValueConst /*new_target*/, int argc, JSValueConst* argv)
+JSValue
+ResizeObserverConstructor(JSContext* ctx, JSValueConst /*new_target*/, int argc, JSValueConst* argv)
 {
   Impl* impl = ImplFor(ctx, JS_UNDEFINED);
   if (impl == nullptr) {
@@ -377,8 +378,8 @@ void InstallResizeObserverGlobal(JSContext* ctx, JSValue global, Impl& impl)
                     impl.resize_observer_proto,
                     "takeRecords",
                     JS_NewCFunction(ctx, RoTakeRecords, "takeRecords", 0));
-  JSValue ctor =
-      JS_NewCFunction2(ctx, ResizeObserverConstructor, "ResizeObserver", 1, JS_CFUNC_constructor, 0);
+  JSValue ctor = JS_NewCFunction2(
+      ctx, ResizeObserverConstructor, "ResizeObserver", 1, JS_CFUNC_constructor, 0);
   JS_SetPropertyStr(ctx, ctor, "prototype", JS_DupValue(ctx, impl.resize_observer_proto));
   JS_SetPropertyStr(ctx, impl.resize_observer_proto, "constructor", JS_DupValue(ctx, ctor));
   JS_SetPropertyStr(ctx, global, "ResizeObserver", ctor);

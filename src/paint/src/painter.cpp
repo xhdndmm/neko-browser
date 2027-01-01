@@ -186,12 +186,8 @@ void PaintDetailsMarker(const layout::LayoutBox& box, DisplayList& list)
 // <progress> blue.  An indeterminate <progress> (no value attribute) paints a
 // fixed 30% bar starting at a quarter of the track as a static stand-in for
 // the browser's animated indicator.
-void PaintGaugeBox(const dom::Element& element,
-                   float x,
-                   float y,
-                   float width,
-                   float height,
-                   DisplayList& list)
+void PaintGaugeBox(
+    const dom::Element& element, float x, float y, float width, float height, DisplayList& list)
 {
   if (!(width > 0.0F) || !(height > 0.0F)) {
     return;
@@ -209,8 +205,7 @@ void PaintGaugeBox(const dom::Element& element,
       list.FillRect(x + width * 0.25F, y, width * 0.3F, height, kProgressFill);
       return;
     }
-    const float fraction =
-        std::clamp(static_cast<float>(state.value / state.max), 0.0F, 1.0F);
+    const float fraction = std::clamp(static_cast<float>(state.value / state.max), 0.0F, 1.0F);
     if (fraction > 0.0F) {
       list.FillRect(x, y, width * fraction, height, kProgressFill);
     }
@@ -219,11 +214,9 @@ void PaintGaugeBox(const dom::Element& element,
   if (tag == "meter") {
     const html::MeterState state = html::ComputeMeterState(element);
     const double span = state.max - state.min;
-    const float fraction = span > 0.0
-                               ? std::clamp(static_cast<float>((state.value - state.min) / span),
-                                            0.0F,
-                                            1.0F)
-                               : 0.0F;
+    const float fraction =
+        span > 0.0 ? std::clamp(static_cast<float>((state.value - state.min) / span), 0.0F, 1.0F)
+                   : 0.0F;
     if (fraction <= 0.0F) {
       return;
     }
@@ -244,7 +237,8 @@ void PaintGaugeBox(const dom::Element& element,
 }
 
 // Fills a box's border box with its background color, honouring border-radius.
-void FillBackground(const layout::LayoutBox& box, css::Color color, DisplayList& list){
+void FillBackground(const layout::LayoutBox& box, css::Color color, DisplayList& list)
+{
   if (box.style.border_radius.has_value()) {
     const float radius = ResolveBorderRadius(box.style.border_radius.value(), box.width);
     list.FillRoundRect(box.x, box.y, box.width, box.height, radius, color);
@@ -581,12 +575,11 @@ void Painter::PaintInFlowContent(const layout::LayoutBox& box, DisplayList& list
           pending != nullptr && !separated && gap >= 0 && gap <= space && run.background.a == 0 &&
           run.y == pending->y && run.font_size == pending->font_size &&
           run.color.r == pending->color.r && run.color.g == pending->color.g &&
-          run.color.b == pending->color.b &&           run.color.a == pending->color.a &&
+          run.color.b == pending->color.b && run.color.a == pending->color.a &&
           run.underline == pending->underline && run.line_through == pending->line_through &&
           run.underline_dotted == pending->underline_dotted &&
-          run.font_family == pending->font_family &&
-          run.font_weight == pending->font_weight && run.font_italic == pending->font_italic &&
-          pending_text.size() < 4096;
+          run.font_family == pending->font_family && run.font_weight == pending->font_weight &&
+          run.font_italic == pending->font_italic && pending_text.size() < 4096;
       if (compatible) {
         if (gap > 0) {
           pending_text += ' ';
@@ -854,8 +847,7 @@ void Painter::PaintBoxSelf(const layout::LayoutBox& box, DisplayList& list) cons
   }
 
   // <progress>/<meter> gauge content: the bar fills the content box.
-  if (box.element != nullptr &&
-      box.style.visibility != style::Visibility::kHidden &&
+  if (box.element != nullptr && box.style.visibility != style::Visibility::kHidden &&
       (box.element->tag_name() == "progress" || box.element->tag_name() == "meter")) {
     PaintGaugeBox(*box.element,
                   box.content_x(),

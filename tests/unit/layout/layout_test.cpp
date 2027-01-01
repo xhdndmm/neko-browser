@@ -4240,7 +4240,8 @@ TEST(LayoutTest, MenuIsABlockListWithMarkers)
 TEST(LayoutTest, FitContentWidthShrinkToFitsAndCentersWithAutoMargins)
 {
   Page page = Build(R"(<body style="margin: 0">
-<div id="fit" style="width: fit-content; margin: 0 auto">short</div></body>)", 800);
+<div id="fit" style="width: fit-content; margin: 0 auto">short</div></body>)",
+                    800);
   const LayoutBox* fit = FindBox(*page.root, "#fit", *page.doc);
   ASSERT_NE(fit, nullptr);
   EXPECT_GT(fit->width, 0.0f);
@@ -4255,13 +4256,14 @@ TEST(LayoutTest, DialogHiddenUntilOpenThenCenteredShrinkToFit)
 {
   Page page = Build(R"(<body style="margin: 0">
 <dialog id="closed">hidden</dialog>
-<dialog id="open" open>hi</dialog></body>)", 800);
+<dialog id="open" open>hi</dialog></body>)",
+                    800);
   EXPECT_EQ(FindBox(*page.root, "#closed", *page.doc), nullptr);
 
   // Absolutely positioned boxes live in positioned_children, which FindBox
   // does not walk.
-  const auto find_any = [&](const auto& self, const LayoutBox& box, const dom::Element* el)
-      -> const LayoutBox* {
+  const auto find_any =
+      [&](const auto& self, const LayoutBox& box, const dom::Element* el) -> const LayoutBox* {
     if (box.element == el) {
       return &box;
     }
@@ -4316,7 +4318,8 @@ TEST(LayoutTest, ProgressAndMeterAreReplacedGauges)
     for (const Line& line : box.lines) {
       for (const TextRun& run : line.runs) {
         if (run.text.find("fallback") != std::string::npos ||
-            run.text.find("low") != std::string::npos || run.text.find("hidden") != std::string::npos) {
+            run.text.find("low") != std::string::npos ||
+            run.text.find("hidden") != std::string::npos) {
           ++found;
         }
       }

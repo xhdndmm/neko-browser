@@ -16,9 +16,9 @@
 
 #include <algorithm>
 #include <cmath>
-#include <functional>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <quickjs.h>
 #include <string>
 #include <string_view>
@@ -2195,7 +2195,8 @@ JSValue ElementCanPlayType(JSContext* ctx, JSValueConst this_val, int argc, JSVa
 // HTMLMediaElement.load(): (re)selects the resource.  Loading is synchronous
 // in this engine (the browser layer fetches/decodes on its subresource
 // passes), so this only needs to exist and not throw formats players probe.
-JSValue ElementLoadMedia(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
+JSValue
+ElementLoadMedia(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
 {
   dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
   if (element == nullptr || !IsMediaElement(element)) {
@@ -2218,10 +2219,8 @@ bool MediaTypeSupportedByMse(std::string_view mime)
          essence == "audio/webm";
 }
 
-JSValue MediaSourceIsTypeSupported(JSContext* ctx,
-                                   JSValueConst /*this_val*/,
-                                   int argc,
-                                   JSValueConst* argv)
+JSValue
+MediaSourceIsTypeSupported(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
 {
   if (argc < 1) {
     return JS_FALSE;
@@ -2275,7 +2274,8 @@ void MseDispatchEvent(JSContext* ctx, JSValueConst target, const char* type)
   JS_FreeValue(ctx, event);
 }
 
-JSValue SourceBufferAppendBuffer(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+JSValue
+SourceBufferAppendBuffer(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
   Impl* impl = ImplFor(ctx, this_val);
   if (impl == nullptr) {
@@ -2356,12 +2356,16 @@ JSValue SourceBufferAppendBuffer(JSContext* ctx, JSValueConst this_val, int argc
   return JS_UNDEFINED;
 }
 
-JSValue SourceBufferChangeType(JSContext* /*ctx*/, JSValueConst /*this_val*/, int /*argc*/, JSValueConst* /*argv*/)
+JSValue SourceBufferChangeType(JSContext* /*ctx*/,
+                               JSValueConst /*this_val*/,
+                               int /*argc*/,
+                               JSValueConst* /*argv*/)
 {
   return JS_UNDEFINED;
 }
 
-JSValue MediaSourceAddSourceBuffer(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+JSValue
+MediaSourceAddSourceBuffer(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
   if (argc < 1) {
     return JS_ThrowTypeError(ctx, "addSourceBuffer requires a mime type");
@@ -2387,8 +2391,10 @@ JSValue MediaSourceAddSourceBuffer(JSContext* ctx, JSValueConst this_val, int ar
   // addSourceBuffer usually runs, so appendBuffer must read it lazily.
   JS_SetPropertyStr(ctx, buffer, "__nekoMseOwner", JS_DupValue(ctx, this_val));
   JS_SetPropertyStr(ctx, buffer, "__nekoMseUrl", JS_NewString(ctx, ""));
-  JS_SetPropertyStr(
-      ctx, buffer, "appendBuffer", JS_NewCFunction(ctx, SourceBufferAppendBuffer, "appendBuffer", 1));
+  JS_SetPropertyStr(ctx,
+                    buffer,
+                    "appendBuffer",
+                    JS_NewCFunction(ctx, SourceBufferAppendBuffer, "appendBuffer", 1));
   JS_SetPropertyStr(
       ctx, buffer, "remove", JS_NewCFunction(ctx, SourceBufferChangeType, "remove", 2));
   JS_SetPropertyStr(
@@ -2397,14 +2403,18 @@ JSValue MediaSourceAddSourceBuffer(JSContext* ctx, JSValueConst this_val, int ar
   return buffer;
 }
 
-JSValue MediaSourceEndOfStream(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
+JSValue
+MediaSourceEndOfStream(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
 {
   JS_SetPropertyStr(ctx, this_val, "readyState", JS_NewString(ctx, "ended"));
   MseDispatchEvent(ctx, this_val, "sourceclose");
   return JS_UNDEFINED;
 }
 
-JSValue MediaSourceConstructor(JSContext* ctx, JSValueConst new_target, int /*argc*/, JSValueConst* /*argv*/)
+JSValue MediaSourceConstructor(JSContext* ctx,
+                               JSValueConst new_target,
+                               int /*argc*/,
+                               JSValueConst* /*argv*/)
 {
   // EventTarget-backed so addEventListener('sourceopen') works (MSE spec:
   // MediaSource is an EventTarget).  A plain object made dispatchEvent
@@ -2419,8 +2429,10 @@ JSValue MediaSourceConstructor(JSContext* ctx, JSValueConst new_target, int /*ar
   JS_SetPropertyStr(ctx, object, "duration", JS_NewFloat64(ctx, std::nan("")));
   JS_SetPropertyStr(ctx, object, "sourceBuffers", JS_NewArray(ctx));
   JS_SetPropertyStr(ctx, object, "activeSourceBuffers", JS_NewArray(ctx));
-  JS_SetPropertyStr(
-      ctx, object, "addSourceBuffer", JS_NewCFunction(ctx, MediaSourceAddSourceBuffer, "addSourceBuffer", 1));
+  JS_SetPropertyStr(ctx,
+                    object,
+                    "addSourceBuffer",
+                    JS_NewCFunction(ctx, MediaSourceAddSourceBuffer, "addSourceBuffer", 1));
   JS_SetPropertyStr(
       ctx, object, "endOfStream", JS_NewCFunction(ctx, MediaSourceEndOfStream, "endOfStream", 0));
   JS_SetPropertyStr(ctx, object, "__nekoMseUrl", JS_NewString(ctx, ""));
@@ -2428,13 +2440,14 @@ JSValue MediaSourceConstructor(JSContext* ctx, JSValueConst new_target, int /*ar
   // attaches its sourceopen listener right after `new MediaSource()` and
   // only then fetches segments, so the event must actually fire.
   JSValue self = JS_DupValue(ctx, object);
-  JS_EnqueueJob(ctx,
-                [](JSContext* job_ctx, int /*argc*/, JSValueConst* argv) -> JSValue {
-                  MseDispatchEvent(job_ctx, argv[0], "sourceopen");
-                  return JS_UNDEFINED;
-                },
-                1,
-                &self);
+  JS_EnqueueJob(
+      ctx,
+      [](JSContext* job_ctx, int /*argc*/, JSValueConst* argv) -> JSValue {
+        MseDispatchEvent(job_ctx, argv[0], "sourceopen");
+        return JS_UNDEFINED;
+      },
+      1,
+      &self);
   JS_FreeValue(ctx, self);
   return object;
 }
@@ -2450,8 +2463,10 @@ void InstallMediaSourceGlobal(JSContext* ctx, Impl& impl)
   JSValue media_source_proto = JS_NewObjectProto(ctx, impl.event_target_proto);
   JS_SetPropertyStr(ctx, media_source_proto, "constructor", JS_DupValue(ctx, media_source_ctor));
   JS_SetPropertyStr(ctx, media_source_ctor, "prototype", media_source_proto);
-  JS_SetPropertyStr(
-      ctx, media_source_ctor, "isTypeSupported", JS_NewCFunction(ctx, MediaSourceIsTypeSupported, "isTypeSupported", 1));
+  JS_SetPropertyStr(ctx,
+                    media_source_ctor,
+                    "isTypeSupported",
+                    JS_NewCFunction(ctx, MediaSourceIsTypeSupported, "isTypeSupported", 1));
   JS_SetPropertyStr(ctx, global, "MediaSource", media_source_ctor);
   JS_FreeValue(ctx, global);
 }

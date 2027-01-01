@@ -1128,9 +1128,8 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
     // frozen Chrome version in GetUserAgent().  GREASE brand included like
     // real Chromium; getHighEntropyValues resolves with the low-entropy set.
     JSValue brands = JS_NewArray(ctx);
-    const char* brand_list[][2] = {{"Not_A Brand", "24"},
-                                   {"Chromium", "131"},
-                                   {"Google Chrome", "131"}};
+    const char* brand_list[][2] = {
+        {"Not_A Brand", "24"}, {"Chromium", "131"}, {"Google Chrome", "131"}};
     for (int i = 0; i < 3; ++i) {
       JSValue entry = JS_NewObject(ctx);
       JS_SetPropertyStr(ctx, entry, "brand", JS_NewString(ctx, brand_list[i][0]));
@@ -1156,7 +1155,8 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
                               JSValueConst /*this_val*/,
                               int /*argc*/,
                               JSValueConst* /*argv*/) -> JSValue {
-      const char* list[][2] = {{"Not_A Brand", "24"}, {"Chromium", "131"}, {"Google Chrome", "131"}};
+      const char* list[][2] = {
+          {"Not_A Brand", "24"}, {"Chromium", "131"}, {"Google Chrome", "131"}};
       JSValue full = JS_NewArray(inner_ctx);
       for (int i = 0; i < 3; ++i) {
         JSValue entry = JS_NewObject(inner_ctx);
@@ -1182,8 +1182,10 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
       JS_SetPropertyStr(inner_ctx, hints, "mobile", JS_FALSE);
       return ResolvePromise(inner_ctx, hints);
     };
-    JS_SetPropertyStr(
-        ctx, ua_data, "getHighEntropyValues", JS_NewCFunction(ctx, ua_high_entropy, "getHighEntropyValues", 1));
+    JS_SetPropertyStr(ctx,
+                      ua_data,
+                      "getHighEntropyValues",
+                      JS_NewCFunction(ctx, ua_high_entropy, "getHighEntropyValues", 1));
     JS_SetPropertyStr(ctx, ua_data, "toJSON", JS_NewCFunction(ctx, ua_high_entropy, "toJSON", 0));
     JS_SetPropertyStr(ctx, navigator, "userAgentData", ua_data);
     JS_FreeValue(ctx, brands);
@@ -1203,17 +1205,14 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
       return mime;
     };
     JSValue mime_types = JS_NewArray(ctx);
-    const char* mime_pairs[][2] = {{"application/pdf", "pdf"},
-                                   {"text/pdf", "pdf"}};
+    const char* mime_pairs[][2] = {{"application/pdf", "pdf"}, {"text/pdf", "pdf"}};
     for (unsigned i = 0; i < 2; ++i) {
       JSValue mime = make_mime(mime_pairs[i][0], mime_pairs[i][1]);
       JS_SetPropertyStr(ctx, mime_types, mime_pairs[i][0], JS_DupValue(ctx, mime));
       JS_SetPropertyUint32(ctx, mime_types, i, mime);
     }
-    auto mime_item = [](JSContext* inner_ctx,
-                        JSValueConst this_val,
-                        int argc,
-                        JSValueConst* argv) -> JSValue {
+    auto mime_item =
+        [](JSContext* inner_ctx, JSValueConst this_val, int argc, JSValueConst* argv) -> JSValue {
       if (argc < 1) {
         return JS_NULL;
       }
@@ -1225,10 +1224,8 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
       JSValue entry = JS_GetPropertyUint32(inner_ctx, this_val, static_cast<uint32_t>(idx));
       return JS_IsUndefined(entry) ? JS_NULL : entry;
     };
-    auto mime_named = [](JSContext* inner_ctx,
-                         JSValueConst this_val,
-                         int argc,
-                         JSValueConst* argv) -> JSValue {
+    auto mime_named =
+        [](JSContext* inner_ctx, JSValueConst this_val, int argc, JSValueConst* argv) -> JSValue {
       if (argc < 1) {
         return JS_NULL;
       }
@@ -1257,14 +1254,12 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
     JS_SetPropertyStr(ctx, pdf_plugin, "1", make_mime("text/pdf", "pdf"));
     JS_SetPropertyUint32(ctx, plugins, 0, pdf_plugin);
     JS_SetPropertyStr(ctx, plugins, "item", JS_NewCFunction(ctx, mime_item, "item", 1));
-    JS_SetPropertyStr(
-        ctx, plugins, "namedItem", JS_NewCFunction(ctx, mime_named, "namedItem", 1));
+    JS_SetPropertyStr(ctx, plugins, "namedItem", JS_NewCFunction(ctx, mime_named, "namedItem", 1));
     auto plugin_refresh = [](JSContext* /*inner_ctx*/,
                              JSValueConst /*this_val*/,
                              int /*argc*/,
                              JSValueConst* /*argv*/) -> JSValue { return JS_UNDEFINED; };
-    JS_SetPropertyStr(
-        ctx, plugins, "refresh", JS_NewCFunction(ctx, plugin_refresh, "refresh", 0));
+    JS_SetPropertyStr(ctx, plugins, "refresh", JS_NewCFunction(ctx, plugin_refresh, "refresh", 0));
     JS_SetPropertyStr(ctx, navigator, "plugins", plugins);
 
     // navigator.storage (StorageManager): estimate()/persisted() stubs.
@@ -1275,8 +1270,7 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
                                JSValueConst* /*argv*/) -> JSValue {
       JSValue estimate = JS_NewObject(inner_ctx);
       JS_SetPropertyStr(inner_ctx, estimate, "usage", JS_NewFloat64(inner_ctx, 0));
-      JS_SetPropertyStr(
-          inner_ctx, estimate, "quota", JS_NewFloat64(inner_ctx, 10737418240.0));
+      JS_SetPropertyStr(inner_ctx, estimate, "quota", JS_NewFloat64(inner_ctx, 10737418240.0));
       return ResolvePromise(inner_ctx, estimate);
     };
     auto storage_persisted = [](JSContext* inner_ctx,
@@ -1404,7 +1398,8 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
       JS_SetPropertyStr(inner_ctx, battery, "level", JS_NewFloat64(inner_ctx, 1.0));
       return ResolvePromise(inner_ctx, battery);
     };
-    JS_SetPropertyStr(ctx, navigator, "getBattery", JS_NewCFunction(ctx, get_battery, "getBattery", 0));
+    JS_SetPropertyStr(
+        ctx, navigator, "getBattery", JS_NewCFunction(ctx, get_battery, "getBattery", 0));
   }
 
   JS_SetPropertyStr(ctx, window, "navigator", JS_DupValue(ctx, navigator)); // steals dup
@@ -1591,8 +1586,8 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
       JSValue object = JS_NewObject(inner_ctx);
       return object;
     };
-    JSValue notification = JS_NewCFunction2(
-        ctx, notification_ctor, "Notification", 1, JS_CFUNC_constructor, 0);
+    JSValue notification =
+        JS_NewCFunction2(ctx, notification_ctor, "Notification", 1, JS_CFUNC_constructor, 0);
     JS_SetPropertyStr(ctx, notification, "permission", JS_NewString(ctx, "denied"));
     JS_SetPropertyStr(ctx, notification, "maxActions", JS_NewInt32(ctx, 0));
     auto request_permission = [](JSContext* inner_ctx,

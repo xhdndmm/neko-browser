@@ -2,8 +2,8 @@
 
 #include "neko/platform/fs.h"
 
-#include <atomic>
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -53,9 +53,9 @@ base::Result<std::vector<DirEntry>> ListDirectory(const std::string& path)
     entries.push_back(std::move(entry));
   }
   ::closedir(dir);
-  std::sort(entries.begin(),
-            entries.end(),
-            [](const DirEntry& a, const DirEntry& b) { return a.name < b.name; });
+  std::sort(entries.begin(), entries.end(), [](const DirEntry& a, const DirEntry& b) {
+    return a.name < b.name;
+  });
   return entries;
 }
 

@@ -38,8 +38,8 @@ enum class MeterRegion
 {
   kOptimum,    // in the region containing the optimum point
   kSuboptimal, // adjacent region
-  kPoor         // the region farthest from the optimum (only when optimum is
-                // outside [low, high])
+  kPoor        // the region farthest from the optimum (only when optimum is
+               // outside [low, high])
 };
 
 ProgressState ComputeProgressState(const dom::Element& element);

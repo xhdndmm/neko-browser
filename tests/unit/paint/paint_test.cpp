@@ -1615,19 +1615,19 @@ TEST(PainterTest, RelativeZIndexJoinsParentZOrder)
 // indeterminate progress paints a fixed 30% bar starting at a quarter.
 TEST(PainterTest, ProgressAndMeterPaintGaugeBars)
 {
-  auto doc = html::Parser(
-                 "<body style=\"margin:0\">"
-                 "<progress id=\"p\" value=\"50\" max=\"100\" "
-                 "style=\"width:100px;height:10px\"></progress>"
-                 "<meter id=\"m\" value=\"0.5\" min=\"0\" max=\"1\" "
-                 "style=\"width:100px;height:10px\"></meter>"
-                 "<progress id=\"ind\" style=\"width:100px;height:10px\"></progress>"
-                 "<meter id=\"poor\" value=\"0.9\" min=\"0\" max=\"1\" low=\"0.5\" high=\"0.7\" "
-                 "optimum=\"0.2\" style=\"width:100px;height:10px\"></meter>"
-                 "<meter id=\"sub\" value=\"0.6\" min=\"0\" max=\"1\" low=\"0.5\" high=\"0.7\" "
-                 "optimum=\"0.2\" style=\"width:100px;height:10px\"></meter>"
-                 "</body>")
-                 .Parse();
+  auto doc =
+      html::Parser("<body style=\"margin:0\">"
+                   "<progress id=\"p\" value=\"50\" max=\"100\" "
+                   "style=\"width:100px;height:10px\"></progress>"
+                   "<meter id=\"m\" value=\"0.5\" min=\"0\" max=\"1\" "
+                   "style=\"width:100px;height:10px\"></meter>"
+                   "<progress id=\"ind\" style=\"width:100px;height:10px\"></progress>"
+                   "<meter id=\"poor\" value=\"0.9\" min=\"0\" max=\"1\" low=\"0.5\" high=\"0.7\" "
+                   "optimum=\"0.2\" style=\"width:100px;height:10px\"></meter>"
+                   "<meter id=\"sub\" value=\"0.6\" min=\"0\" max=\"1\" low=\"0.5\" high=\"0.7\" "
+                   "optimum=\"0.2\" style=\"width:100px;height:10px\"></meter>"
+                   "</body>")
+          .Parse();
   style::StyleEngine styles;
   styles.ApplyStyles(*doc);
   layout::LayoutEngine layout(styles);
@@ -1645,8 +1645,7 @@ TEST(PainterTest, ProgressAndMeterPaintGaugeBars)
   bool meter_poor = false;
   bool meter_suboptimal = false;
   for (const DrawCommand& command : list.commands()) {
-    if (command.type != CommandType::kFillRect || command.height < 9.9f ||
-        command.height > 10.1f) {
+    if (command.type != CommandType::kFillRect || command.height < 9.9f || command.height > 10.1f) {
       continue;
     }
     if (command.color == blue && std::fabs(command.width - 50.0f) < 0.01f) {

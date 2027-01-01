@@ -878,10 +878,8 @@ JSValue ElementSetDialogReturnValue(JSContext* ctx, JSValueConst this_val, JSVal
   return JS_UNDEFINED;
 }
 
-JSValue ElementDialogShow(JSContext* ctx,
-                          JSValueConst this_val,
-                          int /*argc*/,
-                          JSValueConst* /*argv*/)
+JSValue
+ElementDialogShow(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
 {
   dom::HTMLDialogElement* dialog = DialogOf(ctx, this_val);
   if (dialog == nullptr) {
@@ -903,10 +901,8 @@ JSValue ElementDialogShow(JSContext* ctx,
   return JS_UNDEFINED;
 }
 
-JSValue ElementDialogShowModal(JSContext* ctx,
-                               JSValueConst this_val,
-                               int /*argc*/,
-                               JSValueConst* /*argv*/)
+JSValue
+ElementDialogShowModal(JSContext* ctx, JSValueConst this_val, int /*argc*/, JSValueConst* /*argv*/)
 {
   dom::HTMLDialogElement* dialog = DialogOf(ctx, this_val);
   if (dialog == nullptr) {
@@ -926,10 +922,7 @@ JSValue ElementDialogShowModal(JSContext* ctx,
   return JS_UNDEFINED;
 }
 
-JSValue ElementDialogClose(JSContext* ctx,
-                           JSValueConst this_val,
-                           int argc,
-                           JSValueConst* argv)
+JSValue ElementDialogClose(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
 {
   dom::HTMLDialogElement* dialog = DialogOf(ctx, this_val);
   if (dialog == nullptr) {
@@ -962,9 +955,7 @@ JSValue ElementDialogClose(JSContext* ctx,
 // HTMLModElement (HTML §4.15.3, <ins>/<del>): cite and dateTime are plain
 // content-attribute reflectors.
 // ---------------------------------------------------------------------------
-JSValue ReflectStringAttribute(JSContext* ctx,
-                               JSValueConst this_val,
-                               std::string_view name)
+JSValue ReflectStringAttribute(JSContext* ctx, JSValueConst this_val, std::string_view name)
 {
   dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
   if (element == nullptr) {
@@ -1040,10 +1031,8 @@ std::string GaugeNumberText(double number)
   return std::to_string(number);
 }
 
-JSValue SetGaugeAttribute(JSContext* ctx,
-                          JSValueConst this_val,
-                          JSValueConst value,
-                          std::string_view name)
+JSValue
+SetGaugeAttribute(JSContext* ctx, JSValueConst this_val, JSValueConst value, std::string_view name)
 {
   dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
   if (element == nullptr) {

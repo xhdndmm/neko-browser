@@ -219,7 +219,6 @@ JSValue CallEventListener(
 JSValue ResolvePromise(JSContext* ctx, JSValue value);
 JSValue RejectPromise(JSContext* ctx, const std::string& message);
 
-
 // ---------------------------------------------------------------------------
 // CSSStyleDeclaration wrappers are distinct from node wrappers.
 JSValue ElementGetStyle(JSContext* ctx, JSValueConst this_val);
@@ -617,10 +616,8 @@ JSValue ElementSetVideoCurrentTime(JSContext* ctx, JSValueConst this_val, JSValu
 JSValue ElementGetVideoPaused(JSContext* ctx, JSValueConst this_val);
 JSValue ElementCanPlayType(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 JSValue ElementLoadMedia(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
-JSValue MediaSourceIsTypeSupported(JSContext* ctx,
-                                   JSValueConst this_val,
-                                   int argc,
-                                   JSValueConst* argv);
+JSValue
+MediaSourceIsTypeSupported(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 void InstallMediaSourceGlobal(JSContext* ctx, Impl& impl);
 
 // ui_binding.cpp: the Audio() media-element factory (HTML §4.8.12).

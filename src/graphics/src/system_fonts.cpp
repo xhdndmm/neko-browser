@@ -202,15 +202,14 @@ std::vector<std::string> ScanFontDirectories(const std::vector<std::string>& roo
         if (name_lower.size() < 4) {
           continue;
         }
-        const std::string_view suffix =
-            std::string_view(name_lower).substr(name_lower.size() - 4);
+        const std::string_view suffix = std::string_view(name_lower).substr(name_lower.size() - 4);
         if (suffix != ".ttf" && suffix != ".otf" && suffix != ".ttc") {
           continue;
         }
         const std::string& lowered = Fold(entry.name);
-        if (std::any_of(exclusions.begin(),
-                        exclusions.end(),
-                        [&lowered](std::string_view ex) { return NameMatches(lowered, ex); })) {
+        if (std::any_of(exclusions.begin(), exclusions.end(), [&lowered](std::string_view ex) {
+              return NameMatches(lowered, ex);
+            })) {
           continue;
         }
         if (NameMatches(lowered, keyword)) {
@@ -258,8 +257,7 @@ FamilyProbe FamilyKeywords(GenericFamily family)
              "sourcehansans"},
             kProseExclusions};
   case GenericFamily::kSerif:
-    return {{"dejavuserif", "liberationserif", "notoserif", "sourcehanserif"},
-            kProseExclusions};
+    return {{"dejavuserif", "liberationserif", "notoserif", "sourcehanserif"}, kProseExclusions};
   case GenericFamily::kMonospace:
     return {{"dejavusansmono",
              "liberationmono",
@@ -334,8 +332,8 @@ std::vector<std::string> FindSystemFonts(GenericFamily family)
   // keep priority; this only fills in what they missed.
   const FamilyProbe probe = FamilyKeywords(family);
   const std::vector<std::string> keywords(probe.keywords.begin(), probe.keywords.end());
-  for (const std::string& path : ScanFontDirectories(SystemFontRoots(), keywords,
-                                                     probe.exclusions)) {
+  for (const std::string& path :
+       ScanFontDirectories(SystemFontRoots(), keywords, probe.exclusions)) {
     if (std::find(found.begin(), found.end(), path) == found.end()) {
       found.push_back(path);
     }
