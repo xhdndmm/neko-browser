@@ -363,31 +363,44 @@ TEST(SystemFontsTest, SansResultsNeverIncludeMonoFaces)
   }
 }
 
-TEST(SystemFontsTest, RegularFaceSortsBeforeBoldWhenBothExist)
+// True when |path| names a bold/italic/oblique (or black) face without a
+// regular designation: such a file must never be the primary face of a
+// family while an unstyled face exists.
+bool IsStyledVariantFont(const std::string& path)
+{
+  std::string lowered = path;
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  const bool bold =
+      lowered.find("bold") != std::string::npos || lowered.find("black") != std::string::npos;
+  const bool italic =
+      lowered.find("italic") != std::string::npos || lowered.find("oblique") != std::string::npos;
+  return (bold || italic) && lowered.find("regular") == std::string::npos;
+}
+
+TEST(SystemFontsTest, StyleVariantsNeverPrecedeARegularFace)
 {
   // Regression: directory order puts "…-Bold.ttf" before "…-Regular.ttf"; the
-  // scan must rank regular first because callers take result[0] as the
-  // family's primary face (plain text would otherwise render bold).
+  // scan ranks regular faces first because callers take the first entry of a
+  // scan-sourced family as its primary face (plain text would otherwise
+  // render bold).  Hand-named candidates (DejaVuSans.ttf) carry no "regular"
+  // in their filename yet are still regular faces, so the invariant cannot
+  // be "the first entry says regular": instead every weight/style variant
+  // file must be preceded by at least one unstyled face of the family.
   const std::vector<std::string> fonts = FindSystemFonts(GenericFamily::kSansSerif);
-  if (fonts.size() < 2) {
-    GTEST_SKIP() << "single-face environment";
+  const bool has_unstyled = std::any_of(
+      fonts.begin(), fonts.end(), [](const std::string& p) { return !IsStyledVariantFont(p); });
+  if (!has_unstyled) {
+    GTEST_SKIP() << "environment ships only style variants";
   }
-  const std::string& first = fonts[0];
-  for (size_t i = 1; i < fonts.size(); ++i) {
-    auto rank = [](const std::string& p) {
-      const std::string l = [](const std::string& raw) {
-        std::string out = raw;
-        std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-          return static_cast<char>(std::tolower(c));
-        });
-        return out;
-      }(p);
-      if (l.find("regular") != std::string::npos) {
-        return 0;
-      }
-      return 1;
-    };
-    EXPECT_LE(rank(first), rank(fonts[i])) << first << " must precede " << fonts[i];
+  bool seen_unstyled = false;
+  for (const std::string& path : fonts) {
+    if (IsStyledVariantFont(path)) {
+      EXPECT_TRUE(seen_unstyled) << "styled variant " << path << " precedes every unstyled face";
+    } else {
+      seen_unstyled = true;
+    }
   }
 }
 
