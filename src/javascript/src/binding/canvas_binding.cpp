@@ -131,7 +131,10 @@ JSValue WebGLGetParameter(JSContext* ctx, JSValueConst this_value, int argc, JSV
       if (param.is_string) {
         return JS_NewString(ctx, param.string_value);
       }
-      return JS_NewInt64(ctx, param.number_value);
+      // The numeric params are all integral WebGL constants (see
+      // kWebGLParams); the double field exists because the same table also
+      // serves the float-typed accessors.
+      return JS_NewInt64(ctx, static_cast<std::int64_t>(param.number_value));
     }
   }
   return JS_NULL;
