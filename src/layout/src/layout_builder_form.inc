@@ -116,7 +116,7 @@
         return nullptr; // unreachable: handled above
       }
 
-      if (box->style.width.has_value()) {
+      if (HasSpecifiedWidth(box->style)) {
         content_width = SpecToContent(
             box->style.width.value(), containing_width, border_padding_w, box->style.box_sizing);
       }

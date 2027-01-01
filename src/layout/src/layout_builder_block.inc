@@ -76,10 +76,12 @@ BuildInlineBlock(dom::Element& element, float containing_width, float percent_ba
   const float border_padding_w =
       box->border_left + box->border_right + box->padding_left + box->padding_right;
   float content_width;
-  if (box->style.width.has_value()) {
+  if (HasSpecifiedWidth(box->style)) {
     content_width = SpecToContent(
         box->style.width.value(), containing_width, border_padding_w, box->style.box_sizing);
   } else {
+    // width:auto (fill/fit available) or width:fit-content both shrink-to-fit
+    // here, which is inline-block's CSS 2.2 §10.3.9 / CSS Sizing 3 rule.
     const float extras = box->margin_left + box->margin_right + border_padding_w;
     const float available = std::max(0.0f, containing_width - extras);
     const IntrinsicWidths w = MeasureContent(element, styles, registry);
@@ -149,7 +151,7 @@ BuildInlineBlock(dom::Element& element, float containing_width, float percent_ba
     content_height = definite_height; // specified height wins (10.6.2)
   } else if (box->style.height.has_value() && definite_height > 0) {
     content_height = definite_height; // definite percentage: exact
-  } else if (box->style.aspect_ratio.has_value() && box->style.width.has_value()) {
+  } else if (box->style.aspect_ratio.has_value() && HasSpecifiedWidth(box->style)) {
     // aspect-ratio (CSS Box Sizing 4): definite width, auto height.
     content_height = content_width / box->style.aspect_ratio.value();
   }
@@ -200,13 +202,15 @@ std::unique_ptr<LayoutBox> BuildFloat(dom::Element& element,
   const float border_padding_w =
       box->border_left + box->border_right + box->padding_left + box->padding_right;
   float content_width;
-  if (box->style.width.has_value()) {
+  if (HasSpecifiedWidth(box->style)) {
     content_width = SpecToContent(
         box->style.width.value(), containing_width, border_padding_w, box->style.box_sizing);
   } else if (replaced_media) {
     // A floated replaced box shrink-to-fits to its replaced size.
     content_width = replaced_w;
   } else {
+    // width:auto and width:fit-content both shrink-to-fit (CSS 2.2 §10.3.5
+    // for floats; CSS Sizing 3 for fit-content).
     const float extras = box->margin_left + box->margin_right + border_padding_w;
     const float available = std::max(0.0f, containing_width - extras);
     const IntrinsicWidths w = MeasureContent(element, styles, registry);
@@ -290,7 +294,7 @@ std::unique_ptr<LayoutBox> BuildFloat(dom::Element& element,
   if (box->style.height.has_value() && !box->style.height.value().percent) {
     content_height = SpecToContent(
         box->style.height.value(), containing_width, border_padding_h, box->style.box_sizing);
-  } else if (box->style.aspect_ratio.has_value() && box->style.width.has_value()) {
+  } else if (box->style.aspect_ratio.has_value() && HasSpecifiedWidth(box->style)) {
     content_height = content_width / box->style.aspect_ratio.value();
   }
   box->height = content_height + border_padding_h;
@@ -884,7 +888,7 @@ std::unique_ptr<LayoutBox> BuildBlock(dom::Element& element,
   const float border_padding_w =
       box->border_left + box->border_right + box->padding_left + box->padding_right;
   float content_width;
-  if (box->style.width.has_value()) {
+  if (HasSpecifiedWidth(box->style)) {
     // box-sizing: with border-box the specified width covers border+padding.
     content_width = SpecToContent(
         box->style.width.value(), containing_width, border_padding_w, box->style.box_sizing);
@@ -892,6 +896,15 @@ std::unique_ptr<LayoutBox> BuildBlock(dom::Element& element,
     // CSS width > presentational width attribute > intrinsic size (with
     // aspect-ratio preservation for a single axis).
     content_width = replaced_w;
+  } else if (box->style.width.has_value()) {
+    // width: fit-content (CSS Sizing 3 §5.1): shrink-to-fit the content,
+    // min(max(min-content, available), max-content), with the available
+    // width reduced by this box's margins and box edges.  CenterWithAutoMargins
+    // below then centers a fit-content box with `margin: auto`.
+    const float extras = box->margin_left + box->margin_right + border_padding_w;
+    const float available = std::max(0.0f, containing_width - extras);
+    const IntrinsicWidths w = MeasureContent(element, styles, registry);
+    content_width = std::min(std::max(w.min, available), w.max);
   } else {
     content_width = containing_width - box->margin_left - box->margin_right - border_padding_w;
     if (content_width < 0) {
@@ -1024,7 +1037,7 @@ std::unique_ptr<LayoutBox> BuildBlock(dom::Element& element,
       content_height = SpecToContent(
           box->style.height.value(), containing_width, border_padding_h, box->style.box_sizing);
     }
-  } else if (box->style.aspect_ratio.has_value() && box->style.width.has_value()) {
+  } else if (box->style.aspect_ratio.has_value() && HasSpecifiedWidth(box->style)) {
     content_height = content_width / box->style.aspect_ratio.value();
   }
   auto clamp_height = [&](const style::SizeSpec& spec, bool as_min) {
@@ -1109,7 +1122,7 @@ std::unique_ptr<LayoutBox> BuildAbsolute(dom::Element& element,
   const float available = std::max(0.0f, cb_w - inset_x - extras);
 
   float content_width;
-  if (box->style.width.has_value()) {
+  if (HasSpecifiedWidth(box->style)) {
     content_width =
         SpecToContent(box->style.width.value(), cb_w, border_padding_w, box->style.box_sizing);
   } else if (IsReplacedElement(element.tag_name())) {
@@ -1121,14 +1134,18 @@ std::unique_ptr<LayoutBox> BuildAbsolute(dom::Element& element,
     ComputeReplacedSize(box->style, element, img, cb_w, cb_h, replaced_w, replaced_h, box.get());
     content_width = replaced_w;
     box->image = img;
-  } else if (!box->style.left_auto && !box->style.right_auto) {
+  } else if (!box->style.left_auto && !box->style.right_auto &&
+             !(box->style.width.has_value() && box->style.width->fit_content)) {
     // Constraint equation: left + width + right = containing block width.
+    // (width: fit-content never stretches to satisfy it; it shrink-to-fits
+    // in the branch below, like a browser.)
     content_width = cb_w - left_inset - right_inset - extras;
     if (content_width < 0) {
       content_width = 0;
     }
   } else {
-    // shrink-to-fit.
+    // shrink-to-fit (auto width with an indefinite constraint equation, or
+    // an explicit width: fit-content).
     const IntrinsicWidths w = MeasureContent(element, styles, registry);
     content_width = std::min(std::max(w.min, available), w.max);
   }
@@ -1211,22 +1228,51 @@ std::unique_ptr<LayoutBox> BuildAbsolute(dom::Element& element,
   // border-box origin is then inset by the used margin.  With both insets
   // auto the box stays at its static position instead of the containing
   // block origin; fixed boxes remain pinned to the containing block.
-  const bool fixed = box->style.position == style::Position::kFixed;
-  float x = cb_x + box->margin_left;
-  if (!box->style.left_auto) {
-    x = cb_x + left_inset + box->margin_left;
-  } else if (!box->style.right_auto) {
-    x = cb_x + cb_w - right_inset - box->margin_right - box->width;
-  } else if (!fixed) {
-    x = cb_x + static_x + box->margin_left;
+  // CSS 2.2 §10.3.7 / §10.6.4: when both insets on an axis are definite, any
+  // `margin: auto` on that axis absorbs the remaining space; two auto margins
+  // split it equally.  This is what centers a UA dialog:
+  //   dialog { position: absolute; left: 0; right: 0; margin: auto;
+  //            width: fit-content; }
+  float used_margin_left = box->margin_left;
+  float used_margin_right = box->margin_right;
+  if (!box->style.left_auto && !box->style.right_auto) {
+    const float remaining = cb_w - left_inset - right_inset - box->width;
+    if (box->style.margin_left_auto && box->style.margin_right_auto) {
+      used_margin_left = used_margin_right = remaining / 2.0f;
+    } else if (box->style.margin_left_auto) {
+      used_margin_left = remaining;
+    } else if (box->style.margin_right_auto) {
+      used_margin_right = remaining;
+    }
   }
-  float y = cb_y + box->margin_top;
-  if (!box->style.top_auto) {
-    y = cb_y + top_inset + box->margin_top;
-  } else if (!box->style.bottom_auto) {
-    y = cb_y + cb_h - bottom_inset - box->margin_bottom - box->height;
+  float used_margin_top = box->margin_top;
+  float used_margin_bottom = box->margin_bottom;
+  if (!box->style.top_auto && !box->style.bottom_auto) {
+    const float remaining = cb_h - top_inset - bottom_inset - box->height;
+    if (box->style.margin_top_auto && box->style.margin_bottom_auto) {
+      used_margin_top = used_margin_bottom = remaining / 2.0f;
+    } else if (box->style.margin_top_auto) {
+      used_margin_top = remaining;
+    } else if (box->style.margin_bottom_auto) {
+      used_margin_bottom = remaining;
+    }
+  }
+  const bool fixed = box->style.position == style::Position::kFixed;
+  float x = cb_x + used_margin_left;
+  if (!box->style.left_auto) {
+    x = cb_x + left_inset + used_margin_left;
+  } else if (!box->style.right_auto) {
+    x = cb_x + cb_w - right_inset - used_margin_right - box->width;
   } else if (!fixed) {
-    y = cb_y + static_y + box->margin_top;
+    x = cb_x + static_x + used_margin_left;
+  }
+  float y = cb_y + used_margin_top;
+  if (!box->style.top_auto) {
+    y = cb_y + top_inset + used_margin_top;
+  } else if (!box->style.bottom_auto) {
+    y = cb_y + cb_h - bottom_inset - used_margin_bottom - box->height;
+  } else if (!fixed) {
+    y = cb_y + static_y + used_margin_top;
   }
   TranslateBox(*box, x, y); // content was laid out at the local (0,0)
   return box;

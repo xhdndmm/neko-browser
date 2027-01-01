@@ -36,6 +36,9 @@ std::string Linear(const CalcTerm& term)
 
 std::string Size(const SizeSpec& size)
 {
+  if (size.fit_content) {
+    return "fit-content";
+  }
   if (size.is_extremum || size.is_clamp) {
     std::string result = size.is_clamp ? "clamp(" : size.extremum_is_max ? "max(" : "min(";
     for (std::size_t i = 0; i < size.extremum_args.size(); ++i) {

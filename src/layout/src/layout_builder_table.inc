@@ -43,12 +43,14 @@
       const float available_content =
           containing_width - table->margin_left - table->margin_right - border_padding_w;
       float content_width;
-      if (table->style.width.has_value()) {
+      if (HasSpecifiedWidth(table->style)) {
         content_width = SpecToContent(table->style.width.value(),
                                       containing_width,
                                       border_padding_w,
                                       table->style.box_sizing);
       } else {
+        // width:auto and width:fit-content both let the table shrink-wrap its
+        // content below.
         content_width = std::max(0.0f, available_content);
       }
       table->width = content_width + border_padding_w;
@@ -214,7 +216,7 @@
         const bool nowrap = cell.style.white_space == style::WhiteSpace::kNowrap;
         column.minimum = std::max(column.minimum, (nowrap ? w.max : w.min) + extras);
         float preferred = w.max + extras;
-        if (cell.style.width) {
+        if (cell.style.width && !cell.style.width->fit_content) {
           const style::SizeSpec& width = *cell.style.width;
           if (width.percent) {
             column.percent = std::max(column.percent, width.value);
@@ -227,7 +229,7 @@
       }
 
       IntrinsicWidths intrinsic = MeasureTableGrid(columns, available_content);
-      if (!table->style.width.has_value()) {
+      if (!HasSpecifiedWidth(table->style)) {
         // A caption's natural width also contributes to the table's
         // max-content width (the table must be wide enough to hold it).
         for (dom::Node* child : element.ChildNodes()) {

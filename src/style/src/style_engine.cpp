@@ -74,7 +74,7 @@ body { display: block; margin: 8px; }
 div, p, section, article, aside, header, footer, nav, main, hgroup,
 h1, h2, h3, h4, h5, h6,
 address, blockquote, pre, figure, figcaption, form, fieldset, legend, details,
-summary, hr, dl, dt, dd, ul, ol { display: block; }
+summary, hr, dl, dt, dd, ul, ol, menu, search, dialog { display: block; }
 /* <details>/<summary> are block boxes (see the list above).  WHATWG HTML
    §15.5.5 describes the disclosure control as `details > summary:first-of-type
    { display: list-item; list-style-type: disclosure-closed }` (disclosure-open
@@ -159,16 +159,26 @@ h3 { font-size: 1.17em; font-weight: bold; margin-top: 1em; margin-bottom: 1em; 
 h4 { font-size: 1em; font-weight: bold; margin-top: 1.33em; margin-bottom: 1.33em; }
 h5 { font-size: 0.83em; font-weight: bold; margin-top: 1.67em; margin-bottom: 1.67em; }
 h6 { font-size: 0.67em; font-weight: bold; margin-top: 2.33em; margin-bottom: 2.33em; }
-ul, ol { margin-top: 1em; margin-bottom: 1em; padding-left: 40px; }
+ul, ol, menu { margin-top: 1em; margin-bottom: 1em; padding-left: 40px; }
 dl { margin-top: 1em; margin-bottom: 1em; }
 dd { margin-left: 40px; }
 dl dl { margin-top: 0; margin-bottom: 0; }
 li { display: list-item; }
-ul { list-style-type: disc; }
+ul, menu { list-style-type: disc; }
 ol { list-style-type: decimal; }
-ul ul, ul ol, ol ul, ol ol { margin-top: 0; margin-bottom: 0; }
-ul ul, ol ul { list-style-type: circle; }
-ul ul ul, ol ul ul { list-style-type: square; }
+/* §15.3.7 Lists: nested lists collapse their block margins and non-ordered
+   inner lists switch to a circle (depth 2) / square (depth 3) marker.  The
+   spec writes these with :is(); expanded here because :is() is not
+   implemented (see the form-control note above). */
+ul ul, ul ol, ul menu, ol ul, ol ol, ol menu, menu ul, menu ol, menu menu {
+  margin-top: 0; margin-bottom: 0;
+}
+ul ul, ol ul, menu ul, ul menu, ol menu, menu menu { list-style-type: circle; }
+ul ul ul, ul ul menu, ul ol ul, ul ol menu, ul menu ul, ul menu menu,
+ol ul ul, ol ul menu, ol ol ul, ol ol menu, ol menu ul, ol menu menu,
+menu ul ul, menu ul menu, menu ol ul, menu ol menu, menu menu ul, menu menu menu {
+  list-style-type: square;
+}
 /* §15.3.11 / CSS Text: a <pre> is defined by preserving whitespace -- without
    this the declaration the property was implemented but never applied, so every
    <pre> collapsed its newlines and indentation (ASCII art on real pages came out
@@ -181,6 +191,33 @@ code { font-family: monospace; }
 b, strong { font-weight: bold; }
 i, em { font-style: italic; }
 a { color: blue; text-decoration: underline; }
+/* §15.3.4 Text-level semantics (WHATWG HTML rendering).  ins/u are
+   underlined, del/s/strike are struck through, and an abbr with a title
+   gets a dotted underline.  The dotted style is modelled by
+   text-decoration-style (see ComputedStyle::text_decoration_style); the
+   other §15.3.4 rules (mark, sub/sup, q quotes, cite/dfn/var/kbd/samp
+   fonts, ...) are outside this batch. */
+ins, u { text-decoration: underline; }
+del, s, strike { text-decoration: line-through; }
+abbr[title], acronym[title] { text-decoration: dotted underline; }
+/* §15.3.3 Flow content: <dialog> is a block box, but hidden until opened.
+   The spec's dialog rule also sets `height: fit-content` (NOT IMPLEMENTED as
+   a keyword; height:auto already sizes the box to its content, which is the
+   same used value for a block dialog) and the :modal / ::backdrop
+   presentation of showModal() is NOT IMPLEMENTED.  The spec's inset-inline-
+   start/end: 0 are written as the physical left/right: 0 they resolve to in
+   horizontal-tb writing mode.  background-color uses white instead of the
+   Canvas system colour (system colours are not implemented). */
+dialog { position: absolute; left: 0; right: 0; width: fit-content; margin: auto;
+         border: solid; padding: 1em; background-color: white; color: black; }
+dialog:not([open]) { display: none; }
+/* §15.5.14 / §15.5.15: <progress> and <meter> render as bars.  The engine
+   has no platform widget appearance, so the UA sheet gives them an
+   inline-block replaced box (the layout engine treats both as replaced
+   elements: their fallback children are not rendered) and the paint layer
+   draws the bar into the content box.  10em x 1em is this engine's chosen
+   native size; the spec leaves the exact presentation to the UA. */
+progress, meter { display: inline-block; width: 10em; height: 1em; }
 /* §15.3.11.  The spec's hr is a 1px inset border whose colour comes from
    `color: gray` through currentColor.  Neither the inset border style nor
    currentColor for border-color is implemented, so the same *used* values are
@@ -880,6 +917,12 @@ std::optional<SizeSpec> ParseMathFunction(const std::string& text, const SizeCon
 // inherited size).
 float ResolveSpec(const SizeSpec& spec, float containing)
 {
+  if (spec.fit_content) {
+    // fit-content is resolved by layout (needs the content's intrinsic
+    // widths); numeric consumers only see zero, and guarded paths never call
+    // this for such a spec.
+    return 0;
+  }
   if (spec.is_clamp) {
     const auto resolve = [&](const CalcTerm& t) {
       return containing * t.percent / 100.0f + t.offset;
@@ -916,9 +959,17 @@ float ResolveSpec(const SizeSpec& spec, float containing)
 
 // Parses a single value into a SizeSpec (resolving em/rem against font sizes
 // and vw/vh against the viewport; calc()/min()/max()/clamp() are kept for
-// layout-time resolution).
-std::optional<SizeSpec> ParseSize(const std::string& text, const SizeContext& ctx)
+// layout-time resolution).  |allow_fit_content| admits the `fit-content`
+// keyword (width only; the `<width>` production of CSS Sizing 3 accepts it).
+std::optional<SizeSpec> ParseSize(const std::string& text,
+                                  const SizeContext& ctx,
+                                  bool allow_fit_content = false)
 {
+  if (allow_fit_content && base::ToLower(std::string(base::Trim(text))) == "fit-content") {
+    SizeSpec spec;
+    spec.fit_content = true;
+    return spec;
+  }
   if (const std::optional<SizeSpec> math = ParseMathFunction(text, ctx)) {
     return math;
   }
@@ -3319,7 +3370,9 @@ void StyleEngine::ComputeElement(dom::Element& element,
     }
   }
   if (const css::Declaration* d = find("width")) {
-    out.width = ParseSize(d->value, size_ctx);
+    // `width: fit-content` is a <width> keyword (CSS Sizing 3); height keeps
+    // rejecting it (NOT IMPLEMENTED there).
+    out.width = ParseSize(d->value, size_ctx, /*allow_fit_content=*/true);
   }
   if (const css::Declaration* d = find("height")) {
     out.height = ParseSize(d->value, size_ctx);

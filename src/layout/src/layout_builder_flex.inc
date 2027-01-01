@@ -38,12 +38,19 @@
       if (forced_content_width.has_value()) {
         // The flex algorithm's main size is a content-box size.
         content_width = forced_content_width.value();
-      } else if (box->style.width.has_value()) {
+      } else if (HasSpecifiedWidth(box->style)) {
         const style::SizeSpec& width = box->style.width.value();
         content_width =
             SpecToContent(width, containing_width, border_padding_w, box->style.box_sizing);
       } else if (replaced_media) {
         content_width = replaced_w;
+      } else if (box->style.width.has_value()) {
+        // width: fit-content on a flex item: shrink-to-fit the content
+        // (CSS Sizing 3 §5.1), same rule as a block box.
+        const float extras = box->margin_left + box->margin_right + border_padding_w;
+        const float available = std::max(0.0f, containing_width - extras);
+        const IntrinsicWidths w = MeasureContent(element, styles, registry);
+        content_width = std::min(std::max(w.min, available), w.max);
       } else {
         content_width = containing_width - box->margin_left - box->margin_right - border_padding_w;
         if (content_width < 0) {
@@ -399,7 +406,7 @@
         const style::SizeSpec* main_spec = nullptr;
         if (s.flex_basis.has_value()) {
           main_spec = &s.flex_basis.value();
-        } else if (row ? s.width.has_value() : s.height.has_value()) {
+        } else if (row ? (s.width.has_value() && !s.width->fit_content) : s.height.has_value()) {
           main_spec = row ? &s.width.value() : &s.height.value();
         }
         const bool replaced_media = IsReplacedElement(child_el.tag_name());
@@ -449,7 +456,7 @@
           // uses the width property only -- flex-basis is not a specified
           // size suggestion -- and only in a row, where the container width
           // makes percentages definite.
-          if (row && s.width.has_value()) {
+          if (row && s.width.has_value() && !s.width->fit_content) {
             const float spec_content =
                 SpecToContent(s.width.value(), avail_width, item.border_padding_main, s.box_sizing);
             if (spec_content < item.min_main) {
@@ -460,7 +467,8 @@
             item.min_main = item.min_main_clamp;
           }
         }
-        item.cross_auto = !(row ? s.height.has_value() : s.width.has_value());
+        item.cross_auto =
+            !(row ? s.height.has_value() : (s.width.has_value() && !s.width->fit_content));
         items.push_back(std::move(item));
       }
 

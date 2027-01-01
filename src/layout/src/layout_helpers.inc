@@ -335,6 +335,11 @@ std::string MeasuredText(std::string_view text, style::WhiteSpace white_space)
 
 float ResolveSize(const style::SizeSpec& spec, float containing)
 {
+  if (spec.fit_content) {
+    // fit-content is resolved by layout's shrink-to-fit paths, which measure
+    // the content; numeric resolution sees zero.
+    return 0;
+  }
   if (spec.is_clamp) {
     // clamp(MIN, VAL, MAX) = max(MIN, min(VAL, MAX)).
     const auto resolve = [&](const style::CalcTerm& t) {
@@ -386,6 +391,15 @@ float SpecToContent(const style::SizeSpec& spec,
     return std::max(0.0f, resolved - borders_paddings);
   }
   return resolved;
+}
+
+// True when |style| has a specified (definite) width.  `width: fit-content`
+// is not definite: its used size comes from the content (shrink-to-fit), so
+// paths that branch on an explicit width treat it through their auto /
+// shrink-to-fit branch instead.
+bool HasSpecifiedWidth(const style::ComputedStyle& style)
+{
+  return style.width.has_value() && !style.width->fit_content;
 }
 
 float ClampContentHeight(float height,
@@ -967,7 +981,8 @@ float HorizontalBoxExtras(const style::ComputedStyle& style)
 // still shrink/overflow, so only its max contribution is clamped.
 void ApplySpecifiedWidth(const style::ComputedStyle& style, IntrinsicWidths& widths, bool set_min)
 {
-  if (!style.width.has_value() || style.width.value().percent || style.width.value().is_calc ||
+  if (!style.width.has_value() || style.width.value().fit_content ||
+      style.width.value().percent || style.width.value().is_calc ||
       style.width.value().is_extremum) {
     return;
   }
@@ -1015,13 +1030,15 @@ IntrinsicWidths MeasureContent(const dom::Element& element,
   const bool replaced = element.tag_name() == "img" || element.tag_name() == "video" ||
                         element.tag_name() == "canvas" || element.tag_name() == "svg" ||
                         element.tag_name() == "input" || element.tag_name() == "textarea" ||
-                        element.tag_name() == "select";
+                        element.tag_name() == "select" || element.tag_name() == "progress" ||
+                        element.tag_name() == "meter";
   if (replaced) {
     IntrinsicWidths w;
     // Only a definite plain length (not a percentage / calc / extremum) is a
     // fixed intrinsic size.  With box-sizing: border-box the specified width
     // covers border+padding, so the content intrinsic width is smaller.
-    if (style.width.has_value() && !style.width.value().percent && !style.width.value().is_calc &&
+    if (style.width.has_value() && !style.width.value().fit_content &&
+        !style.width.value().percent && !style.width.value().is_calc &&
         !style.width.value().is_extremum) {
       const float specified = style.width.value().value;
       if (style.box_sizing == style::BoxSizing::kBorderBox) {
@@ -1031,24 +1048,26 @@ IntrinsicWidths MeasureContent(const dom::Element& element,
       } else {
         w.min = w.max = specified;
       }
-    } else if (!style.width.has_value()) {
+    } else if (!style.width.has_value() || style.width.value().fit_content) {
       if (element.tag_name() == "input" || element.tag_name() == "textarea" ||
           element.tag_name() == "select") {
         w.min = w.max = ControlContentWidth(
             element, style, registry, ClassifyFormControl(element), HorizontalBoxExtras(style));
         return w;
       }
-      if (const std::optional<std::int64_t> attr_w = ParseNonNegativeInt(element, "width");
-          attr_w.has_value()) {
-        // Presentational hint: a width attribute sizes the replaced box when
-        // no CSS width applies at all (HTML rendering / SVG sizing).  An
-        // author width -- even a percentage, which this measurement does not
-        // resolve -- overrides the hint, so the attribute is ignored then.
-        // Inline SVG icons carrying only width/height attributes measured 0
-        // here, so a flex container sizing to its content dropped the icon's
-        // whole slot and the text item collapsed/wrapped (bilibili's top
-        // nav).
-        w.min = w.max = static_cast<float>(attr_w.value());
+      if (!style.width.has_value()) {
+        if (const std::optional<std::int64_t> attr_w = ParseNonNegativeInt(element, "width");
+            attr_w.has_value()) {
+          // Presentational hint: a width attribute sizes the replaced box when
+          // no CSS width applies at all (HTML rendering / SVG sizing).  An
+          // author width -- even a percentage, which this measurement does not
+          // resolve -- overrides the hint, so the attribute is ignored then.
+          // Inline SVG icons carrying only width/height attributes measured 0
+          // here, so a flex container sizing to its content dropped the icon's
+          // whole slot and the text item collapsed/wrapped (bilibili's top
+          // nav).
+          w.min = w.max = static_cast<float>(attr_w.value());
+        }
       }
     }
     return w;
@@ -1199,10 +1218,10 @@ IntrinsicWidths MeasureContent(const dom::Element& element,
       if (row) {
         if (child_style.flex_basis.has_value()) {
           main_spec = &child_style.flex_basis.value();
-        } else if (child_style.width.has_value()) {
+        } else if (child_style.width.has_value() && !child_style.width->fit_content) {
           main_spec = &child_style.width.value();
         }
-      } else if (child_style.width.has_value()) {
+      } else if (child_style.width.has_value() && !child_style.width->fit_content) {
         main_spec = &child_style.width.value();
       }
       if (main_spec != nullptr && !main_spec->percent && !main_spec->is_calc &&
@@ -1674,7 +1693,7 @@ void ComputeReplacedSize(const style::ComputedStyle& style,
   };
   std::optional<float> spec_w;
   std::optional<float> spec_h;
-  if (style.width.has_value()) {
+  if (style.width.has_value() && !style.width->fit_content) {
     spec_w = content_width(*style.width);
   } else if (const std::optional<std::int64_t> attr = ParseNonNegativeInt(element, "width")) {
     spec_w = static_cast<float>(attr.value());

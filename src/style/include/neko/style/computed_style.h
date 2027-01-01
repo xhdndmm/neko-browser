@@ -251,6 +251,12 @@ struct SizeSpec
   bool extremum_is_max = false; // max() vs min()
   bool is_clamp = false;        // clamp(MIN, VAL, MAX) = max(MIN, min(VAL, MAX))
   std::vector<CalcTerm> extremum_args;
+  // `width: fit-content` (CSS Sizing 3): the box shrink-to-fits its content,
+  // min(max-content, max(min-content, available)).  Only width parses the
+  // keyword (see style_engine.cpp); `height`/`min-*`/`max-*: fit-content` are
+  // NOT IMPLEMENTED and stay ignored as before.  Layout paths that do not
+  // implement the shrink-to-fit branch treat it like `auto`.
+  bool fit_content = false;
 
   bool operator==(const SizeSpec&) const = default;
 };
