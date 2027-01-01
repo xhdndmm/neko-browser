@@ -337,5 +337,59 @@ TEST(FontSelectorTest, BoldUsesDifferentFace)
   }
 }
 
+TEST(SystemFontsTest, SansResultsNeverIncludeMonoFaces)
+{
+  // Regression: the directory scan folds filenames ("DejaVuSansMono.ttf" ->
+  // "dejavusansmono"), and a bare "dejavusans" keyword would drag mono faces
+  // into the sans-serif result, rendering all prose in monospace.
+  for (const std::string& path : FindSystemFonts(GenericFamily::kSansSerif)) {
+    const std::string lowered = [](const std::string& raw) {
+      std::string out = raw;
+      std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+      });
+      return out;
+    }(path);
+    EXPECT_EQ(lowered.find("mono"), std::string::npos) << path;
+    EXPECT_EQ(lowered.find("italic"), std::string::npos) << path;
+    EXPECT_EQ(lowered.find("oblique"), std::string::npos) << path;
+  }
+  for (const std::string& path : FindSystemFonts(GenericFamily::kSerif)) {
+    std::string lowered = path;
+    std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) {
+      return static_cast<char>(std::tolower(c));
+    });
+    EXPECT_EQ(lowered.find("mono"), std::string::npos) << path;
+  }
+}
+
+TEST(SystemFontsTest, RegularFaceSortsBeforeBoldWhenBothExist)
+{
+  // Regression: directory order puts "…-Bold.ttf" before "…-Regular.ttf"; the
+  // scan must rank regular first because callers take result[0] as the
+  // family's primary face (plain text would otherwise render bold).
+  const std::vector<std::string> fonts = FindSystemFonts(GenericFamily::kSansSerif);
+  if (fonts.size() < 2) {
+    GTEST_SKIP() << "single-face environment";
+  }
+  const std::string& first = fonts[0];
+  for (size_t i = 1; i < fonts.size(); ++i) {
+    auto rank = [](const std::string& p) {
+      const std::string l = [](const std::string& raw) {
+        std::string out = raw;
+        std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
+          return static_cast<char>(std::tolower(c));
+        });
+        return out;
+      }(p);
+      if (l.find("regular") != std::string::npos) {
+        return 0;
+      }
+      return 1;
+    };
+    EXPECT_LE(rank(first), rank(fonts[i])) << first << " must precede " << fonts[i];
+  }
+}
+
 } // namespace
 } // namespace neko::graphics

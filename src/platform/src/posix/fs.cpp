@@ -3,15 +3,61 @@
 #include "neko/platform/fs.h"
 
 #include <atomic>
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
 namespace neko::platform {
+namespace {
+
+DirEntry::Kind Classify(const std::string& path)
+{
+  struct ::stat st;
+  // stat (not lstat): a symlinked font directory must behave like the
+  // directory it points at.
+  if (::stat(path.c_str(), &st) != 0) {
+    return DirEntry::Kind::kOther;
+  }
+  if (S_ISDIR(st.st_mode)) {
+    return DirEntry::Kind::kDirectory;
+  }
+  if (S_ISREG(st.st_mode)) {
+    return DirEntry::Kind::kFile;
+  }
+  return DirEntry::Kind::kOther;
+}
+
+} // namespace
+
+base::Result<std::vector<DirEntry>> ListDirectory(const std::string& path)
+{
+  ::DIR* dir = ::opendir(path.c_str());
+  if (dir == nullptr) {
+    return base::Error::Io("opendir(" + path + ") failed: " + std::strerror(errno));
+  }
+  std::vector<DirEntry> entries;
+  while (const ::dirent* item = ::readdir(dir)) {
+    const std::string_view name = item->d_name;
+    if (name == "." || name == "..") {
+      continue;
+    }
+    DirEntry entry;
+    entry.name = std::string(name);
+    entry.kind = Classify(path + "/" + entry.name);
+    entries.push_back(std::move(entry));
+  }
+  ::closedir(dir);
+  std::sort(entries.begin(),
+            entries.end(),
+            [](const DirEntry& a, const DirEntry& b) { return a.name < b.name; });
+  return entries;
+}
 
 base::Result<void> MakeOneDirectory(const std::string& path)
 {

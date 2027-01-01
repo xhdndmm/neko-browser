@@ -9,8 +9,29 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace neko::platform {
+
+// One entry of a directory listing: the bare name ("." / ".." excluded) and
+// its kind.  Symlinks are classified by what they point at.
+struct DirEntry
+{
+  std::string name;
+  enum class Kind
+  {
+    kFile,
+    kDirectory,
+    kOther
+  };
+  Kind kind = Kind::kOther;
+};
+
+// Lists one directory level (no recursion).  Entries are sorted by name so
+// callers get deterministic order regardless of filesystem internals.  Returns
+// an I/O error when |path| cannot be opened; an empty directory is not an
+// error.
+base::Result<std::vector<DirEntry>> ListDirectory(const std::string& path);
 
 // Creates one directory level.  Succeeds when it already exists.
 base::Result<void> MakeOneDirectory(const std::string& path);

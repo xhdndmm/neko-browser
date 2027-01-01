@@ -23,5 +23,5 @@ target_compile_features(neko_graphics PUBLIC cxx_std_20)
 target_include_directories(neko_graphics PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
-target_link_libraries(neko_graphics PUBLIC Freetype::Freetype neko::base)
+target_link_libraries(neko_graphics PUBLIC Freetype::Freetype neko::base neko::platform)
 apply_compiler_warnings(neko_graphics)

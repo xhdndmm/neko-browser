@@ -161,6 +161,16 @@ apply_compiler_warnings(neko_graphics_tests)
 gtest_discover_tests(neko_graphics_tests DISCOVERY_MODE PRE_TEST)
 
 # -----------------------------------------------------------------------------
+# neko_platform_tests
+# -----------------------------------------------------------------------------
+add_executable(neko_platform_tests
+  platform/fs_test.cpp
+)
+target_link_libraries(neko_platform_tests PRIVATE neko::platform gtest_main)
+apply_compiler_warnings(neko_platform_tests)
+gtest_discover_tests(neko_platform_tests DISCOVERY_MODE PRE_TEST)
+
+# -----------------------------------------------------------------------------
 # neko_network_tests
 # -----------------------------------------------------------------------------
 add_executable(neko_network_tests

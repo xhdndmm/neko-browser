@@ -1,10 +1,14 @@
 #include "neko/graphics/system_fonts.h"
 
+#include "neko/platform/fs.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace neko::graphics {
@@ -115,6 +119,173 @@ std::vector<std::string> UserFontDirs()
   return dirs;
 }
 
+// System-wide font directory roots scanned by ScanFontDirectories.
+std::vector<std::string> SystemFontRoots()
+{
+  return {"/usr/share/fonts", "/usr/local/share/fonts"};
+}
+
+// Ranks a matched font filename by its weight/style suffix so regular faces
+// sort before bold/italic/display variants: the caller takes the first entry
+// as the family's primary face, and plain directory order puts
+// "LiberationSans-Bold.ttf" before "LiberationSans-Regular.ttf".
+int StyleRank(const std::string& folded)
+{
+  const bool bold = NameMatches(folded, "bold") || NameMatches(folded, "black");
+  const bool italic = NameMatches(folded, "italic") || NameMatches(folded, "oblique");
+  if (NameMatches(folded, "regular")) {
+    return bold ? 4 : italic ? 4 : 0;
+  }
+  if (NameMatches(folded, "light") || NameMatches(folded, "thin") ||
+      NameMatches(folded, "condensed") || NameMatches(folded, "narrow")) {
+    return 5;
+  }
+  if (!bold && !italic) {
+    return 1; // unadorned (e.g. variable-font defaults, "Book").
+  }
+  if (bold && !italic) {
+    return 2;
+  }
+  if (italic && !bold) {
+    return 3;
+  }
+  return 4; // bold italic / bold oblique.
+}
+
+// Depth-limited recursive scan of |roots| for font files whose folded filename
+// contains one of |keywords| (also folded) and none of |exclusions|.  The
+// first keyword that matches anything wins its whole match set (stable order
+// regardless of filesystem ordering), with regular faces ranked first inside
+// the set -- without this scan, distro-specific directory layouts (Debian's
+// truetype/, Fedora's <pkg>-fonts/ packages, Arch's noto-cjk/ ...) each
+// needed their own hand-maintained path list.  Returns candidate paths in
+// preference order.
+std::vector<std::string> ScanFontDirectories(const std::vector<std::string>& roots,
+                                             const std::vector<std::string>& keywords,
+                                             const std::vector<std::string_view>& exclusions)
+{
+  constexpr int kMaxDepth = 4; // <root>/<pkg>/<sub>/<file> plus slack.
+  std::vector<std::string> found;
+  for (const std::string_view keyword : keywords) {
+    // Depth-first worklist of (directory, depth).
+    std::vector<std::pair<std::string, int>> pending;
+    for (const std::string& root : roots) {
+      pending.emplace_back(root, 0);
+    }
+    while (!pending.empty()) {
+      const auto [dir, depth] = pending.back();
+      pending.pop_back();
+      const auto listing = platform::ListDirectory(dir);
+      if (!listing.has_value()) {
+        continue; // unreadable or absent root: skip silently.
+      }
+      for (const platform::DirEntry& entry : listing.value()) {
+        const std::string child = dir + "/" + entry.name;
+        if (entry.kind == platform::DirEntry::Kind::kDirectory) {
+          if (depth + 1 < kMaxDepth) {
+            pending.emplace_back(child, depth + 1);
+          }
+          continue;
+        }
+        if (entry.kind != platform::DirEntry::Kind::kFile) {
+          continue;
+        }
+        // Font files only: .ttf/.otf/.ttc suffix on the raw filename (Fold
+        // strips the dot, so the suffix check must happen on |entry.name|).
+        const std::string name_lower = [](const std::string& raw) {
+          std::string out = raw;
+          std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+          });
+          return out;
+        }(entry.name);
+        if (name_lower.size() < 4) {
+          continue;
+        }
+        const std::string_view suffix =
+            std::string_view(name_lower).substr(name_lower.size() - 4);
+        if (suffix != ".ttf" && suffix != ".otf" && suffix != ".ttc") {
+          continue;
+        }
+        const std::string& lowered = Fold(entry.name);
+        if (std::any_of(exclusions.begin(),
+                        exclusions.end(),
+                        [&lowered](std::string_view ex) { return NameMatches(lowered, ex); })) {
+          continue;
+        }
+        if (NameMatches(lowered, keyword)) {
+          found.push_back(child);
+        }
+      }
+    }
+    if (!found.empty()) {
+      // Regular faces first: the primary face is taken from the head of the
+      // result (see StyleRank).
+      std::stable_sort(found.begin(), found.end(), [](const std::string& a, const std::string& b) {
+        return StyleRank(Fold(a)) < StyleRank(Fold(b));
+      });
+      break; // highest-priority keyword with matches decides the result.
+    }
+  }
+  return found;
+}
+
+// File-name keywords per generic family, in preference order, and substrings
+// that disqualify a match.  Keeping these folded and lowercased lets the scan
+// match packaged filenames across distros (DejaVuSans.ttf, LiberationSans-
+// Regular.ttf, NotoSansCJK-Regular.ttc, NotoSansCJK-VF.ttf, ...).
+struct FamilyProbe
+{
+  std::vector<std::string_view> keywords;
+  std::vector<std::string_view> exclusions;
+};
+
+FamilyProbe FamilyKeywords(GenericFamily family)
+{
+  // Mono/italic/oblique files must never satisfy a sans/serif request: the
+  // folded filename of DejaVuSansMono.ttf still contains "dejavusans".
+  static const std::vector<std::string_view> kProseExclusions = {
+      "mono", "italic", "oblique", "narrow", "condensed"};
+  switch (family) {
+  case GenericFamily::kSansSerif:
+    return {{"dejavusans",
+             "liberationsans",
+             "notosans",
+             "carlito",
+             "opensans",
+             "firasans",
+             "adwaitasans",
+             "sourcehansans"},
+            kProseExclusions};
+  case GenericFamily::kSerif:
+    return {{"dejavuserif", "liberationserif", "notoserif", "sourcehanserif"},
+            kProseExclusions};
+  case GenericFamily::kMonospace:
+    return {{"dejavusansmono",
+             "liberationmono",
+             "notosansmono",
+             "jetbrainsmono",
+             "firacode",
+             "sourcecodepro",
+             "adwaitamono",
+             "victormono"},
+            {}};
+  case GenericFamily::kCjkSans:
+    // Chinese/Japanese/Korean faces first; droid's fallback covers CJK too.
+    return {{"notosanscjk",
+             "sourcehansans",
+             "sourcehanserif",
+             "notoserifcjk",
+             "wqymicrohei",
+             "wqyzenhei",
+             "droidsansfallback",
+             "uming",
+             "ukai"},
+            {"mono"}};
+  }
+  return {{}, {}};
+}
+
 // File names probed inside each user font directory, per generic family.
 std::vector<std::string> UserFontFileNames(GenericFamily family)
 {
@@ -155,6 +326,18 @@ std::vector<std::string> FindSystemFonts(GenericFamily family)
       if (FileExists(path)) {
         found.push_back(path);
       }
+    }
+  }
+  // Distro-agnostic sweep of the system font roots: catches every layout the
+  // hand-written list above does not cover (Fedora's <pkg>-fonts/ packages,
+  // Arch's noto-cjk/, Nix, /usr/local, ...).  The known-name probes above
+  // keep priority; this only fills in what they missed.
+  const FamilyProbe probe = FamilyKeywords(family);
+  const std::vector<std::string> keywords(probe.keywords.begin(), probe.keywords.end());
+  for (const std::string& path : ScanFontDirectories(SystemFontRoots(), keywords,
+                                                     probe.exclusions)) {
+    if (std::find(found.begin(), found.end(), path) == found.end()) {
+      found.push_back(path);
     }
   }
 #endif
@@ -229,6 +412,24 @@ std::vector<std::string> FindScriptFallbackFonts()
       if (FileExists(path)) {
         found.push_back(path);
       }
+    }
+  }
+  // Distro-agnostic sweep: derive the folded keyword ("NotoSansArabic-
+  // Regular.ttf" -> "notosansarabic") from each wanted file name and scan the
+  // system roots for any packaged variant of it.  Keywords own their bytes
+  // (Fold returns temporaries; a borrowed view would dangle).
+  std::vector<std::string> keywords;
+  keywords.reserve(std::size(kFiles));
+  for (const char* file : kFiles) {
+    std::string folded = Fold(file);
+    if (folded.size() > 7 && folded.substr(folded.size() - 7) == "regular") {
+      folded.resize(folded.size() - 7);
+    }
+    keywords.push_back(std::move(folded));
+  }
+  for (const std::string& path : ScanFontDirectories(SystemFontRoots(), keywords, {"mono"})) {
+    if (std::find(found.begin(), found.end(), path) == found.end()) {
+      found.push_back(path);
     }
   }
 #else
