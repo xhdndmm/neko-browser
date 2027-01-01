@@ -89,14 +89,6 @@ neko::base::Result<neko::network::HttpResponse> FetchAny(
   return neko::network::HttpGet(url, 5, provider);
 }
 
-// Two-argument form matching browser::ScriptFetcher / the subresource
-// fetch signature (no cookie-header slot): forwards the caller's context.
-neko::base::Result<neko::network::HttpResponse> FetchScript(
-    const neko::url::Url& url, const neko::browser::RequestContext& context)
-{
-  return FetchAny(url, "", context);
-}
-
 neko::base::Result<neko::network::HttpResponse>
 FetchScript(const neko::url::Url& url, const neko::browser::RequestContext& context)
 {
