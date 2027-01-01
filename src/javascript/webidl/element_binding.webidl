@@ -104,3 +104,35 @@ interface ElementBindingHtmlTemplateElementProto {
 interface ElementBindingHtmlDetailsElementProto {
   [Getter=ElementGetOpen, Setter=ElementSetOpen] attribute any open;
 };
+
+[Proto=html_dialog_element_proto]
+interface ElementBindingHtmlDialogElementProto {
+  [Getter=ElementGetOpen, Setter=ElementSetOpen] attribute any open;
+  [Getter=ElementGetDialogReturnValue, Setter=ElementSetDialogReturnValue] attribute any returnValue;
+  [CFunction=ElementDialogShow] void show();
+  [CFunction=ElementDialogShowModal] void showModal();
+  [CFunction=ElementDialogClose] void close(optional any returnValue);
+};
+
+[Proto=html_mod_element_proto]
+interface ElementBindingHtmlModElementProto {
+  [Getter=ElementGetCite, Setter=ElementSetCite] attribute any cite;
+  [Getter=ElementGetDateTime, Setter=ElementSetDateTime] attribute any dateTime;
+};
+
+[Proto=html_progress_element_proto]
+interface ElementBindingHtmlProgressElementProto {
+  [Getter=ElementGetProgressValue, Setter=ElementSetProgressValue] attribute any value;
+  [Getter=ElementGetProgressMax, Setter=ElementSetProgressMax] attribute any max;
+  [Getter=ElementGetProgressPosition] readonly attribute any position;
+};
+
+[Proto=html_meter_element_proto]
+interface ElementBindingHtmlMeterElementProto {
+  [Getter=ElementGetMeterValue, Setter=ElementSetMeterValue] attribute any value;
+  [Getter=ElementGetMeterMin, Setter=ElementSetMeterMin] attribute any min;
+  [Getter=ElementGetMeterMax, Setter=ElementSetMeterMax] attribute any max;
+  [Getter=ElementGetMeterLow, Setter=ElementSetMeterLow] attribute any low;
+  [Getter=ElementGetMeterHigh, Setter=ElementSetMeterHigh] attribute any high;
+  [Getter=ElementGetMeterOptimum, Setter=ElementSetMeterOptimum] attribute any optimum;
+};

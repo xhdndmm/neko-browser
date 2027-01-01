@@ -461,10 +461,16 @@ JSValue DocCreateElement(JSContext* ctx, JSValueConst this_val, int argc, JSValu
     return JS_ThrowTypeError(ctx, "createElement: empty tag name");
   }
   // <template> needs the HTMLTemplateElement shape so template.content works
-  // (Vue's runtime DOM builds and clones fragments this way).
-  auto element = tag == "template"
-                     ? std::unique_ptr<dom::Element>(std::make_unique<dom::HTMLTemplateElement>())
-                     : std::make_unique<dom::Element>(tag);
+  // (Vue's runtime DOM builds and clones fragments this way); <dialog> needs
+  // the HTMLDialogElement shape for its returnValue/modal state.
+  std::unique_ptr<dom::Element> element;
+  if (tag == "template") {
+    element = std::make_unique<dom::HTMLTemplateElement>();
+  } else if (tag == "dialog") {
+    element = std::make_unique<dom::HTMLDialogElement>();
+  } else {
+    element = std::make_unique<dom::Element>(tag);
+  }
   dom::Element* raw = element.get();
   impl->created[raw] = std::move(element);
   return impl->WrapNode(raw);
@@ -726,9 +732,14 @@ JSValue DocCreateElementNS(JSContext* ctx, JSValueConst this_val, int argc, JSVa
     return JS_ThrowTypeError(ctx, "createElementNS requires a tag name");
   }
   const bool html_namespace = namespace_uri == "http://www.w3.org/1999/xhtml";
-  auto element = (html_namespace && tag == "template")
-                     ? std::unique_ptr<dom::Element>(std::make_unique<dom::HTMLTemplateElement>())
-                     : std::make_unique<dom::Element>(tag, namespace_uri);
+  std::unique_ptr<dom::Element> element;
+  if (html_namespace && tag == "template") {
+    element = std::make_unique<dom::HTMLTemplateElement>();
+  } else if (html_namespace && tag == "dialog") {
+    element = std::make_unique<dom::HTMLDialogElement>();
+  } else {
+    element = std::make_unique<dom::Element>(tag, namespace_uri);
+  }
   dom::Element* raw = element.get();
   impl->created[raw] = std::move(element);
   return impl->WrapNode(raw);

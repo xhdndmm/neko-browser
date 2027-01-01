@@ -906,6 +906,10 @@ struct Impl
   JSValue html_video_element_proto = JS_UNDEFINED;
   JSValue html_template_element_proto = JS_UNDEFINED;
   JSValue html_details_element_proto = JS_UNDEFINED;
+  JSValue html_dialog_element_proto = JS_UNDEFINED;
+  JSValue html_mod_element_proto = JS_UNDEFINED;
+  JSValue html_progress_element_proto = JS_UNDEFINED;
+  JSValue html_meter_element_proto = JS_UNDEFINED;
   JSValue html_canvas_element_proto = JS_UNDEFINED;
   JSValue canvas_2d_proto = JS_UNDEFINED;
   JSValue webgl_proto = JS_UNDEFINED;

@@ -289,3 +289,98 @@ void DefineGeneratedElementBindingHtmlDetailsElementProto(JSContext* ctx, Impl& 
                  MakeGetter(ctx, "open", ElementGetOpen),
                  MakeSetter(ctx, "open", ElementSetOpen));
 }
+
+namespace {
+
+constexpr JSCFunctionListEntry kElementBindingHtmlDialogElementProtoMethods[] = {
+    JS_CFUNC_DEF("show", 0, ElementDialogShow),
+    JS_CFUNC_DEF("showModal", 0, ElementDialogShowModal),
+    JS_CFUNC_DEF("close", 1, ElementDialogClose),
+};
+
+} // namespace
+
+void DefineGeneratedElementBindingHtmlDialogElementProto(JSContext* ctx, Impl& impl)
+{
+  JS_SetPropertyFunctionList(
+      ctx,
+      impl.html_dialog_element_proto,
+      kElementBindingHtmlDialogElementProtoMethods,
+      static_cast<int>(std::size(kElementBindingHtmlDialogElementProtoMethods)));
+  DefineAccessor(ctx,
+                 impl.html_dialog_element_proto,
+                 "open",
+                 MakeGetter(ctx, "open", ElementGetOpen),
+                 MakeSetter(ctx, "open", ElementSetOpen));
+  DefineAccessor(ctx,
+                 impl.html_dialog_element_proto,
+                 "returnValue",
+                 MakeGetter(ctx, "returnValue", ElementGetDialogReturnValue),
+                 MakeSetter(ctx, "returnValue", ElementSetDialogReturnValue));
+}
+
+void DefineGeneratedElementBindingHtmlModElementProto(JSContext* ctx, Impl& impl)
+{
+  DefineAccessor(ctx,
+                 impl.html_mod_element_proto,
+                 "cite",
+                 MakeGetter(ctx, "cite", ElementGetCite),
+                 MakeSetter(ctx, "cite", ElementSetCite));
+  DefineAccessor(ctx,
+                 impl.html_mod_element_proto,
+                 "dateTime",
+                 MakeGetter(ctx, "dateTime", ElementGetDateTime),
+                 MakeSetter(ctx, "dateTime", ElementSetDateTime));
+}
+
+void DefineGeneratedElementBindingHtmlProgressElementProto(JSContext* ctx, Impl& impl)
+{
+  DefineAccessor(ctx,
+                 impl.html_progress_element_proto,
+                 "value",
+                 MakeGetter(ctx, "value", ElementGetProgressValue),
+                 MakeSetter(ctx, "value", ElementSetProgressValue));
+  DefineAccessor(ctx,
+                 impl.html_progress_element_proto,
+                 "max",
+                 MakeGetter(ctx, "max", ElementGetProgressMax),
+                 MakeSetter(ctx, "max", ElementSetProgressMax));
+  DefineGetter(ctx,
+               impl.html_progress_element_proto,
+               "position",
+               MakeGetter(ctx, "position", ElementGetProgressPosition));
+}
+
+void DefineGeneratedElementBindingHtmlMeterElementProto(JSContext* ctx, Impl& impl)
+{
+  DefineAccessor(ctx,
+                 impl.html_meter_element_proto,
+                 "value",
+                 MakeGetter(ctx, "value", ElementGetMeterValue),
+                 MakeSetter(ctx, "value", ElementSetMeterValue));
+  DefineAccessor(ctx,
+                 impl.html_meter_element_proto,
+                 "min",
+                 MakeGetter(ctx, "min", ElementGetMeterMin),
+                 MakeSetter(ctx, "min", ElementSetMeterMin));
+  DefineAccessor(ctx,
+                 impl.html_meter_element_proto,
+                 "max",
+                 MakeGetter(ctx, "max", ElementGetMeterMax),
+                 MakeSetter(ctx, "max", ElementSetMeterMax));
+  DefineAccessor(ctx,
+                 impl.html_meter_element_proto,
+                 "low",
+                 MakeGetter(ctx, "low", ElementGetMeterLow),
+                 MakeSetter(ctx, "low", ElementSetMeterLow));
+  DefineAccessor(ctx,
+                 impl.html_meter_element_proto,
+                 "high",
+                 MakeGetter(ctx, "high", ElementGetMeterHigh),
+                 MakeSetter(ctx, "high", ElementSetMeterHigh));
+  DefineAccessor(ctx,
+                 impl.html_meter_element_proto,
+                 "optimum",
+                 MakeGetter(ctx, "optimum", ElementGetMeterOptimum),
+                 MakeSetter(ctx, "optimum", ElementSetMeterOptimum));
+}

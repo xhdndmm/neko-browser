@@ -299,10 +299,16 @@ std::unique_ptr<dom::Element> CreateElement(const Token& token,
   // <template> becomes an HTMLTemplateElement so its children can be routed
   // into the template contents fragment (WHATWG HTML 13.2.5.3).  Only an HTML
   // <template> is a template element; an SVG/MathML element of the same name
-  // is an ordinary foreign element.
-  auto element = (namespace_uri == kHtmlNamespace && token.name == "template")
-                     ? std::unique_ptr<dom::Element>(std::make_unique<dom::HTMLTemplateElement>())
-                     : std::make_unique<dom::Element>(token.name, std::string(namespace_uri));
+  // is an ordinary foreign element.  <dialog> becomes an HTMLDialogElement
+  // (its returnValue and modal flag are per-element state).
+  std::unique_ptr<dom::Element> element;
+  if (namespace_uri == kHtmlNamespace && token.name == "template") {
+    element = std::make_unique<dom::HTMLTemplateElement>();
+  } else if (namespace_uri == kHtmlNamespace && token.name == "dialog") {
+    element = std::make_unique<dom::HTMLDialogElement>();
+  } else {
+    element = std::make_unique<dom::Element>(token.name, std::string(namespace_uri));
+  }
   for (const Attribute& attr : token.attributes) {
     // WHATWG 13.2.5.34 (attribute name state): "If there is already an
     // attribute on the token with the exact same name, then this is a

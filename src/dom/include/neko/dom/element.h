@@ -11,6 +11,7 @@
 namespace neko::dom {
 
 class HTMLTemplateElement;
+class HTMLDialogElement;
 class Element;
 
 struct Attribute
@@ -137,6 +138,18 @@ public:
     return nullptr;
   }
   virtual const HTMLTemplateElement* AsTemplate() const
+  {
+    return nullptr;
+  }
+
+  // Returns this element as an HTMLDialogElement when it is one (nullptr
+  // otherwise).  <dialog> carries per-element dialog state (returnValue and
+  // the modal flag) used by HTMLDialogElement in the JavaScript bindings.
+  virtual HTMLDialogElement* AsDialog()
+  {
+    return nullptr;
+  }
+  virtual const HTMLDialogElement* AsDialog() const
   {
     return nullptr;
   }
@@ -335,6 +348,50 @@ public:
 
 private:
   std::unique_ptr<DocumentFragment> content_;
+};
+
+// HTMLDialogElement (WHATWG HTML §4.11.4): a <dialog> element.  The element
+// owns the dialog's returnValue (the string passed to close(), initially the
+// empty string and kept after closing) and whether showModal() opened it as
+// modal.  Open/closed state itself is the `open` content attribute (the UA
+// stylesheet hides a dialog without it); the browser layout/paint layers do
+// not need the modal flag yet -- `:modal` and `::backdrop` are NOT
+// IMPLEMENTED.
+class HTMLDialogElement : public Element
+{
+public:
+  HTMLDialogElement();
+
+  HTMLDialogElement* AsDialog() override
+  {
+    return this;
+  }
+  const HTMLDialogElement* AsDialog() const override
+  {
+    return this;
+  }
+
+  std::string& return_value()
+  {
+    return return_value_;
+  }
+  const std::string& return_value() const
+  {
+    return return_value_;
+  }
+
+  bool modal() const
+  {
+    return modal_;
+  }
+  void set_modal(bool modal)
+  {
+    modal_ = modal;
+  }
+
+private:
+  std::string return_value_;
+  bool modal_ = false;
 };
 class Document : public Node
 {

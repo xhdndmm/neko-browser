@@ -9,12 +9,15 @@
 #include "neko/dom/node.h"
 #include "neko/dom/query.h"
 #include "neko/html/form_validation.h"
+#include "neko/html/gauge.h"
 #include "neko/html/input_value.h"
 #include "neko/html/parser.h"
 
 #include "binding_internal.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cstring>
 #include <quickjs.h>
 #include <string>
@@ -816,7 +819,377 @@ JSValue ElementSetOpen(JSContext* ctx, JSValueConst this_val, JSValueConst value
   // restyle path (any non-style-only attribute does this) rebuilds the tree.
   impl->MarkAttrDirty(element, "open");
   FireDetailsToggleOnAttributeChange(impl, *element, was_open);
+  // HTMLDialogElement (HTML §4.11.4): clearing the open attribute closes the
+  // dialog -- its modal flag is cleared and a non-bubbling `close` event is
+  // dispatched (synchronously; the spec queues a task).
+  if (impl != nullptr && was_open && open == 0 && element->tag_name() == "dialog") {
+    if (dom::HTMLDialogElement* dialog = element->AsDialog()) {
+      dialog->set_modal(false);
+      impl->DispatchNonBubblingToNode(element, "close");
+    }
+  }
   return JS_UNDEFINED;
+}
+
+// ---------------------------------------------------------------------------
+// HTMLDialogElement (WHATWG HTML §4.11.4): returnValue / show() /
+// showModal() / close().  The open state is the reflected `open` attribute
+// (ElementGetOpen/ElementSetOpen above), and the UA stylesheet hides a dialog
+// without it.
+//
+// showModal() records the modal flag on the element; the `:modal` selector,
+// the top layer and `::backdrop` are NOT IMPLEMENTED.  show() on an already
+// open modal dialog and showModal() on an open dialog throw
+// InvalidStateError like the standard.  Focus restoration and the `cancel`
+// event are NOT IMPLEMENTED.  `close` is dispatched synchronously by close()
+// and by clearing `open` (the spec queues it as a task).
+// ---------------------------------------------------------------------------
+dom::HTMLDialogElement* DialogOf(JSContext* ctx, JSValueConst this_val)
+{
+  dom::Node* node = UnwrapNode(ctx, this_val);
+  if (node == nullptr || node->node_type() != dom::NodeType::kElement) {
+    return nullptr;
+  }
+  return static_cast<dom::Element*>(node)->AsDialog();
+}
+
+JSValue ElementGetDialogReturnValue(JSContext* ctx, JSValueConst this_val)
+{
+  dom::HTMLDialogElement* dialog = DialogOf(ctx, this_val);
+  if (dialog == nullptr) {
+    return JS_UNDEFINED;
+  }
+  const std::string& value = dialog->return_value();
+  return JS_NewStringLen(ctx, value.data(), value.size());
+}
+
+JSValue ElementSetDialogReturnValue(JSContext* ctx, JSValueConst this_val, JSValueConst value)
+{
+  dom::HTMLDialogElement* dialog = DialogOf(ctx, this_val);
+  if (dialog == nullptr) {
+    return JS_ThrowTypeError(ctx, "not a dialog element");
+  }
+  bool ok = false;
+  std::string text = ArgString(ctx, value, &ok);
+  if (!ok) {
+    return JS_EXCEPTION;
+  }
+  dialog->return_value() = std::move(text);
+  return JS_UNDEFINED;
+}
+
+JSValue ElementDialogShow(JSContext* ctx,
+                          JSValueConst this_val,
+                          int /*argc*/,
+                          JSValueConst* /*argv*/)
+{
+  dom::HTMLDialogElement* dialog = DialogOf(ctx, this_val);
+  if (dialog == nullptr) {
+    return JS_ThrowTypeError(ctx, "not a dialog element");
+  }
+  if (dialog->HasAttribute("open")) {
+    if (dialog->modal()) {
+      return ThrowDomException(
+          ctx, "InvalidStateError", "show() cannot be called on a modal dialog");
+    }
+    return JS_UNDEFINED;
+  }
+  Impl* impl = ImplFor(ctx, this_val);
+  if (impl != nullptr) {
+    impl->SetReflectedAttribute(*dialog, "open", std::string_view());
+  } else {
+    dialog->SetAttribute("open", "");
+  }
+  return JS_UNDEFINED;
+}
+
+JSValue ElementDialogShowModal(JSContext* ctx,
+                               JSValueConst this_val,
+                               int /*argc*/,
+                               JSValueConst* /*argv*/)
+{
+  dom::HTMLDialogElement* dialog = DialogOf(ctx, this_val);
+  if (dialog == nullptr) {
+    return JS_ThrowTypeError(ctx, "not a dialog element");
+  }
+  if (dialog->HasAttribute("open")) {
+    return ThrowDomException(
+        ctx, "InvalidStateError", "showModal() cannot be called on an already open dialog");
+  }
+  Impl* impl = ImplFor(ctx, this_val);
+  if (impl != nullptr) {
+    impl->SetReflectedAttribute(*dialog, "open", std::string_view());
+  } else {
+    dialog->SetAttribute("open", "");
+  }
+  dialog->set_modal(true);
+  return JS_UNDEFINED;
+}
+
+JSValue ElementDialogClose(JSContext* ctx,
+                           JSValueConst this_val,
+                           int argc,
+                           JSValueConst* argv)
+{
+  dom::HTMLDialogElement* dialog = DialogOf(ctx, this_val);
+  if (dialog == nullptr) {
+    return JS_ThrowTypeError(ctx, "not a dialog element");
+  }
+  if (!dialog->HasAttribute("open")) {
+    return JS_UNDEFINED; // close() on a closed dialog is a no-op
+  }
+  if (argc >= 1 && !JS_IsUndefined(argv[0])) {
+    bool ok = false;
+    std::string value = ArgString(ctx, argv[0], &ok);
+    if (!ok) {
+      return JS_EXCEPTION;
+    }
+    dialog->return_value() = std::move(value);
+  }
+  Impl* impl = ImplFor(ctx, this_val);
+  if (impl != nullptr) {
+    impl->SetReflectedAttribute(*dialog, "open", std::nullopt);
+    dialog->set_modal(false);
+    impl->DispatchNonBubblingToNode(dialog, "close");
+  } else {
+    dialog->RemoveAttribute("open");
+    dialog->set_modal(false);
+  }
+  return JS_UNDEFINED;
+}
+
+// ---------------------------------------------------------------------------
+// HTMLModElement (HTML §4.15.3, <ins>/<del>): cite and dateTime are plain
+// content-attribute reflectors.
+// ---------------------------------------------------------------------------
+JSValue ReflectStringAttribute(JSContext* ctx,
+                               JSValueConst this_val,
+                               std::string_view name)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  const std::optional<std::string_view> value = element->GetAttribute(name);
+  if (!value.has_value()) {
+    return JS_NewString(ctx, "");
+  }
+  return JS_NewStringLen(ctx, value->data(), value->size());
+}
+
+JSValue ElementGetCite(JSContext* ctx, JSValueConst this_val)
+{
+  return ReflectStringAttribute(ctx, this_val, "cite");
+}
+
+JSValue ElementSetCite(JSContext* ctx, JSValueConst this_val, JSValueConst value)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  bool ok = false;
+  std::string text = ArgString(ctx, value, &ok);
+  if (!ok) {
+    return JS_EXCEPTION;
+  }
+  ImplFor(ctx, this_val)->SetReflectedAttribute(*element, "cite", text);
+  return JS_UNDEFINED;
+}
+
+JSValue ElementGetDateTime(JSContext* ctx, JSValueConst this_val)
+{
+  return ReflectStringAttribute(ctx, this_val, "datetime");
+}
+
+JSValue ElementSetDateTime(JSContext* ctx, JSValueConst this_val, JSValueConst value)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  bool ok = false;
+  std::string text = ArgString(ctx, value, &ok);
+  if (!ok) {
+    return JS_EXCEPTION;
+  }
+  ImplFor(ctx, this_val)->SetReflectedAttribute(*element, "datetime", text);
+  return JS_UNDEFINED;
+}
+
+// ---------------------------------------------------------------------------
+// HTMLProgressElement (HTML §4.10.13.3): value / max reflect their content
+// attributes through the spec's parsing rules; position is read-only and -1
+// for the indeterminate state.  Setter values are converted with WebIDL's
+// double rules (a non-finite value throws TypeError) and serialized to the
+// content attribute with the shortest round-trip representation.
+// ---------------------------------------------------------------------------
+std::string GaugeNumberText(double number)
+{
+  if (std::isnan(number)) {
+    return "NaN";
+  }
+  if (std::isinf(number)) {
+    return number > 0 ? "Infinity" : "-Infinity";
+  }
+  char buffer[64];
+  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), number);
+  if (result.ec == std::errc{}) {
+    return std::string(buffer, result.ptr);
+  }
+  return std::to_string(number);
+}
+
+JSValue SetGaugeAttribute(JSContext* ctx,
+                          JSValueConst this_val,
+                          JSValueConst value,
+                          std::string_view name)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  double number = 0;
+  if (JS_ToFloat64(ctx, &number, value) != 0) {
+    return JS_EXCEPTION;
+  }
+  if (!std::isfinite(number)) {
+    return JS_ThrowTypeError(ctx, "the value must be a finite number");
+  }
+  Impl* impl = ImplFor(ctx, this_val);
+  if (impl != nullptr) {
+    impl->SetReflectedAttribute(*element, name, GaugeNumberText(number));
+  } else {
+    element->SetAttribute(name, GaugeNumberText(number));
+  }
+  return JS_UNDEFINED;
+}
+
+JSValue ElementGetProgressValue(JSContext* ctx, JSValueConst this_val)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  return JS_NewFloat64(ctx, html::ComputeProgressState(*element).value);
+}
+
+JSValue ElementSetProgressValue(JSContext* ctx, JSValueConst this_val, JSValueConst value)
+{
+  return SetGaugeAttribute(ctx, this_val, value, "value");
+}
+
+JSValue ElementGetProgressMax(JSContext* ctx, JSValueConst this_val)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  return JS_NewFloat64(ctx, html::ComputeProgressState(*element).max);
+}
+
+JSValue ElementSetProgressMax(JSContext* ctx, JSValueConst this_val, JSValueConst value)
+{
+  return SetGaugeAttribute(ctx, this_val, value, "max");
+}
+
+JSValue ElementGetProgressPosition(JSContext* ctx, JSValueConst this_val)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  const html::ProgressState state = html::ComputeProgressState(*element);
+  return JS_NewFloat64(ctx, state.indeterminate ? -1.0 : state.value / state.max);
+}
+
+// ---------------------------------------------------------------------------
+// HTMLMeterElement (HTML §4.10.14.3): value / min / max / low / high /
+// optimum reflect their content attributes; the getters return the clamped
+// gauge values from html::ComputeMeterState.
+// ---------------------------------------------------------------------------
+JSValue ElementGetMeterValue(JSContext* ctx, JSValueConst this_val)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  return JS_NewFloat64(ctx, html::ComputeMeterState(*element).value);
+}
+
+JSValue ElementSetMeterValue(JSContext* ctx, JSValueConst this_val, JSValueConst value)
+{
+  return SetGaugeAttribute(ctx, this_val, value, "value");
+}
+
+JSValue ElementGetMeterMin(JSContext* ctx, JSValueConst this_val)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  return JS_NewFloat64(ctx, html::ComputeMeterState(*element).min);
+}
+
+JSValue ElementSetMeterMin(JSContext* ctx, JSValueConst this_val, JSValueConst value)
+{
+  return SetGaugeAttribute(ctx, this_val, value, "min");
+}
+
+JSValue ElementGetMeterMax(JSContext* ctx, JSValueConst this_val)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  return JS_NewFloat64(ctx, html::ComputeMeterState(*element).max);
+}
+
+JSValue ElementSetMeterMax(JSContext* ctx, JSValueConst this_val, JSValueConst value)
+{
+  return SetGaugeAttribute(ctx, this_val, value, "max");
+}
+
+JSValue ElementGetMeterLow(JSContext* ctx, JSValueConst this_val)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  return JS_NewFloat64(ctx, html::ComputeMeterState(*element).low);
+}
+
+JSValue ElementSetMeterLow(JSContext* ctx, JSValueConst this_val, JSValueConst value)
+{
+  return SetGaugeAttribute(ctx, this_val, value, "low");
+}
+
+JSValue ElementGetMeterHigh(JSContext* ctx, JSValueConst this_val)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  return JS_NewFloat64(ctx, html::ComputeMeterState(*element).high);
+}
+
+JSValue ElementSetMeterHigh(JSContext* ctx, JSValueConst this_val, JSValueConst value)
+{
+  return SetGaugeAttribute(ctx, this_val, value, "high");
+}
+
+JSValue ElementGetMeterOptimum(JSContext* ctx, JSValueConst this_val)
+{
+  dom::Element* element = AsElement(UnwrapNode(ctx, this_val));
+  if (element == nullptr) {
+    return JS_ThrowTypeError(ctx, "not an element");
+  }
+  return JS_NewFloat64(ctx, html::ComputeMeterState(*element).optimum);
+}
+
+JSValue ElementSetMeterOptimum(JSContext* ctx, JSValueConst this_val, JSValueConst value)
+{
+  return SetGaugeAttribute(ctx, this_val, value, "optimum");
 }
 
 JSValue ElementGetOuterHTML(JSContext* ctx, JSValueConst this_val)
@@ -1759,6 +2132,13 @@ void DefineElementPrototype(JSContext* ctx, Impl& impl)
   DefineGeneratedElementBindingSvgElementProto(ctx, impl);
   DefineGeneratedElementBindingHtmlTemplateElementProto(ctx, impl);
   DefineGeneratedElementBindingHtmlDetailsElementProto(ctx, impl);
+  // HTMLDialogElement (HTML §4.11.4), HTMLModElement (HTML §4.15.3),
+  // HTMLProgressElement (HTML §4.10.13.3) and HTMLMeterElement (HTML
+  // §4.10.14.3): generated from element_binding.webidl.
+  DefineGeneratedElementBindingHtmlDialogElementProto(ctx, impl);
+  DefineGeneratedElementBindingHtmlModElementProto(ctx, impl);
+  DefineGeneratedElementBindingHtmlProgressElementProto(ctx, impl);
+  DefineGeneratedElementBindingHtmlMeterElementProto(ctx, impl);
 }
 
 void EnsureDatasetClassRegistered(JSRuntime* rt)

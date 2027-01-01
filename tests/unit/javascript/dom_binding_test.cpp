@@ -8618,5 +8618,128 @@ TEST_F(DomBinderTest, ScriptCharsetReflectsTheAttribute)
   EXPECT_TRUE(EvalBool("!('charset' in document.createElement('div'))"));
 }
 
+// HTMLDialogElement (WHATWG HTML §4.11.4): the open content attribute,
+// returnValue, and show()/showModal()/close().  showModal() records the modal
+// flag (the :modal selector and ::backdrop are NOT IMPLEMENTED); close events
+// are dispatched synchronously, the same approximation the details toggle uses.
+TEST_F(DomBinderTest, DialogElementInterface)
+{
+  EXPECT_TRUE(EvalBool(R"JS((function() {
+    var d = document.createElement('dialog');
+    if (typeof HTMLDialogElement !== 'function' || !(d instanceof HTMLDialogElement)) return false;
+    if ('open' in document.createElement('div')) return false;
+    if (d.open !== false || d.returnValue !== '') return false;
+    var closed = 0, bubbled = null;
+    d.addEventListener('close', function(e) { closed++; bubbled = e.bubbles; });
+    d.show();
+    if (!d.open || !d.hasAttribute('open') || closed !== 0) return false;
+    d.show(); // already open, non-modal: no-op
+    d.close('first');
+    if (d.open || d.hasAttribute('open') || d.returnValue !== 'first') return false;
+    if (closed !== 1 || bubbled !== false) return false;
+    d.close('ignored'); // not open: no-op, returnValue kept
+    if (d.returnValue !== 'first' || closed !== 1) return false;
+    d.returnValue = 'set';
+    d.showModal();
+    if (!d.open || d.getAttribute('open') !== '' || d.returnValue !== 'set') return false;
+    try { d.show(); return false; } catch (e) { if (e.name !== 'InvalidStateError') return false; }
+    try { d.showModal(); return false; } catch (e) { if (e.name !== 'InvalidStateError') return false; }
+    d.open = false; // clearing open closes the dialog and dispatches close
+    if (d.open || closed !== 2) return false;
+    d.open = true; // reopening works after closing
+    if (!d.open || !d.hasAttribute('open')) return false;
+    return true;
+  })())JS"));
+}
+
+// HTMLModElement (WHATWG HTML §4.15.3): cite and dateTime reflect the cite and
+// datetime content attributes; the interface is limited to <ins>/<del>.
+TEST_F(DomBinderTest, ModElementInterface)
+{
+  EXPECT_TRUE(EvalBool(R"JS((function() {
+    var ins = document.createElement('ins');
+    var del = document.createElement('del');
+    if (typeof HTMLModElement !== 'function') return false;
+    if (!(ins instanceof HTMLModElement) || !(del instanceof HTMLModElement)) return false;
+    if (document.createElement('span') instanceof HTMLModElement) return false;
+    if (ins.cite !== '' || ins.dateTime !== '') return false;
+    ins.cite = 'https://example.test/doc';
+    ins.dateTime = '2027-01-02T01:00:00Z';
+    if (ins.getAttribute('cite') !== 'https://example.test/doc') return false;
+    if (ins.getAttribute('datetime') !== '2027-01-02T01:00:00Z') return false;
+    del.setAttribute('datetime', 'x');
+    if (del.dateTime !== 'x') return false;
+    del.dateTime = 'y';
+    if (del.getAttribute('datetime') !== 'y') return false;
+    return true;
+  })())JS"));
+}
+
+// HTMLProgressElement (WHATWG HTML §4.10.13.3): value and max reflect the
+// content attributes through the floating-point parse rules, position is
+// read-only (-1 while indeterminate), and non-finite double assignments throw
+// a TypeError.
+TEST_F(DomBinderTest, ProgressElementInterface)
+{
+  EXPECT_TRUE(EvalBool(R"JS((function() {
+    var p = document.createElement('progress');
+    if (typeof HTMLProgressElement !== 'function' || !(p instanceof HTMLProgressElement)) return false;
+    if ('position' in document.createElement('div')) return false;
+    if (p.value !== 0 || p.max !== 1 || p.position !== -1) return false;
+    p.setAttribute('value', '25');
+    p.setAttribute('max', '100');
+    if (p.value !== 25 || p.max !== 100 || p.position !== 0.25) return false;
+    p.value = 50;
+    if (p.getAttribute('value') !== '50' || p.value !== 50 || p.position !== 0.5) return false;
+    p.max = 0; // invalid maximum: 1; the current value clamps to it
+    if (p.max !== 1 || p.value !== 1 || p.position !== 1) return false;
+    p.max = 200;
+    p.value = 250; // exceeds max: current value clamps
+    if (p.value !== 200 || p.position !== 1) return false;
+    p.removeAttribute('value'); // indeterminate again
+    if (p.value !== 0 || p.position !== -1) return false;
+    var threw = false;
+    try { p.value = NaN; } catch (e) { threw = e instanceof TypeError; }
+    if (!threw) return false;
+    p.setAttribute('value', 'abc'); // invalid value: 0, still determinate
+    if (p.value !== 0 || p.position !== 0) return false;
+    return true;
+  })())JS"));
+}
+
+// HTMLMeterElement (WHATWG HTML §4.10.14.3): value/min/max/low/high/optimum
+// reflect their content attributes and the getters return the gauge's clamped
+// values (minimum, maximum, actual value, low/high boundaries, optimum point).
+TEST_F(DomBinderTest, MeterElementInterface)
+{
+  EXPECT_TRUE(EvalBool(R"JS((function() {
+    var m = document.createElement('meter');
+    if (typeof HTMLMeterElement !== 'function' || !(m instanceof HTMLMeterElement)) return false;
+    if (m.value !== 0 || m.min !== 0 || m.max !== 1 || m.low !== 0 || m.high !== 1 ||
+        m.optimum !== 0.5) return false;
+    m.min = 0;
+    m.max = 100;
+    m.value = 50;
+    m.low = 25;
+    m.high = 75;
+    m.optimum = 50;
+    if (m.value !== 50 || m.max !== 100 || m.low !== 25 || m.high !== 75 || m.optimum !== 50)
+      return false;
+    var clamped = document.createElement('meter');
+    clamped.setAttribute('value', '2'); // default range 0..1
+    if (clamped.value !== 1) return false;
+    var bad = document.createElement('meter');
+    bad.setAttribute('min', '10');
+    bad.setAttribute('max', '5'); // below min: maximum becomes min
+    if (bad.min !== 10 || bad.max !== 10 || bad.value !== 10 || bad.low !== 10 ||
+        bad.high !== 10 || bad.optimum !== 10) return false;
+    var bounds = document.createElement('meter');
+    bounds.setAttribute('low', '80'); // clamped to max 1
+    bounds.setAttribute('high', '0'); // below low: high becomes low
+    if (bounds.low !== 1 || bounds.high !== 1) return false;
+    return true;
+  })())JS"));
+}
+
 } // namespace
 } // namespace neko::javascript

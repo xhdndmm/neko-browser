@@ -354,6 +354,20 @@ std::unique_ptr<dom::Node> CloneNodeImpl(const dom::Node& source, bool deep)
       }
       return clone;
     }
+    if (const dom::HTMLDialogElement* dialog = el.AsDialog()) {
+      auto clone = std::make_unique<dom::HTMLDialogElement>();
+      for (const dom::Attribute& attr : dialog->attributes()) {
+        clone->SetAttribute(attr.name, attr.value);
+      }
+      clone->return_value() = dialog->return_value();
+      clone->set_modal(dialog->modal());
+      if (deep) {
+        for (dom::Node* child : source.ChildNodes()) {
+          clone->AppendChild(CloneNodeImpl(*child, true));
+        }
+      }
+      return clone;
+    }
     auto clone =
         std::make_unique<dom::Element>(std::string(el.tag_name()), std::string(el.namespace_uri()));
     for (const dom::Attribute& attr : el.attributes()) {
@@ -594,6 +608,10 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   html_video_element_proto = JS_NewObjectProto(ctx, html_media_element_proto);
   html_template_element_proto = JS_NewObjectProto(ctx, element_proto);
   html_details_element_proto = JS_NewObjectProto(ctx, element_proto);
+  html_dialog_element_proto = JS_NewObjectProto(ctx, element_proto);
+  html_mod_element_proto = JS_NewObjectProto(ctx, element_proto);
+  html_progress_element_proto = JS_NewObjectProto(ctx, element_proto);
+  html_meter_element_proto = JS_NewObjectProto(ctx, element_proto);
   html_canvas_element_proto = JS_NewObjectProto(ctx, element_proto);
   svg_element_proto = JS_NewObjectProto(ctx, element_proto);
 
@@ -921,6 +939,10 @@ Impl::Impl(dom::Document& doc, const PageApis& page_apis) : document(doc), apis(
   DefineInterface(ctx, global, "HTMLCanvasElement", html_canvas_element_proto);
   DefineInterface(ctx, global, "HTMLTemplateElement", html_template_element_proto);
   DefineInterface(ctx, global, "HTMLDetailsElement", html_details_element_proto);
+  DefineInterface(ctx, global, "HTMLDialogElement", html_dialog_element_proto);
+  DefineInterface(ctx, global, "HTMLModElement", html_mod_element_proto);
+  DefineInterface(ctx, global, "HTMLProgressElement", html_progress_element_proto);
+  DefineInterface(ctx, global, "HTMLMeterElement", html_meter_element_proto);
   DefineInterface(ctx, global, "CanvasRenderingContext2D", canvas_2d_proto);
   DefineInterface(ctx, global, "WebGLRenderingContext", webgl_proto);
   DefineInterface(ctx, global, "WebGL2RenderingContext", webgl2_proto);
@@ -1923,6 +1945,10 @@ Impl::~Impl()
   JS_FreeValue(ctx, html_canvas_element_proto);
   JS_FreeValue(ctx, html_template_element_proto);
   JS_FreeValue(ctx, html_details_element_proto);
+  JS_FreeValue(ctx, html_dialog_element_proto);
+  JS_FreeValue(ctx, html_mod_element_proto);
+  JS_FreeValue(ctx, html_progress_element_proto);
+  JS_FreeValue(ctx, html_meter_element_proto);
   JS_FreeValue(ctx, canvas_2d_proto);
   JS_FreeValue(ctx, webgl_proto);
   JS_FreeValue(ctx, webgl2_proto);
@@ -2088,6 +2114,18 @@ JSValue Impl::PrototypeFor(const dom::Node* node) const
     }
     if (element->tag_name() == "details") {
       return html_details_element_proto;
+    }
+    if (element->tag_name() == "dialog") {
+      return html_dialog_element_proto;
+    }
+    if (element->tag_name() == "ins" || element->tag_name() == "del") {
+      return html_mod_element_proto;
+    }
+    if (element->tag_name() == "progress") {
+      return html_progress_element_proto;
+    }
+    if (element->tag_name() == "meter") {
+      return html_meter_element_proto;
     }
     return element_proto;
   }

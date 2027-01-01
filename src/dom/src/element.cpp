@@ -209,6 +209,11 @@ HTMLTemplateElement::HTMLTemplateElement()
   content_->host_ = this;
 }
 
+HTMLDialogElement::HTMLDialogElement()
+    : Element("dialog")
+{
+}
+
 std::string HTMLTemplateElement::ToString() const
 {
   std::string out = SerializeOpenTag(*this);
