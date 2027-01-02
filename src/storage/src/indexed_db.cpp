@@ -7,16 +7,6 @@
 #include <utility>
 
 namespace neko::storage {
-namespace {
-
-constexpr const char* kHeaderLine = "# neko-indexeddb v1";
-// Line kinds: D(database+version), S(object store), R(record).
-constexpr char kDb = 'D';
-constexpr char kStore = 'S';
-constexpr char kRecord = 'R';
-
-} // namespace
-
 // ---------------------------------------------------------------------------
 // Key ordering: numbers before strings (IndexedDB key order), each ascending.
 // ---------------------------------------------------------------------------

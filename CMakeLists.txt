@@ -129,6 +129,11 @@ find_package(FFmpeg REQUIRED)
 # Profile persistence: SQLite (public domain), wrapped behind neko::storage;
 # see docs/architecture/adr/0025-sqlite-storage.md.
 find_package(SQLite3 REQUIRED)
+# FindSQLite3 only exports SQLite3::SQLite3 from CMake 4.3 onwards; provide
+# the alias on older toolchains (Ubuntu 24.04 ships CMake 3.28).
+if(NOT TARGET SQLite3::SQLite3)
+  add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
+endif()
 
 # -----------------------------------------------------------------------------
 # Static vcpkg triplets (*-windows-static-md, used by the release pipeline)
