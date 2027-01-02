@@ -3,12 +3,17 @@
 #include "neko/base/status.h"
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace neko::storage {
+
+namespace detail {
+class SqliteConnection;
+}
 
 // One bookmark entry.
 struct Bookmark
@@ -20,7 +25,7 @@ struct Bookmark
   int64_t created = 0; // unix seconds
 };
 
-// A persistent, line-oriented bookmark store.
+// A persistent bookmark store backed by the profile's SQLite database.
 //
 // Threading: internally synchronized — every public method guards its
 // mutation/read with |mutex_|; the GUI thread reads copies through All().
@@ -28,7 +33,7 @@ class BookmarkStore
 {
 public:
   explicit BookmarkStore(std::string profile_dir);
-  ~BookmarkStore() = default;
+  ~BookmarkStore();
 
   BookmarkStore(const BookmarkStore&) = delete;
   BookmarkStore& operator=(const BookmarkStore&) = delete;
@@ -71,7 +76,7 @@ public:
 private:
   mutable std::mutex mutex_;
   std::string profile_dir_;
-  std::string file_path_;
+  mutable std::unique_ptr<detail::SqliteConnection> db_;
   std::vector<Bookmark> bookmarks_;
 };
 

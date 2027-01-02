@@ -895,32 +895,35 @@ TEST(PreferencesStoreTest, RoundTripsValuesAndPreservesUnknownKeys)
   }
 }
 
-TEST(PreferencesStoreTest, SkipsMalformedLinesWithoutLosingOthers)
+TEST(PreferencesStoreTest, UpdatingKeyKeepsPositionAndValue)
 {
   TempProfile tp;
-  const std::string file = tp.path() + "/preferences.txt";
-  ASSERT_TRUE(WriteFileAtomic(file, "good=1\nbroken-line\nbad%=2\n# comment\nkey=99%zz\nafter=2\n")
-                  .has_value());
   PreferencesStore prefs(tp.path());
   ASSERT_TRUE(prefs.Load().has_value());
-  EXPECT_THAT(prefs.Get("good"), Eq("1"));
-  EXPECT_THAT(prefs.Get("after"), Eq("2"));
-  // "bad%..."：key 的百分号转义非法 -> 跳过整行。
-  EXPECT_FALSE(prefs.Has("bad%"));
-  // "key=99%zz"：value 的转义非法 -> 跳过整行。
-  EXPECT_FALSE(prefs.Has("key"));
-  EXPECT_EQ(prefs.All().size(), 2u);
-}
-
-TEST(PreferencesStoreTest, LastOccurrenceWins)
-{
-  TempProfile tp;
-  const std::string file = tp.path() + "/preferences.txt";
-  ASSERT_TRUE(WriteFileAtomic(file, "engine=one\nengine=two\n").has_value());
-  PreferencesStore prefs(tp.path());
+  prefs.Set("engine", "one");
+  prefs.Set("other", "kept");
+  prefs.Set("engine", "two");
+  ASSERT_TRUE(prefs.Save().has_value());
   ASSERT_TRUE(prefs.Load().has_value());
   EXPECT_THAT(prefs.Get("engine"), Eq("two"));
-  EXPECT_EQ(prefs.All().size(), 1u);
+  EXPECT_EQ(prefs.All().size(), 2u);
+  EXPECT_THAT(prefs.All()[0].first, Eq("engine"));
+}
+
+TEST(ProfileDatabaseTest, PersistentDataIsStoredInSqlite)
+{
+  TempProfile tp;
+  {
+    PreferencesStore prefs(tp.path());
+    ASSERT_TRUE(prefs.Load().has_value());
+    prefs.Set("k", "v");
+    ASSERT_TRUE(prefs.Save().has_value());
+  }
+  const std::string path = tp.path() + "/profile.db";
+  auto raw = ReadFile(path);
+  ASSERT_TRUE(raw.has_value());
+  ASSERT_GE(raw.value().size(), 16u);
+  EXPECT_THAT(raw.value().substr(0, 16), Eq(std::string("SQLite format 3\0", 16)));
 }
 
 #ifndef _WIN32
@@ -991,11 +994,12 @@ TEST(PasswordStoreTest, FileNeverContainsPlaintextAndKeyIsPrivate)
   const auto saved = store.Save();
   ASSERT_TRUE(saved.has_value()) << (saved.has_value() ? "" : saved.error().message());
 
-  // The on-disk container must not leak any of the plaintext fields.
-  const auto raw = ReadFile(tp.path() + "/logins.dat");
+  // The SQLite database must not leak any of the plaintext fields; the
+  // encrypted container is stored as a BLOB in the password_blob table.
+  const auto raw = ReadFile(tp.path() + "/profile.db");
   ASSERT_TRUE(raw.has_value());
   const std::string& bytes = raw.value();
-  EXPECT_EQ(bytes.substr(0, 8), std::string("NEKOPW1\n"));
+  EXPECT_EQ(bytes.substr(0, 16), std::string("SQLite format 3\0", 16));
   EXPECT_EQ(bytes.find("alice"), std::string::npos);
   EXPECT_EQ(bytes.find("s3cret-password"), std::string::npos);
   EXPECT_EQ(bytes.find("example.com"), std::string::npos);

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -12,6 +13,10 @@
 #include <vector>
 
 namespace neko::storage {
+
+namespace detail {
+class SqliteConnection;
+}
 
 // ---------------------------------------------------------------------------
 // A persistent IndexedDB-flavored store, partitioned by origin and database
@@ -29,10 +34,9 @@ namespace neko::storage {
 //   * add (duplicate -> ConstraintError), put (upsert), get, delete, clear,
 //     count, getAll (key order).
 //
-// Persistence: one line-oriented file (indexed_db.txt) with percent-encoded
-// tab-separated fields and atomic writes, following the other stores.
-// Every mutation persists immediately (small files; a page typically stores
-// far less than a MiB).
+// Persistence: normalized tables in the profile's SQLite database
+// (idb_databases / idb_object_stores / idb_records).  Every mutation
+// persists immediately inside a transaction.
 //
 // Errors carry the IndexedDB exception name in a "IDB:<name>:" message
 // prefix so the JS binding can surface it as a DOMException-like Error.
@@ -42,12 +46,12 @@ class IndexedDbStore
 {
 public:
   explicit IndexedDbStore(std::string profile_dir);
-  ~IndexedDbStore() = default;
+  ~IndexedDbStore();
 
   IndexedDbStore(const IndexedDbStore&) = delete;
   IndexedDbStore& operator=(const IndexedDbStore&) = delete;
 
-  // Loads the store file if present; a missing file is an empty store.
+  // Loads the IndexedDB tables if present; a missing database is empty.
   base::Result<void> Load();
 
   // Persists everything atomically.
@@ -192,7 +196,7 @@ private:
                                         bool add_only);
 
   std::string profile_dir_;
-  std::string file_path_;
+  mutable std::unique_ptr<detail::SqliteConnection> db_;
   mutable std::mutex mutex_;
   // origin -> (db name -> database)
   std::map<std::string, std::map<std::string, Database>> databases_;

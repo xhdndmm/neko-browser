@@ -126,6 +126,9 @@ find_package(OpenSSL REQUIRED)
 find_package(WebP REQUIRED)
 find_package(AVIF REQUIRED)
 find_package(FFmpeg REQUIRED)
+# Profile persistence: SQLite (public domain), wrapped behind neko::storage;
+# see docs/architecture/adr/0025-sqlite-storage.md.
+find_package(SQLite3 REQUIRED)
 
 # -----------------------------------------------------------------------------
 # Static vcpkg triplets (*-windows-static-md, used by the release pipeline)
@@ -183,6 +186,7 @@ set(NEKO_THIRD_PARTY_INCLUDE_DIRS
   ${WebP_INCLUDE_DIR}
   ${AVIF_INCLUDE_DIR}
   ${FFMPEG_INCLUDE_DIRS}
+  ${SQLite3_INCLUDE_DIRS}
 )
 
 # JavaScript runtime: QuickJS (quickjs-ng v0.16.1), pinned by content hash and
@@ -298,6 +302,7 @@ neko_verify_linkable_dependencies(
   WebP::webp
   AVIF::avif
   FFmpeg::FFmpeg
+  SQLite3::SQLite3
 )
 
 # -----------------------------------------------------------------------------

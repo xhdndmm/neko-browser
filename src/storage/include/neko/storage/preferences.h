@@ -2,6 +2,7 @@
 
 #include "neko/base/status.h"
 
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -10,28 +11,30 @@
 
 namespace neko::storage {
 
+namespace detail {
+class SqliteConnection;
+}
+
 // A small persistent key-value store for browser preferences (home page,
 // default search engine, bookmark-bar visibility, ...).
 //
-// Format: one "key=value" line per entry, both sides percent-encoded with
-// field_codec so values may contain '=', control characters and newlines.
+// Persistence: rows in the profile's SQLite database (preferences table).
+// Values are stored verbatim, including control characters and newlines.
 // Unknown keys are preserved verbatim across Load/Save, so a profile written
-// by a newer build survives a round-trip through an older one.  Saves are
-// atomic (WriteFileAtomic).
+// by a newer build survives a round-trip through an older one.
 //
 // Threading: internally synchronized; every public method takes |mutex_|.
 class PreferencesStore
 {
 public:
   explicit PreferencesStore(std::string profile_dir);
-  ~PreferencesStore() = default;
+  ~PreferencesStore();
 
   PreferencesStore(const PreferencesStore&) = delete;
   PreferencesStore& operator=(const PreferencesStore&) = delete;
 
-  // Reads <profile>/preferences.txt.  A missing file is not an error (the
-  // store stays empty).  Malformed lines are skipped; every other entry still
-  // loads.
+  // Reads the preferences table from <profile>/profile.db.  A missing
+  // database or table is not an error (the store stays empty).
   base::Result<void> Load();
   base::Result<void> Save() const;
 
@@ -58,7 +61,7 @@ public:
 private:
   mutable std::mutex mutex_;
   std::string profile_dir_;
-  std::string file_path_;
+  mutable std::unique_ptr<detail::SqliteConnection> db_;
   std::vector<std::pair<std::string, std::string>> entries_; // preserves order
 };
 

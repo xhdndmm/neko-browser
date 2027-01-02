@@ -6,5 +6,5 @@ $ErrorActionPreference = 'Stop'
 
 # libavif.pc 的 Requires.private 包含 libjpeg。显式启用 libyuv 的 jpeg
 # 特性，确保 vcpkg 在校验 libavif.pc 前已经安装 libjpeg-turbo。
-vcpkg install zlib libjpeg-turbo libwebp freetype openssl ffmpeg 'libyuv[jpeg]' 'libavif[dav1d]'
+vcpkg install zlib libjpeg-turbo libwebp freetype openssl sqlite3 ffmpeg 'libyuv[jpeg]' 'libavif[dav1d]'
 if ($LASTEXITCODE -ne 0) { throw "vcpkg install 失败（exit $LASTEXITCODE）" }

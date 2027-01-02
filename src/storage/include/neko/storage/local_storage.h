@@ -3,6 +3,7 @@
 #include "neko/base/status.h"
 
 #include <cstddef>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -13,13 +14,16 @@
 
 namespace neko::storage {
 
+namespace detail {
+class SqliteConnection;
+}
+
 // A persistent web-local storage (WHATWG HTML localStorage), as a key-value
 // store partitioned by origin.
 //
-// Entries are triples (origin, key, value) persisted as percent-encoded,
-// tab-separated fields in local_storage.txt with atomic writes (same scheme
-// as the cookie/history/bookmark stores).  Values are stored verbatim
-// (including empty strings); only the presence of a key is meaningful.
+// Entries are (origin, key, value) rows in the profile's SQLite database
+// (local_storage table).  Values are stored verbatim (including empty
+// strings); only the presence of a key is meaningful.
 //
 // Limitations (documented):
 //   * No quota (a localStorage origin in browsers is capped at ~5 MiB).
@@ -32,12 +36,12 @@ class LocalStorage
 {
 public:
   explicit LocalStorage(std::string profile_dir);
-  ~LocalStorage() = default;
+  ~LocalStorage();
 
   LocalStorage(const LocalStorage&) = delete;
   LocalStorage& operator=(const LocalStorage&) = delete;
 
-  // Loads the store file if present.  Missing file == empty store (no error).
+  // Loads the local_storage table if present.  Missing database == empty store.
   base::Result<void> Load();
 
   // Persists all entries atomically.
@@ -84,7 +88,7 @@ private:
 
   mutable std::mutex mutex_;
   std::string profile_dir_;
-  std::string file_path_;
+  mutable std::unique_ptr<detail::SqliteConnection> db_;
 };
 
 } // namespace neko::storage

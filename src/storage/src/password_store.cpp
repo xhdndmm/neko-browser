@@ -3,6 +3,8 @@
 #include "neko/storage/field_codec.h"
 #include "neko/storage/file_util.h"
 
+#include "sqlite_database.h"
+
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -139,28 +141,44 @@ base::Result<std::string> DecryptContainer(std::string_view container, std::stri
 
 } // namespace
 
+namespace {
+
+constexpr std::string_view kPasswordSchema = R"sql(
+CREATE TABLE IF NOT EXISTS password_blob (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  data BLOB NOT NULL
+);
+)sql";
+
+} // namespace
+
 PasswordStore::PasswordStore(std::string profile_dir)
-    : profile_dir_(std::move(profile_dir)), data_path_(profile_dir_ + "/logins.dat"),
-      key_path_(profile_dir_ + "/login_key.bin")
+    : profile_dir_(std::move(profile_dir)), key_path_(profile_dir_ + "/login_key.bin")
 {}
+
+PasswordStore::~PasswordStore() = default;
 
 base::Result<void> PasswordStore::Load()
 {
   std::lock_guard<std::mutex> lock(mutex_);
   entries_.clear();
   save_blocked_ = false;
-
-  auto bytes = ReadFile(data_path_);
-  if (!bytes.has_value()) {
-    if (!std::filesystem::exists(data_path_)) {
-      // No store yet: an empty one is the correct starting state.
-      return base::Ok();
-    }
-    // The file exists but cannot be read (permissions, I/O): keep it safe.
+  auto opened = detail::EnsureProfileDatabase(profile_dir_, db_, kPasswordSchema);
+  if (!opened) {
     save_blocked_ = true;
-    return base::Err(std::move(bytes).error());
+    return opened;
   }
-  if (bytes.value().empty()) {
+  detail::SqliteStatement query(db_->handle(), "SELECT data FROM password_blob WHERE id = 1");
+  auto row = query.Step();
+  if (!row) {
+    save_blocked_ = true;
+    return row.error();
+  }
+  if (!row.value()) {
+    return base::Ok(); // no container yet: an empty store is the starting state
+  }
+  std::string container = query.ColumnBlob(0);
+  if (container.empty()) {
     return base::Ok();
   }
 
@@ -169,7 +187,7 @@ base::Result<void> PasswordStore::Load()
     save_blocked_ = true;
     return base::Err(std::move(key).error());
   }
-  auto plaintext = DecryptContainer(bytes.value(), key.value());
+  auto plaintext = DecryptContainer(container, key.value());
   if (!plaintext.has_value()) {
     save_blocked_ = true;
     return base::Err(std::move(plaintext).error());
@@ -193,7 +211,30 @@ base::Result<void> PasswordStore::Save() const
   if (container.empty()) {
     return base::Error::Unknown("failed to encrypt the password store");
   }
-  return WriteFileAtomic(data_path_, container);
+  auto opened = detail::EnsureProfileDatabase(profile_dir_, db_, kPasswordSchema);
+  if (!opened) {
+    return opened;
+  }
+  detail::SqliteTransaction transaction(*db_);
+  auto began = transaction.Begin();
+  if (!began) {
+    return began;
+  }
+  auto cleared = db_->Exec("DELETE FROM password_blob;");
+  if (!cleared) {
+    return cleared;
+  }
+  detail::SqliteStatement insert(db_->handle(),
+                                 "INSERT INTO password_blob(id, data) VALUES (1, ?)");
+  insert.BindBlob(1, container);
+  auto step = insert.Step();
+  if (!step) {
+    return step.error();
+  }
+  if (step.value()) {
+    return base::Error::Io("unexpected row while inserting password blob");
+  }
+  return transaction.Commit();
 }
 
 void PasswordStore::Add(std::string origin, std::string username, std::string password)

@@ -3,12 +3,17 @@
 #include "neko/base/status.h"
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace neko::storage {
+
+namespace detail {
+class SqliteConnection;
+}
 
 // One entry in the browsing history.
 struct HistoryEntry
@@ -19,11 +24,10 @@ struct HistoryEntry
   int64_t visit_count = 1;
 };
 
-// A persistent, line-oriented browsing history.
+// A persistent browsing history stored in the profile's SQLite database.
 //
-// Visit(navigation) is O(n); fine for the current single-process design and
-// honest about it.  Entries are keyed by URL: revisiting updates the visit
-// count and timestamp instead of inserting a duplicate.
+// Entries are keyed by URL: revisiting updates the visit count and timestamp
+// instead of inserting a duplicate.
 //
 // Threading: internally synchronized — every public method guards its
 // mutation/read with |mutex_|; the GUI thread reads copies through All().
@@ -31,7 +35,7 @@ class HistoryStore
 {
 public:
   explicit HistoryStore(std::string profile_dir);
-  ~HistoryStore() = default;
+  ~HistoryStore();
 
   HistoryStore(const HistoryStore&) = delete;
   HistoryStore& operator=(const HistoryStore&) = delete;
@@ -74,7 +78,7 @@ private:
 
   mutable std::mutex mutex_;
   std::string profile_dir_;
-  std::string file_path_;
+  mutable std::unique_ptr<detail::SqliteConnection> db_;
   std::vector<HistoryEntry> entries_;
 };
 

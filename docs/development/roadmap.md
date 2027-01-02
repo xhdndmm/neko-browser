@@ -116,7 +116,7 @@ graph LR
 
 - [x] **storage**：CookieStore（RFC 6265 子集）、HistoryStore、BookmarkStore、
       **LocalStorage**（按 origin 分区，已接入 Profile）——
-      行式文件 + 百分号编码 + 原子写入，35 个单元测试
+      SQLite `<profile>/profile.db` 事务写入，35 个单元测试
 - [x] **image**：自研 PNG 解码器（chunk/CRC/滤波/Adam7/全部颜色类型与位深，
       zlib 仅用于 IDAT）+ libjpeg 封装 + **自研 GIF 解码器**（LZW 变长码宽、
       交错、GCE 透明；仅首帧）—— 26 个单元测试（含测试内编码器）
@@ -141,7 +141,7 @@ graph LR
 - [x] DevTools 停靠面板：DOM 树 / 网络日志 / Console
 - [x] 历史 / 书签 / 下载 / 设置 停靠面板（连接存储与下载器）
 - [x] **用户友好功能批次**（2026-10）：
-  - 用户偏好存储（`PreferencesStore`，`preferences.txt`，原子写入）
+  - 用户偏好存储（`PreferencesStore`，`profile.db` 的 `preferences` 表）
   - 地址栏智能输入：URL / 裸域名补 http / 搜索词走默认引擎 / 本地路径
   - 搜索引擎设置（DuckDuckGo/Bing/Google/百度 + 自定义 `%s` 模板）
   - 书签栏（工具栏第二行，可开关，右键：新标签打开 / 删除）

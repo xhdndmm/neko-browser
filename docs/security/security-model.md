@@ -81,12 +81,13 @@
 
 ## 密码管理威胁模型（2026-10）
 
-已保存的登录凭据存放在 `<profile>/logins.dat`：magic + 12 字节随机
-nonce + 16 字节 GCM tag + AES-256-GCM 密文，明文（行式、字段百分号
-编码）从不落盘。密钥是 `<profile>/login_key.bin`（32 随机字节，POSIX
-上 0600；Windows 无等价保护）。
+已保存的登录凭据的密文 BLOB 存放在 `<profile>/profile.db` 的
+`password_blob` 表：magic + 12 字节随机 nonce + 16 字节 GCM tag +
+AES-256-GCM 密文，明文（行式、字段百分号编码）从不落盘。密钥是
+`<profile>/login_key.bin`（32 随机字节，POSIX 上 0600；Windows
+无等价保护）。
 
-**能防**：单独拷贝 `logins.dat` 的泄露路径 —— 备份/云同步目录、以及
+**能防**：单独拷贝 `profile.db` 的泄露路径 —— 备份/云同步目录、以及
 无权读取密钥文件的其它本机账户（读到的只是密文）。
 
 **不能防**（如实记录）：

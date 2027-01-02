@@ -4,7 +4,7 @@
 
 namespace neko::browser::prefs {
 
-// Preference keys stored in the profile's preferences.txt (all values are
+// Preference keys stored in the profile SQLite database's preferences table (all values are
 // strings; booleans use "1"/"0").
 //
 //   search_engine           built-in engine id (see search_engines.h)

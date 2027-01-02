@@ -1,95 +1,91 @@
 #include "neko/storage/history_store.h"
 
-#include "neko/base/logging.h"
 #include "neko/base/string_util.h"
-#include "neko/storage/field_codec.h"
-#include "neko/storage/file_util.h"
+
+#include "sqlite_database.h"
 
 #include <algorithm>
-#include <cctype>
 
 namespace neko::storage {
 namespace {
 
-bool ParseInt64(std::string_view s, int64_t* out)
-{
-  if (s.empty())
-    return false;
-  int64_t v = 0;
-  for (char c : s) {
-    if (!std::isdigit(static_cast<unsigned char>(c)))
-      return false;
-    v = v * 10 + (c - '0');
-    if (v < 0)
-      return false;
-  }
-  *out = v;
-  return true;
-}
+constexpr std::string_view kHistorySchema = R"sql(
+CREATE TABLE IF NOT EXISTS history (
+  url TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  last_visit INTEGER NOT NULL,
+  visit_count INTEGER NOT NULL
+);
+)sql";
 
 } // namespace
 
-HistoryStore::HistoryStore(std::string profile_dir)
-    : profile_dir_(std::move(profile_dir)), file_path_(profile_dir_ + "/history.txt")
-{}
+HistoryStore::HistoryStore(std::string profile_dir) : profile_dir_(std::move(profile_dir)) {}
+
+HistoryStore::~HistoryStore() = default;
 
 base::Result<void> HistoryStore::Load()
 {
   std::lock_guard<std::mutex> lock(mutex_);
+  auto opened = detail::EnsureProfileDatabase(profile_dir_, db_, kHistorySchema);
+  if (!opened) {
+    return opened;
+  }
   entries_.clear();
-  auto maybe_data = ReadFile(file_path_);
-  if (!maybe_data) {
-    if (maybe_data.error().category() == base::ErrorCategory::kIo)
-      return base::Error();
-    return maybe_data.error();
-  }
-  const std::string& data = maybe_data.value();
-  size_t pos = 0;
-  int line_no = 0;
-  while (pos < data.size()) {
-    const size_t nl = data.find('\n', pos);
-    const size_t end = (nl == std::string::npos) ? data.size() : nl;
-    const std::string_view line(data.data() + pos, end - pos);
-    pos = (nl == std::string::npos) ? data.size() : nl + 1;
-    ++line_no;
-    if (line.empty() || line.front() == '#')
-      continue;
-
-    const auto fields = SplitTabFields(line);
-    if (fields.size() != 4) {
-      NEKO_LOG_WARNING_F("history store: skipping malformed line {}", line_no);
-      continue;
+  detail::SqliteStatement query(
+      db_->handle(), "SELECT url, title, last_visit, visit_count FROM history ORDER BY rowid");
+  while (true) {
+    auto row = query.Step();
+    if (!row) {
+      return row.error();
     }
-    HistoryEntry e;
-    auto r_url = DecodeField(fields[0]);
-    auto r_title = DecodeField(fields[1]);
-    if (!r_url || !r_title || !ParseInt64(fields[2], &e.last_visit) ||
-        !ParseInt64(fields[3], &e.visit_count)) {
-      NEKO_LOG_WARNING_F("history store: skipping undecodable line {}", line_no);
-      continue;
+    if (!row.value()) {
+      break;
     }
-    e.url = std::move(r_url.value());
-    e.title = std::move(r_title.value());
-    entries_.push_back(std::move(e));
+    HistoryEntry entry;
+    entry.url = query.ColumnText(0);
+    entry.title = query.ColumnText(1);
+    entry.last_visit = query.ColumnInt64(2);
+    entry.visit_count = query.ColumnInt64(3);
+    entries_.push_back(std::move(entry));
   }
-  return base::Error();
+  return base::Ok();
 }
 
 base::Result<void> HistoryStore::Save() const
 {
   std::lock_guard<std::mutex> lock(mutex_);
-  std::string out = "# neko-history v1\n";
-  for (const auto& e : entries_) {
-    out += EncodeField(e.url);
-    out += '\t';
-    out += EncodeField(e.title);
-    out += '\t';
-    out += std::to_string(e.last_visit);
-    out += '\t';
-    out += std::to_string(e.visit_count);
-    out += '\n';
+  auto opened = detail::EnsureProfileDatabase(profile_dir_, db_, kHistorySchema);
+  if (!opened) {
+    return opened;
   }
-  return WriteFileAtomic(file_path_, out);
+  detail::SqliteTransaction transaction(*db_);
+  auto began = transaction.Begin();
+  if (!began) {
+    return began;
+  }
+  auto cleared = db_->Exec("DELETE FROM history;");
+  if (!cleared) {
+    return cleared;
+  }
+  detail::SqliteStatement insert(
+      db_->handle(),
+      "INSERT INTO history(url, title, last_visit, visit_count) VALUES (?, ?, ?, ?)");
+  for (const auto& entry : entries_) {
+    insert.Reset();
+    insert.BindText(1, entry.url)
+        .BindText(2, entry.title)
+        .BindInt64(3, entry.last_visit)
+        .BindInt64(4, entry.visit_count);
+    auto step = insert.Step();
+    if (!step) {
+      return step.error();
+    }
+    if (step.value()) {
+      return base::Error::Io("unexpected row while inserting history entry");
+    }
+  }
+  return transaction.Commit();
 }
 
 void HistoryStore::RecordVisit(std::string_view url, std::string_view title, int64_t now)

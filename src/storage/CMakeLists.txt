@@ -1,11 +1,12 @@
 # =============================================================================
 # neko_storage — persistent profile data (Phase 10 preview).
 #
-# Self-implemented, line-oriented stores with atomic writes:
-#   cookies.txt  / history.txt  / bookmarks.txt  / local_storage.txt
-#   preferences.txt  / logins.dat (AES-256-GCM encrypted)
-# OpenSSL (Crypto) is used by the password store only.  See
-# docs/architecture/architecture.md.
+# All persistent profile data lives in <profile>/profile.db (SQLite):
+#   cookies / history / bookmarks / local_storage / preferences /
+#   indexed_db tables and the AES-256-GCM encrypted password blob.
+# SQLite is wrapped behind src/storage/src/sqlite_database.h and never leaks
+# into public headers.  OpenSSL (Crypto) is used by the password store only.
+# See docs/architecture/adr/0025-sqlite-storage.md.
 # =============================================================================
 
 find_package(OpenSSL REQUIRED)
@@ -13,6 +14,7 @@ find_package(OpenSSL REQUIRED)
 add_library(neko_storage
   src/field_codec.cpp
   src/file_util.cpp
+  src/sqlite_database.cpp
   src/cookie_store.cpp
   src/history_store.cpp
   src/bookmark_store.cpp
@@ -31,5 +33,5 @@ target_include_directories(neko_storage PUBLIC
 )
 target_link_libraries(neko_storage PUBLIC neko::url neko::base neko::platform
   neko::security
-  PRIVATE OpenSSL::Crypto)
+  PRIVATE SQLite3::SQLite3 OpenSSL::Crypto)
 apply_compiler_warnings(neko_storage)

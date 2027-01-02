@@ -146,15 +146,17 @@ graph LR
 ### storage（已落地，Phase 7 前）
 
 - `src/storage/`：CookieStore / HistoryStore / BookmarkStore / **LocalStorage**。
-- 存储后端为**自研行式文件**（字段百分号编码），每次写入原子化
-  （临时文件 + rename）。无 SQLite，避免重依赖。
+- 存储后端为 **SQLite**（`<profile>/profile.db`，ADR 0025）：Cookie / History /
+  Bookmark / LocalStorage / Preferences / IndexedDB 各有表，写入在事务内完成；
+  SQLite 封装在 `src/storage/src/sqlite_database.*` 后，公共头文件不暴露
+  `<sqlite3.h>`。密码仍以 AES-256-GCM 加密后作为 BLOB 存入 `password_blob`。
 - Cookie 为 RFC 6265 子集：Set-Cookie 解析、域/路径匹配、Max-Age/Expires、
   Secure/HttpOnly/SameSite、会话 vs 持久化、删除、文件往返。
   **限制**：未做 PSL 校验与 SameSite 强制实施（文档化）。
 - **LocalStorage**：按 origin 分区的键值存储（WHATWG HTML），已接入
   Profile 的 Load/Save/ClearAll，并已通过 JS `Storage` 接口暴露给页面。
   **限制**：无配额、无 storage 事件、无 sessionStorage。
-- Profile 目录：`cookies.txt / history.txt / bookmarks.txt / local_storage.txt`。
+- Profile 目录：`profile.db`（SQLite）、`login_key.bin`（密码库密钥）等。
 
 ### image（已落地）
 
@@ -277,7 +279,7 @@ src/graphics/   FreeType 封装：FontLibrary/FontFace/GlyphCache/系统字体�
 src/paint/      显示列表、软件光栅化、FreeType 文本 + 8x8 回退、PPM —— Tested
 src/compositor/ 软件合成器抽象（Surface + Compositor 接口 + SoftwareCompositor，ADR 0015）—— Tested
 src/renderer/   页面管线编排（headless）—— Tested
-src/storage/    CookieStore / HistoryStore / BookmarkStore（行式文件 + 原子写）—— Tested
+src/storage/    CookieStore / HistoryStore / BookmarkStore / SQLite profile.db —— Tested
 src/image/      PNG 自研解码 + JPEG(libjpeg) —— Tested
 src/media/      WAV 解码（自研）—— Tested；视频（FFmpeg，ADR 0014）—— Tested
 src/pdf/        PDF 文本提取 + 页面渲染（xref stream/ObjStm/矢量/文本）—— Partial

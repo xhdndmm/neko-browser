@@ -9,5 +9,5 @@ set -euo pipefail
 
 : "${GITHUB_ENV:?GITHUB_ENV 未设置：本脚本在 GitHub Actions 中运行}"
 
-brew install jpeg webp qtbase freetype openssl ffmpeg libavif
+brew install jpeg webp qtbase freetype openssl ffmpeg libavif sqlite
 echo "CMAKE_PREFIX_PATH=$(brew --prefix);$(brew --prefix qtbase)" >> "$GITHUB_ENV"

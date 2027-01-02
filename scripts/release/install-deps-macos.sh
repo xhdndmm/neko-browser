@@ -22,7 +22,7 @@ set -euo pipefail
 # docs/releases/README.md 的 macOS 下限说明）。
 xcodebuild -version 2>/dev/null | head -n 1 || true
 
-brew install jpeg webp qtbase freetype openssl ffmpeg libavif
+brew install jpeg webp qtbase freetype openssl ffmpeg libavif sqlite
 # openssl 是 keg-only，不会符号链接进 prefix；qtbase 也显式加入
 # CMAKE_PREFIX_PATH，保证 find_package(Qt6) 不依赖 keg 链接方式
 # （Intel runner 的 prefix 为 /usr/local）。

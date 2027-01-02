@@ -4,12 +4,17 @@
 #include "neko/url/url.h"
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace neko::storage {
+
+namespace detail {
+class SqliteConnection;
+}
 
 // A single cookie (RFC 6265).
 struct Cookie
@@ -45,7 +50,7 @@ struct CookieSameSiteContext
 //   * store / replace / delete cookies,
 //   * select cookies to send for a request URL (domain + path matching,
 //     expiry and Secure filtering),
-//   * serialize to and from a line-oriented text file.
+//   * persist to and from the profile's SQLite database (cookies table).
 //
 // Known limitations (documented in docs/security/security-model.md):
 //   * no Public Suffix List (a host may set a cookie for a registrable suffix
@@ -62,12 +67,12 @@ class CookieStore
 {
 public:
   explicit CookieStore(std::string profile_dir);
-  ~CookieStore() = default;
+  ~CookieStore();
 
   CookieStore(const CookieStore&) = delete;
   CookieStore& operator=(const CookieStore&) = delete;
 
-  // Loads the cookie file if present.  Missing file == empty store (no error).
+  // Loads the cookies table if present.  Missing database/table == empty store.
   base::Result<void> Load();
 
   // Persists all non-session cookies atomically.
@@ -141,7 +146,7 @@ private:
 
   mutable std::mutex mutex_;
   std::string profile_dir_;
-  std::string file_path_;
+  mutable std::unique_ptr<detail::SqliteConnection> db_;
   std::vector<Cookie> cookies_;
 };
 

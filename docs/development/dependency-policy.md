@@ -37,6 +37,7 @@
 | FreeType | 系统包 | 字体光栅化（封装在 neko::graphics 后，见 ADR 0009） | find_package | FTL（双许可选 FTL） |
 | OpenSSL | 系统包 | TLS/HTTPS（封装在 neko::network::TlsSocket 后，见 ADR 0010） | find_package | Apache-2.0 |
 | FFmpeg | 6.1（系统包） | 视频解复用/解码/像素转换（封装在 neko::media 后，见 ADR 0014） | find_package（pkg-config，缺失时回退到头文件/库搜索） | LGPL-2.1-or-later |
+| SQLite | 3.x（系统包） | Profile 持久化数据库（封装在 neko::storage 的 `sqlite_database.*` 后，公共头文件不暴露其 API，见 ADR 0025） | find_package(SQLite3) | Public Domain |
 
 > **libwebp 说明**：WebP 是当前 web 内容（尤其 Bing 等站点壁纸）的主要图片格式。
 > 自研 VP8/VP8L 解码器成本高且非本项目核心，因此封装 libwebp（BSD-3-Clause，
@@ -136,7 +137,6 @@ pragma 替代该机制。
 - ICU（Unicode）
 - HarfBuzz（文本整形）
 - brotli（HTTP 压缩）
-- SQLite（存储）
 - fmt / spdlog（仅当性能分析证明需要时，见 ADR 0004）
 
 ## 引入流程

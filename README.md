@@ -64,7 +64,8 @@ Rasterization` 渲染管线，能抓取、解析、渲染**真实网站**，并�
   Linux EGL/OpenGL 3.3 core，运行时加载、无显示服务器亦可用，与软件合成
   **逐字节一致**，5 个设备测试）—— **其余平台后端与窗口 swapchain 呈现未实现**；
   自 ADR 0020（不可变帧直绘）起 GUI 不再经过合成器（见兼容性矩阵）
-- **存储**：Cookie（RFC 6265 子集）、历史、书签 —— 自研行式文件 + 原子写入；
+- **存储**：Cookie（RFC 6265 子集）、历史、书签、LocalStorage、偏好、密码 ——
+  SQLite（`<profile>/profile.db`，事务写入）；
   **IndexedDB**：版本化数据库（open/onupgradeneeded）、对象存储
   （keyPath/autoIncrement）、事务 + add/put/get/delete/clear/count/getAll、
   微任务回调 —— **PARTIAL**（无游标/索引）

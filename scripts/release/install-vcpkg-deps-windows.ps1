@@ -16,7 +16,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # 与 CI 相同，在校验 libavif.pc 前通过 libyuv[jpeg] 引入 libjpeg.pc。
-vcpkg install zlib libjpeg-turbo libwebp freetype openssl 'libyuv[jpeg]' 'libavif[dav1d]'
+vcpkg install zlib libjpeg-turbo libwebp freetype openssl sqlite3 'libyuv[jpeg]' 'libavif[dav1d]'
 if ($LASTEXITCODE -ne 0) { throw "vcpkg install 失败（exit $LASTEXITCODE）" }
 vcpkg install ffmpeg --triplet $DynamicTriplet
 if ($LASTEXITCODE -ne 0) { throw "vcpkg install ffmpeg 失败（exit $LASTEXITCODE）" }

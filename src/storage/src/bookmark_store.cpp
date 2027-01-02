@@ -1,32 +1,13 @@
 #include "neko/storage/bookmark_store.h"
 
-#include "neko/base/logging.h"
-#include "neko/storage/field_codec.h"
-#include "neko/storage/file_util.h"
+#include "sqlite_database.h"
 
-#include <cctype>
 #include <random>
 
 namespace neko::storage {
 namespace {
 
 constexpr char kHex[] = "0123456789abcdef";
-
-bool ParseInt64(std::string_view s, int64_t* out)
-{
-  if (s.empty())
-    return false;
-  int64_t v = 0;
-  for (char c : s) {
-    if (!std::isdigit(static_cast<unsigned char>(c)))
-      return false;
-    v = v * 10 + (c - '0');
-    if (v < 0)
-      return false;
-  }
-  *out = v;
-  return true;
-}
 
 std::string NewId()
 {
@@ -40,72 +21,88 @@ std::string NewId()
 
 } // namespace
 
-BookmarkStore::BookmarkStore(std::string profile_dir)
-    : profile_dir_(std::move(profile_dir)), file_path_(profile_dir_ + "/bookmarks.txt")
-{}
+namespace {
+
+constexpr std::string_view kBookmarkSchema = R"sql(
+CREATE TABLE IF NOT EXISTS bookmarks (
+  id TEXT NOT NULL UNIQUE,
+  url TEXT NOT NULL,
+  title TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+)sql";
+
+} // namespace
+
+BookmarkStore::BookmarkStore(std::string profile_dir) : profile_dir_(std::move(profile_dir)) {}
+
+BookmarkStore::~BookmarkStore() = default;
 
 base::Result<void> BookmarkStore::Load()
 {
   std::lock_guard<std::mutex> lock(mutex_);
+  auto opened = detail::EnsureProfileDatabase(profile_dir_, db_, kBookmarkSchema);
+  if (!opened) {
+    return opened;
+  }
   bookmarks_.clear();
-  auto maybe_data = ReadFile(file_path_);
-  if (!maybe_data) {
-    if (maybe_data.error().category() == base::ErrorCategory::kIo)
-      return base::Error();
-    return maybe_data.error();
-  }
-  const std::string& data = maybe_data.value();
-  size_t pos = 0;
-  int line_no = 0;
-  while (pos < data.size()) {
-    const size_t nl = data.find('\n', pos);
-    const size_t end = (nl == std::string::npos) ? data.size() : nl;
-    const std::string_view line(data.data() + pos, end - pos);
-    pos = (nl == std::string::npos) ? data.size() : nl + 1;
-    ++line_no;
-    if (line.empty() || line.front() == '#')
-      continue;
-
-    const auto fields = SplitTabFields(line);
-    if (fields.size() != 5) {
-      NEKO_LOG_WARNING_F("bookmark store: skipping malformed line {}", line_no);
-      continue;
+  detail::SqliteStatement query(
+      db_->handle(), "SELECT id, url, title, folder, created FROM bookmarks ORDER BY rowid");
+  while (true) {
+    auto row = query.Step();
+    if (!row) {
+      return row.error();
     }
-    Bookmark b;
-    auto r_id = DecodeField(fields[0]);
-    auto r_url = DecodeField(fields[1]);
-    auto r_title = DecodeField(fields[2]);
-    auto r_folder = DecodeField(fields[3]);
-    if (!r_id || !r_url || !r_title || !r_folder || !ParseInt64(fields[4], &b.created)) {
-      NEKO_LOG_WARNING_F("bookmark store: skipping undecodable line {}", line_no);
-      continue;
+    if (!row.value()) {
+      break;
     }
-    b.id = std::move(r_id.value());
-    b.url = std::move(r_url.value());
-    b.title = std::move(r_title.value());
-    b.folder = std::move(r_folder.value());
-    bookmarks_.push_back(std::move(b));
+    Bookmark bookmark;
+    bookmark.id = query.ColumnText(0);
+    bookmark.url = query.ColumnText(1);
+    bookmark.title = query.ColumnText(2);
+    bookmark.folder = query.ColumnText(3);
+    bookmark.created = query.ColumnInt64(4);
+    bookmarks_.push_back(std::move(bookmark));
   }
-  return base::Error();
+  return base::Ok();
 }
 
 base::Result<void> BookmarkStore::Save() const
 {
   std::lock_guard<std::mutex> lock(mutex_);
-  std::string out = "# neko-bookmarks v1\n";
-  for (const auto& b : bookmarks_) {
-    out += EncodeField(b.id);
-    out += '\t';
-    out += EncodeField(b.url);
-    out += '\t';
-    out += EncodeField(b.title);
-    out += '\t';
-    out += EncodeField(b.folder);
-    out += '\t';
-    out += std::to_string(b.created);
-    out += '\n';
+  auto opened = detail::EnsureProfileDatabase(profile_dir_, db_, kBookmarkSchema);
+  if (!opened) {
+    return opened;
   }
-  return WriteFileAtomic(file_path_, out);
+  detail::SqliteTransaction transaction(*db_);
+  auto began = transaction.Begin();
+  if (!began) {
+    return began;
+  }
+  auto cleared = db_->Exec("DELETE FROM bookmarks;");
+  if (!cleared) {
+    return cleared;
+  }
+  detail::SqliteStatement insert(
+      db_->handle(),
+      "INSERT INTO bookmarks(id, url, title, folder, created) VALUES (?, ?, ?, ?, ?)");
+  for (const auto& bookmark : bookmarks_) {
+    insert.Reset();
+    insert.BindText(1, bookmark.id)
+        .BindText(2, bookmark.url)
+        .BindText(3, bookmark.title)
+        .BindText(4, bookmark.folder)
+        .BindInt64(5, bookmark.created);
+    auto step = insert.Step();
+    if (!step) {
+      return step.error();
+    }
+    if (step.value()) {
+      return base::Error::Io("unexpected row while inserting bookmark");
+    }
+  }
+  return transaction.Commit();
 }
 
 base::Result<std::string> BookmarkStore::Add(std::string_view url,

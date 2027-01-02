@@ -10,4 +10,4 @@ sudo apt-get update
 sudo apt-get install -y \
   zlib1g-dev libjpeg-dev libwebp-dev libfreetype-dev libssl-dev qt6-base-dev qt6-wayland \
   libavcodec-dev libavformat-dev libavutil-dev libavdevice-dev libswscale-dev libavif-dev \
-  patchelf
+  libsqlite3-dev patchelf

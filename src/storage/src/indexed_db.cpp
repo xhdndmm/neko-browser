@@ -1,11 +1,8 @@
 #include "neko/storage/indexed_db.h"
 
-#include "neko/storage/field_codec.h"
-#include "neko/storage/file_util.h"
+#include "sqlite_database.h"
 
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 #include <string>
 #include <utility>
 
@@ -124,106 +121,136 @@ base::Error IndexedDbStore::IdbError(std::string_view name, std::string message)
 // Construction / persistence
 // ---------------------------------------------------------------------------
 
-IndexedDbStore::IndexedDbStore(std::string profile_dir)
-    : profile_dir_(std::move(profile_dir)), file_path_(profile_dir_ + "/indexed_db.txt")
-{}
+namespace {
+
+constexpr std::string_view kIndexedDbSchema = R"sql(
+CREATE TABLE IF NOT EXISTS idb_databases (
+  origin TEXT NOT NULL,
+  name TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  PRIMARY KEY (origin, name)
+);
+CREATE TABLE IF NOT EXISTS idb_object_stores (
+  origin TEXT NOT NULL,
+  db_name TEXT NOT NULL,
+  name TEXT NOT NULL,
+  key_path TEXT NOT NULL,
+  auto_increment INTEGER NOT NULL,
+  next_number REAL NOT NULL,
+  PRIMARY KEY (origin, db_name, name),
+  FOREIGN KEY (origin, db_name) REFERENCES idb_databases(origin, name) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS idb_records (
+  origin TEXT NOT NULL,
+  db_name TEXT NOT NULL,
+  store_name TEXT NOT NULL,
+  key_json TEXT NOT NULL,
+  value_json TEXT NOT NULL,
+  PRIMARY KEY (origin, db_name, store_name, key_json),
+  FOREIGN KEY (origin, db_name, store_name)
+    REFERENCES idb_object_stores(origin, db_name, name) ON DELETE CASCADE
+);
+)sql";
+
+} // namespace
+
+IndexedDbStore::IndexedDbStore(std::string profile_dir) : profile_dir_(std::move(profile_dir)) {}
+
+IndexedDbStore::~IndexedDbStore() = default;
 
 base::Result<void> IndexedDbStore::Load()
 {
   std::lock_guard<std::mutex> lock(mutex_);
-  databases_.clear();
-  base::Result<std::string> file = ReadFile(file_path_);
-  if (!file.has_value()) {
-    if (file.error().category() == base::ErrorCategory::kIo) {
-      return base::Ok(); // missing file == empty store
-    }
-    return file.error();
+  auto opened = detail::EnsureProfileDatabase(profile_dir_, db_, kIndexedDbSchema);
+  if (!opened) {
+    return opened;
   }
-  std::size_t pos = 0;
-  const std::string& data = file.value();
-  while (pos < data.size()) {
-    const std::size_t nl = data.find('\n', pos);
-    const std::size_t len = nl == std::string::npos ? data.size() - pos : nl - pos;
-    // NOTE: view directly into |data| — binding to the temporary returned by
-    // data.substr() would dangle.
-    const std::string_view line(data.data() + pos, len);
-    pos = nl == std::string::npos ? data.size() : nl + 1;
-    if (line.empty() || line[0] == '#') {
-      continue;
-    }
-    const std::vector<std::string_view> fields = SplitTabFields(line);
-    auto decode = [&](std::size_t i) -> base::Result<std::string> {
-      if (i >= fields.size()) {
-        return base::Error::Parse("indexed_db: short line");
+  databases_.clear();
+
+  {
+    detail::SqliteStatement query(db_->handle(),
+                                  "SELECT origin, name, version FROM idb_databases ORDER BY rowid");
+    while (true) {
+      auto row = query.Step();
+      if (!row) {
+        return row.error();
       }
-      return DecodeField(fields[i]);
-    };
-    const base::Result<std::string> kind = decode(0);
-    const base::Result<std::string> origin = decode(1);
-    if (!kind.has_value() || !origin.has_value() || kind.value().empty()) {
-      continue; // bad line: skip, like the other stores
-    }
-    Database* db = nullptr;
-    if (kind.value()[0] == kDb) {
-      const base::Result<std::string> name = decode(2);
-      const base::Result<std::string> version = decode(3);
-      if (!name.has_value() || !version.has_value()) {
-        continue;
+      if (!row.value()) {
+        break;
       }
-      long long parsed_version = 0;
-      if (std::sscanf(version.value().c_str(), "%lld", &parsed_version) != 1) {
-        continue;
+      const std::string origin = query.ColumnText(0);
+      const std::string name = query.ColumnText(1);
+      Database database;
+      database.name = name;
+      database.version = query.ColumnInt64(2);
+      databases_[origin][name] = std::move(database);
+    }
+  }
+
+  {
+    detail::SqliteStatement query(
+        db_->handle(),
+        "SELECT origin, db_name, name, key_path, auto_increment, next_number "
+        "FROM idb_object_stores ORDER BY rowid");
+    while (true) {
+      auto row = query.Step();
+      if (!row) {
+        return row.error();
       }
-      Database fresh;
-      fresh.name = name.value();
-      fresh.version = static_cast<int64_t>(parsed_version);
-      db = &databases_[origin.value()][name.value()];
-      *db = std::move(fresh);
-      continue;
-    }
-    auto& origin_dbs = databases_[origin.value()];
-    const base::Result<std::string> dbname = decode(2);
-    if (!dbname.has_value()) {
-      continue;
-    }
-    const auto db_it = origin_dbs.find(dbname.value());
-    if (db_it == origin_dbs.end()) {
-      continue; // orphaned S/R line
-    }
-    db = &db_it->second;
-    if (kind.value()[0] == kStore) {
-      const base::Result<std::string> store_name = decode(3);
-      const base::Result<std::string> key_path = decode(4);
-      const base::Result<std::string> auto_inc = decode(5);
-      const base::Result<std::string> next = decode(6);
-      if (!store_name.has_value() || !key_path.has_value() || !auto_inc.has_value() ||
-          !next.has_value()) {
+      if (!row.value()) {
+        break;
+      }
+      const std::string origin = query.ColumnText(0);
+      const std::string db_name = query.ColumnText(1);
+      const auto origin_it = databases_.find(origin);
+      if (origin_it == databases_.end()) {
+        continue; // orphaned row
+      }
+      const auto db_it = origin_it->second.find(db_name);
+      if (db_it == origin_it->second.end()) {
         continue;
       }
       ObjectStore store;
-      store.name = store_name.value();
-      store.key_path = key_path.value();
-      store.auto_increment = auto_inc.value() == "1";
-      store.next_number = std::atof(next.value().c_str());
+      store.name = query.ColumnText(2);
+      store.key_path = query.ColumnText(3);
+      store.auto_increment = query.ColumnInt64(4) != 0;
+      store.next_number = query.ColumnDouble(5);
       if (!(store.next_number >= 1)) {
         store.next_number = 1;
       }
-      db->stores[store.name] = std::move(store);
-      continue;
+      db_it->second.stores[store.name] = std::move(store);
     }
-    if (kind.value()[0] == kRecord) {
-      const base::Result<std::string> store_name = decode(3);
-      const base::Result<std::string> key_json = decode(4);
-      const base::Result<std::string> value_json = decode(5);
-      if (!store_name.has_value() || !key_json.has_value() || !value_json.has_value()) {
+  }
+
+  {
+    detail::SqliteStatement query(
+        db_->handle(),
+        "SELECT origin, db_name, store_name, key_json, value_json FROM idb_records ORDER BY rowid");
+    while (true) {
+      auto row = query.Step();
+      if (!row) {
+        return row.error();
+      }
+      if (!row.value()) {
+        break;
+      }
+      const std::string origin = query.ColumnText(0);
+      const std::string db_name = query.ColumnText(1);
+      const std::string store_name = query.ColumnText(2);
+      const auto origin_it = databases_.find(origin);
+      if (origin_it == databases_.end()) {
         continue;
       }
-      const auto store_it = db->stores.find(store_name.value());
-      if (store_it == db->stores.end()) {
+      const auto db_it = origin_it->second.find(db_name);
+      if (db_it == origin_it->second.end()) {
         continue;
       }
-      const base::Result<Key> key = ParseKey(key_json.value());
-      base::Result<JsonValue> value = ParseJson(value_json.value());
+      const auto store_it = db_it->second.stores.find(store_name);
+      if (store_it == db_it->second.stores.end()) {
+        continue;
+      }
+      const base::Result<Key> key = ParseKey(query.ColumnText(3));
+      base::Result<JsonValue> value = ParseJson(query.ColumnText(4));
       if (!key.has_value() || !value.has_value()) {
         continue;
       }
@@ -231,7 +258,6 @@ base::Result<void> IndexedDbStore::Load()
       if (key.value().is_number && key.value().number + 1 > store_it->second.next_number) {
         store_it->second.next_number = key.value().number + 1;
       }
-      continue;
     }
   }
   return base::Ok();
@@ -245,53 +271,82 @@ base::Result<void> IndexedDbStore::Save() const
 
 base::Result<void> IndexedDbStore::SaveLocked() const
 {
-  std::string out = kHeaderLine;
-  out.push_back('\n');
+  auto opened = detail::EnsureProfileDatabase(profile_dir_, db_, kIndexedDbSchema);
+  if (!opened) {
+    return opened;
+  }
+  detail::SqliteTransaction transaction(*db_);
+  auto began = transaction.Begin();
+  if (!began) {
+    return began;
+  }
+  for (const char* sql : {"DELETE FROM idb_records;",
+                          "DELETE FROM idb_object_stores;",
+                          "DELETE FROM idb_databases;"}) {
+    auto cleared = db_->Exec(sql);
+    if (!cleared) {
+      return cleared;
+    }
+  }
+
+  detail::SqliteStatement insert_database(
+      db_->handle(), "INSERT INTO idb_databases(origin, name, version) VALUES (?, ?, ?)");
+  detail::SqliteStatement insert_store(
+      db_->handle(),
+      "INSERT INTO idb_object_stores(origin, db_name, name, key_path, auto_increment, "
+      "next_number) VALUES (?, ?, ?, ?, ?, ?)");
+  detail::SqliteStatement insert_record(
+      db_->handle(),
+      "INSERT INTO idb_records(origin, db_name, store_name, key_json, value_json) "
+      "VALUES (?, ?, ?, ?, ?)");
+
   for (const auto& [origin, dbs] : databases_) {
-    for (const auto& [name, db] : dbs) {
-      out.push_back(kDb);
-      out.push_back('\t');
-      out += EncodeField(origin);
-      out.push_back('\t');
-      out += EncodeField(name);
-      out.push_back('\t');
-      out += EncodeField(std::to_string(db.version));
-      out.push_back('\n');
-      for (const auto& [store_name, store] : db.stores) {
-        out.push_back(kStore);
-        out.push_back('\t');
-        out += EncodeField(origin);
-        out.push_back('\t');
-        out += EncodeField(name);
-        out.push_back('\t');
-        out += EncodeField(store_name);
-        out.push_back('\t');
-        out += EncodeField(store.key_path);
-        out.push_back('\t');
-        out += EncodeField(store.auto_increment ? "1" : "0");
-        out.push_back('\t');
-        char next_buf[32];
-        std::snprintf(next_buf, sizeof(next_buf), "%.17g", store.next_number);
-        out += EncodeField(next_buf);
-        out.push_back('\n');
+    for (const auto& [name, database] : dbs) {
+      insert_database.Reset();
+      insert_database.BindText(1, origin).BindText(2, name).BindInt64(3, database.version);
+      auto db_step = insert_database.Step();
+      if (!db_step) {
+        return db_step.error();
+      }
+      if (db_step.value()) {
+        return base::Error::Io("unexpected row while inserting IndexedDB database");
+      }
+
+      for (const auto& [store_name, store] : database.stores) {
+        insert_store.Reset();
+        insert_store.BindText(1, origin)
+            .BindText(2, name)
+            .BindText(3, store_name)
+            .BindText(4, store.key_path)
+            .BindInt(5, store.auto_increment ? 1 : 0)
+            .BindDouble(6, store.next_number);
+        auto store_step = insert_store.Step();
+        if (!store_step) {
+          return store_step.error();
+        }
+        if (store_step.value()) {
+          return base::Error::Io("unexpected row while inserting IndexedDB object store");
+        }
+
         for (const auto& [key, value] : store.records) {
-          out.push_back(kRecord);
-          out.push_back('\t');
-          out += EncodeField(origin);
-          out.push_back('\t');
-          out += EncodeField(name);
-          out.push_back('\t');
-          out += EncodeField(store_name);
-          out.push_back('\t');
-          out += EncodeField(SerializeKey(key));
-          out.push_back('\t');
-          out += EncodeField(SerializeJson(value));
-          out.push_back('\n');
+          insert_record.Reset();
+          insert_record.BindText(1, origin)
+              .BindText(2, name)
+              .BindText(3, store_name)
+              .BindText(4, SerializeKey(key))
+              .BindText(5, SerializeJson(value));
+          auto record_step = insert_record.Step();
+          if (!record_step) {
+            return record_step.error();
+          }
+          if (record_step.value()) {
+            return base::Error::Io("unexpected row while inserting IndexedDB record");
+          }
         }
       }
     }
   }
-  return WriteFileAtomic(file_path_, out);
+  return transaction.Commit();
 }
 
 // ---------------------------------------------------------------------------

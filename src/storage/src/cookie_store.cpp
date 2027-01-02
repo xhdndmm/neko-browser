@@ -3,8 +3,8 @@
 #include "neko/base/logging.h"
 #include "neko/base/string_util.h"
 #include "neko/security/public_suffix.h"
-#include "neko/storage/field_codec.h"
-#include "neko/storage/file_util.h"
+
+#include "sqlite_database.h"
 
 #include <algorithm>
 #include <cctype>
@@ -349,105 +349,109 @@ bool ParseInt64(std::string_view s, int64_t* out)
 // CookieStore
 // ---------------------------------------------------------------------------
 
-CookieStore::CookieStore(std::string profile_dir)
-    : profile_dir_(std::move(profile_dir)), file_path_(profile_dir_ + "/cookies.txt")
-{}
+namespace {
+
+constexpr std::string_view kCookieSchema = R"sql(
+CREATE TABLE IF NOT EXISTS cookies (
+  domain TEXT NOT NULL,
+  host_only INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  name TEXT NOT NULL,
+  value TEXT NOT NULL,
+  expiry INTEGER NOT NULL,
+  created INTEGER NOT NULL,
+  secure INTEGER NOT NULL,
+  http_only INTEGER NOT NULL,
+  same_site TEXT NOT NULL
+);
+)sql";
+
+} // namespace
+
+CookieStore::CookieStore(std::string profile_dir) : profile_dir_(std::move(profile_dir)) {}
+
+CookieStore::~CookieStore() = default;
 
 base::Result<void> CookieStore::Load()
 {
   std::lock_guard<std::mutex> lock(mutex_);
-  cookies_.clear();
-  auto maybe_data = ReadFile(file_path_);
-  if (!maybe_data) {
-    if (maybe_data.error().category() == base::ErrorCategory::kIo) {
-      // Missing cookie file is a fresh profile, not an error.
-      return base::Error();
-    }
-    return maybe_data.error();
+  auto opened = detail::EnsureProfileDatabase(profile_dir_, db_, kCookieSchema);
+  if (!opened) {
+    return opened;
   }
-  const std::string& data = maybe_data.value();
-  size_t pos = 0;
-  int line_no = 0;
-  while (pos < data.size()) {
-    const size_t nl = data.find('\n', pos);
-    const size_t end = (nl == std::string::npos) ? data.size() : nl;
-    std::string_view line(data.data() + pos, end - pos);
-    pos = (nl == std::string::npos) ? data.size() : nl + 1;
-    ++line_no;
-    if (line.empty() || line.front() == '#')
-      continue;
-
-    std::vector<std::string_view> fields;
-    size_t fstart = 0;
-    while (true) {
-      const size_t tab = line.find('\t', fstart);
-      if (tab == std::string_view::npos) {
-        fields.push_back(line.substr(fstart));
-        break;
-      }
-      fields.push_back(line.substr(fstart, tab - fstart));
-      fstart = tab + 1;
+  cookies_.clear();
+  detail::SqliteStatement query(
+      db_->handle(),
+      "SELECT domain, host_only, path, name, value, expiry, created, secure, http_only, "
+      "same_site FROM cookies ORDER BY rowid");
+  while (true) {
+    auto row = query.Step();
+    if (!row) {
+      return row.error();
     }
-    if (fields.size() != 10) {
-      NEKO_LOG_WARNING_F("cookie store: skipping malformed line {}", line_no);
-      continue;
+    if (!row.value()) {
+      break;
     }
     Cookie c;
-    auto r_domain = DecodeField(fields[0]);
-    auto r_path = DecodeField(fields[2]);
-    auto r_name = DecodeField(fields[3]);
-    auto r_value = DecodeField(fields[4]);
-    auto r_same = DecodeField(fields[9]);
-    if (!r_domain || !r_path || !r_name || !r_value || !r_same) {
-      NEKO_LOG_WARNING_F("cookie store: skipping undecodable line {}", line_no);
-      continue;
-    }
-    c.domain = std::move(r_domain.value());
-    c.host_only = fields[1] == "1";
-    c.path = std::move(r_path.value());
-    c.name = std::move(r_name.value());
-    c.value = std::move(r_value.value());
-    if (!ParseInt64(fields[5], &c.expiry) || !ParseInt64(fields[6], &c.created)) {
-      NEKO_LOG_WARNING_F("cookie store: skipping line with bad numbers {}", line_no);
-      continue;
-    }
-    c.secure = fields[7] == "1";
-    c.http_only = fields[8] == "1";
-    c.same_site = std::move(r_same.value());
+    c.domain = query.ColumnText(0);
+    c.host_only = query.ColumnInt64(1) != 0;
+    c.path = query.ColumnText(2);
+    c.name = query.ColumnText(3);
+    c.value = query.ColumnText(4);
+    c.expiry = query.ColumnInt64(5);
+    c.created = query.ColumnInt64(6);
+    c.secure = query.ColumnInt64(7) != 0;
+    c.http_only = query.ColumnInt64(8) != 0;
+    c.same_site = query.ColumnText(9);
     cookies_.push_back(std::move(c));
   }
-  return base::Error();
+  return base::Ok();
 }
 
 base::Result<void> CookieStore::Save() const
 {
   std::lock_guard<std::mutex> lock(mutex_);
-  std::string out = "# neko-cookie v1\n";
-  for (const auto& c : cookies_) {
-    if (c.expiry == 0)
-      continue; // session cookies never persist
-    out += EncodeField(c.domain);
-    out += '\t';
-    out += c.host_only ? '1' : '0';
-    out += '\t';
-    out += EncodeField(c.path);
-    out += '\t';
-    out += EncodeField(c.name);
-    out += '\t';
-    out += EncodeField(c.value);
-    out += '\t';
-    out += std::to_string(c.expiry);
-    out += '\t';
-    out += std::to_string(c.created);
-    out += '\t';
-    out += c.secure ? '1' : '0';
-    out += '\t';
-    out += c.http_only ? '1' : '0';
-    out += '\t';
-    out += EncodeField(c.same_site);
-    out += '\n';
+  auto opened = detail::EnsureProfileDatabase(profile_dir_, db_, kCookieSchema);
+  if (!opened) {
+    return opened;
   }
-  return WriteFileAtomic(file_path_, out);
+  detail::SqliteTransaction transaction(*db_);
+  auto began = transaction.Begin();
+  if (!began) {
+    return began;
+  }
+  auto cleared = db_->Exec("DELETE FROM cookies;");
+  if (!cleared) {
+    return cleared;
+  }
+  detail::SqliteStatement insert(
+      db_->handle(),
+      "INSERT INTO cookies(domain, host_only, path, name, value, expiry, created, secure, "
+      "http_only, same_site) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  for (const auto& c : cookies_) {
+    if (c.expiry == 0) {
+      continue; // session cookies never persist
+    }
+    insert.Reset();
+    insert.BindText(1, c.domain)
+        .BindInt(2, c.host_only ? 1 : 0)
+        .BindText(3, c.path)
+        .BindText(4, c.name)
+        .BindText(5, c.value)
+        .BindInt64(6, c.expiry)
+        .BindInt64(7, c.created)
+        .BindInt(8, c.secure ? 1 : 0)
+        .BindInt(9, c.http_only ? 1 : 0)
+        .BindText(10, c.same_site);
+    auto step = insert.Step();
+    if (!step) {
+      return step.error();
+    }
+    if (step.value()) {
+      return base::Error::Io("unexpected row while inserting cookie");
+    }
+  }
+  return transaction.Commit();
 }
 
 bool CookieStore::SetCookieFromHeader(const url::Url& origin, std::string_view header, int64_t now)

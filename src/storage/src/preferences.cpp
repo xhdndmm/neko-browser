@@ -1,68 +1,78 @@
 #include "neko/storage/preferences.h"
 
-#include "neko/storage/field_codec.h"
-#include "neko/storage/file_util.h"
+#include "sqlite_database.h"
 
 #include <algorithm>
 
 namespace neko::storage {
+namespace {
 
-PreferencesStore::PreferencesStore(std::string profile_dir)
-    : profile_dir_(std::move(profile_dir)), file_path_(profile_dir_ + "/preferences.txt")
+constexpr std::string_view kPreferencesSchema = R"sql(
+CREATE TABLE IF NOT EXISTS preferences (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+)sql";
+
+} // namespace
+
+PreferencesStore::PreferencesStore(std::string profile_dir) : profile_dir_(std::move(profile_dir))
 {}
+
+PreferencesStore::~PreferencesStore() = default;
 
 base::Result<void> PreferencesStore::Load()
 {
-  auto content = ReadFile(file_path_);
-  if (!content.has_value()) {
-    // A profile without a preferences file is the normal first run.
-    return base::Ok();
-  }
   std::lock_guard<std::mutex> lock(mutex_);
+  auto opened = detail::EnsureProfileDatabase(profile_dir_, db_, kPreferencesSchema);
+  if (!opened) {
+    return opened;
+  }
   entries_.clear();
-  std::string_view rest = content.value();
-  while (!rest.empty()) {
-    const std::size_t newline = rest.find('\n');
-    const std::string_view line = rest.substr(0, newline);
-    rest = newline == std::string_view::npos ? std::string_view{} : rest.substr(newline + 1);
-    if (line.empty() || line.front() == '#') {
-      continue;
+  detail::SqliteStatement query(db_->handle(), "SELECT key, value FROM preferences ORDER BY rowid");
+  while (true) {
+    auto row = query.Step();
+    if (!row) {
+      return row.error();
     }
-    const std::size_t eq = line.find('=');
-    if (eq == std::string_view::npos) {
-      continue; // malformed line: skip, keep the other entries
+    if (!row.value()) {
+      break;
     }
-    auto key = DecodeField(line.substr(0, eq));
-    auto value = DecodeField(line.substr(eq + 1));
-    if (!key.has_value() || !value.has_value() || key.value().empty()) {
-      continue;
-    }
-    // The last occurrence wins, keeping the first occurrence's position.
-    const auto it = std::find_if(entries_.begin(), entries_.end(), [&](const auto& entry) {
-      return entry.first == key.value();
-    });
-    if (it != entries_.end()) {
-      it->second = std::move(value.value());
-    } else {
-      entries_.emplace_back(std::move(key.value()), std::move(value.value()));
-    }
+    entries_.emplace_back(query.ColumnText(0), query.ColumnText(1));
   }
   return base::Ok();
 }
 
 base::Result<void> PreferencesStore::Save() const
 {
-  std::string out;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& [key, value] : entries_) {
-      out += EncodeField(key);
-      out += '=';
-      out += EncodeField(value);
-      out += '\n';
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto opened = detail::EnsureProfileDatabase(profile_dir_, db_, kPreferencesSchema);
+  if (!opened) {
+    return opened;
+  }
+  detail::SqliteTransaction transaction(*db_);
+  auto began = transaction.Begin();
+  if (!began) {
+    return began;
+  }
+  auto cleared = db_->Exec("DELETE FROM preferences;");
+  if (!cleared) {
+    return cleared;
+  }
+  detail::SqliteStatement insert(db_->handle(),
+                                 "INSERT INTO preferences(key, value) VALUES (?, ?)");
+  for (const auto& [key, value] : entries_) {
+    insert.Reset();
+    insert.BindText(1, key).BindText(2, value);
+    auto step = insert.Step();
+    if (!step) {
+      return step.error();
+    }
+    if (step.value()) {
+      return base::Error::Io("unexpected row while inserting preference");
     }
   }
-  return WriteFileAtomic(file_path_, out);
+  return transaction.Commit();
 }
 
 std::string PreferencesStore::Get(std::string_view key, std::string_view fallback) const
