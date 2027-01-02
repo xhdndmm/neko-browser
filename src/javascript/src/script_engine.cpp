@@ -26,7 +26,7 @@ namespace neko::javascript {
 
 // QuickJS calls the interrupt handler periodically during execution; return
 // non-zero to abort the running script.
-int InterruptHandler(JSRuntime* rt, void* opaque);
+int InterruptHandler(JSContext* ctx, void* opaque);
 
 // Called by QuickJS when a promise rejection becomes unhandled (is_handled
 // false) or is later handled (is_handled true).  quickjs fires the false
@@ -184,7 +184,7 @@ struct RuntimeCore
   }
 };
 
-int InterruptHandler(JSRuntime* /*rt*/, void* opaque)
+int InterruptHandler(JSContext* /*ctx*/, void* opaque)
 {
   auto* core = static_cast<RuntimeCore*>(opaque);
   if (std::chrono::steady_clock::now() >= core->deadline) {
