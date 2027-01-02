@@ -8,7 +8,7 @@
 #include "neko/platform/fs.h"
 
 #include <cstdio>
-#include <cstdlib>
+#include <filesystem>
 #include <gtest/gtest.h>
 #include <string>
 #include <vector>
@@ -23,8 +23,9 @@ class TempDir
 public:
   TempDir()
   {
-    path_ = std::string(std::getenv("TMPDIR") != nullptr ? std::getenv("TMPDIR") : "/tmp") +
-            "/neko_fs_test_" + std::to_string(ProcessId());
+    path_ = (std::filesystem::temp_directory_path() /
+             ("neko_fs_test_" + std::to_string(ProcessId())))
+                .string();
     std::remove((path_ + "/b.txt").c_str());
     std::remove((path_ + "/a.txt").c_str());
     std::remove((path_ + "/sub/c.txt").c_str());
