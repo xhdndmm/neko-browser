@@ -9,7 +9,7 @@ Phase 8 需要 JavaScript 执行能力。候选方案：
 
 1. **自研 JS 引擎**（lexer/parser/AST/bytecode/VM/GC）—— 工作量巨大（数年量级），
    会严重拖延后续 Web API / 安全 / 多进程里程碑。
-2. **QuickJS（quickjs-ng v0.16.1）** —— 轻量、可嵌入、C 语言单进程、
+2. **QuickJS（quickjs-ng v0.19.0）** —— 轻量、可嵌入、C 语言单进程、
    ES2025 接近完整、启动快、内存占用小、MIT 许可；quickjs-ng 是积极维护的
    fork，提供原生 CMake 支持（FetchContent 友好）。
 3. **V8 / JavaScriptCore / SpiderMonkey** —— 功能最强但构建链极其庞大、
@@ -18,7 +18,7 @@ Phase 8 需要 JavaScript 执行能力。候选方案：
 
 ## 决策
 
-- JavaScript runtime 采用 **QuickJS（quickjs-ng v0.16.1）**，经 FetchContent
+- JavaScript runtime 采用 **QuickJS（quickjs-ng v0.19.0）**，经 FetchContent
   URL+SHA256 固定版本构建（与 GoogleTest 同模式）。
 - 封装为 `neko::javascript` 模块（`ScriptEngine` / `ScriptValue`），
   **第三方头文件绝不泄漏到公共 API**；QuickJS 仅作 runtime，

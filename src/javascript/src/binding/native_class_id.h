@@ -5,7 +5,7 @@
 
 namespace neko::javascript {
 
-// quickjs-ng v0.16.1 allocates IDs per runtime and leaves a nonzero
+// quickjs-ng v0.19.0 allocates IDs per runtime and leaves a nonzero
 // destination unchanged. Our class definitions and finalizers, however,
 // refer to one immutable ID per native type across all page runtimes.
 // A runtime that initializes a type for the first time may have skipped

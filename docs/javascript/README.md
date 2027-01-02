@@ -7,7 +7,7 @@
 
 ### 里程碑 1：运行时
 
-- **运行时**：QuickJS（quickjs-ng v0.16.1，MIT），经 FetchContent 固定版本构建。
+- **运行时**：QuickJS（quickjs-ng v0.19.0，MIT），经 FetchContent 固定版本构建。
   封装在 `neko::javascript` 自有接口之后（`ScriptEngine` / `ScriptValue`），
   第三方头文件不泄漏到公共 API（见 ADR 0008）。
 - **能力**：ES2025 核心语言、`ScriptEngine::Evaluate/CallGlobal/GetGlobal/
@@ -329,7 +329,7 @@ Fetch 和 XHR 在传给传输层前去掉片段。片段里的问号不会变成
 ## 生命周期 / GC 注意点
 
 每个页面在自己的脚本线程上持有独立的 QuickJS 运行时。
-[quickjs-ng v0.16.1](https://github.com/quickjs-ng/quickjs/blob/v0.16.1/quickjs.c)
+[quickjs-ng v0.19.0](https://github.com/quickjs-ng/quickjs/blob/v0.19.0/quickjs.c)
 的 `JS_NewClassID` 计数器属于运行时，非零的输出参数会跳过分配。所有原生绑定
 统一使用 `EnsureNativeClassId`，首次分配时在进程内同步，避免不同页面交错初始化
 时为两种类型分配同一编号。每个运行时仍需独立检查 `JS_IsRegisteredClass` 并注册
@@ -455,7 +455,7 @@ bilibili 播放页画面需 MSE（NOT IMPLEMENTED，见兼容性矩阵“视频�
   尚未为所有树操作维护实时 Range 的边界点。
 - Web API 子集：无 `sessionStorage`、`fetch` 无 Request/AbortController/
   FormData/取消；无 WebSocket/XHR。
-- `Intl` 未编译进 quickjs-ng v0.16.1（需要升级引擎或引入 ICU 依赖，见
+- `Intl` 未编译进 quickjs-ng v0.19.0（需要升级引擎或引入 ICU 依赖，见
   依赖政策）；`navigator`/`screen`/`window.innerWidth` 等为引擎默认值
   （UA `neko-browser/0.1.0`、语言 "en-US"、视口 800×600@1x），真实窗口
   尺寸与浏览器语言尚未接入。

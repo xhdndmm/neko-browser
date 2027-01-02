@@ -193,7 +193,7 @@ graph LR
 ### javascript（Phase 8 已落地，里程碑 1 + M2 子集）
 
 - `src/javascript/`：`ScriptEngine` / `ScriptValue`，封装 QuickJS
-  （quickjs-ng v0.16.1）自有接口，第三方头文件不泄漏。
+  （quickjs-ng v0.19.0）自有接口，第三方头文件不泄漏。
 - 仅编译核心语言 + 项目自有 `console` 绑定；QuickJS 的 `std`/`os` 模块
   （文件/进程/网络）不编译（`QJS_BUILD_LIBC=OFF`）。
 - 安全：默认内存上限 128 MiB、默认执行时限 10 秒（中断处理器防死循环）。

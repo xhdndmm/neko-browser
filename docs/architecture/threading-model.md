@@ -30,7 +30,7 @@
 桌面端的 `BrowserWorker` 在启动前通过
 [`QThread::setStackSize`](https://doc.qt.io/qt-6/qthread.html#setStackSize)
 为导航线程申请 8 MiB 栈。[macOS 辅助线程的默认栈](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/Multithreading/CreatingThreads/CreatingThreads.html)
-小于 [QuickJS 的默认 1 MiB 上限](https://github.com/quickjs-ng/quickjs/blob/v0.16.1/quickjs.h#L442)。
+小于 [QuickJS 的默认 1 MiB 上限](https://github.com/quickjs-ng/quickjs/blob/v0.19.0/quickjs.h#L442)。
 脚本执行还需要为 C++ 导航、DOM 绑定和异常处理留出空间。此处保留脚本运行时的上限，
 不改变线程池大小或各池线程的栈。专用线程仍执行原有任务队列，不运行第二个 Qt 事件循环。
 析构时先设置退出标志并唤醒队列。Worker 退出后等待资源池空闲，再销毁任务队列及控制器。退出期间的完成回调由 `Post` 丢弃。

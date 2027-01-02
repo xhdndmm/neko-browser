@@ -162,7 +162,7 @@ graph LR
 
 ## Phase 8–9 — JavaScript + Web APIs ✅（里程碑 1 + 里程碑 2 子集已完成，范围见下）
 
-- [x] **JS runtime 接入（QuickJS / quickjs-ng v0.16.1）**：FetchContent 固定版本，
+- [x] **JS runtime 接入（QuickJS / quickjs-ng v0.19.0）**：FetchContent 固定版本，
       封装为 `neko::javascript`（ScriptEngine/ScriptValue），仅编译核心语言 +
       自有 console 绑定（QJS_BUILD_LIBC=OFF），执行时限中断 + 内存上限
 - [x] CLI `--eval <script>`；GUI DevTools Console 持久 REPL

@@ -194,7 +194,7 @@ set(NEKO_THIRD_PARTY_INCLUDE_DIRS
   ${SQLite3_INCLUDE_DIRS}
 )
 
-# JavaScript runtime: QuickJS (quickjs-ng v0.16.1), pinned by content hash and
+# JavaScript runtime: QuickJS (quickjs-ng v0.19.0), pinned by content hash and
 # built from source as a static library.  It is wrapped behind neko::javascript's
 # own interface; the third-party headers never leak into our public API.
 # QJS_BUILD_LIBC stays OFF so the file/OS stdlib modules are not compiled in
@@ -206,8 +206,8 @@ set(QJS_BUILD_LIBC OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
   quickjs
-  URL https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.16.1.tar.gz
-  URL_HASH SHA256=4b3c11f37dab2c58bdeccbaeb23b923fa4a9798a45e50be6af55f3e75b616ea0
+  URL https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.19.0.tar.gz
+  URL_HASH SHA256=99e20b45dc75293abad3a795957de1a5302e16bdbc707c93550aaf20c9891baf
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 # MSVC's unoptimized interpreter frames exhaust QuickJS's 1 MiB stack

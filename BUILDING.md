@@ -109,7 +109,7 @@ CC=clang CXX=clang++ cmake --preset debug
 
 - **GoogleTest**（单元测试）：FetchContent 从 GitHub 拉取，固定版本与 SHA256。
 - **QuickJS / quickjs-ng**（JavaScript runtime）：FetchContent 从 GitHub 拉取
-  `v0.16.1` tarball，固定 SHA256；配置时自动下载。
+  `v0.19.0` tarball，固定 SHA256；配置时自动下载。
   MSVC Debug 下，未优化的解释器在遍历 65 个节点时就会耗尽 QuickJS 的 1 MiB
   栈预算，因此 `qjs` 使用 [`/O1`](https://learn.microsoft.com/en-us/cpp/build/reference/o1-o2-minimize-size-maximize-speed)
   并保留调试符号及 Debug CRT。[`/RTC` 与优化不兼容](https://learn.microsoft.com/en-us/cpp/build/reference/rtc-run-time-error-checks)，
